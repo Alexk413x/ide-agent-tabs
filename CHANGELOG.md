@@ -3,6 +3,26 @@
 Each entry names the Claude Code plugin version (`claude-plugin/.claude-plugin/plugin.json`) and the
 bundled IDE versions when they change. Tags are `ide-agent-tabs--v<version>`.
 
+## 0.14.6
+
+Plugin and MCP server 0.14.6, with VS Code 0.1.38. JetBrains is unchanged (0.4.20).
+
+### Fixed
+
+- A listener start replaces a shared server that runs an older version than the installed plugin.
+  This covers `net lan start` and the login task, `net lan on`, `net tailscale on`,
+  `net discoverable on`, `net hub join` and `net hub create`. Before, an update moved the listener to
+  the new build and left the old shared server running, so requests from another machine reached
+  old code. A server of the same or a newer version keeps running.
+- The listener refuses to forward a request to an older shared server that still holds the port,
+  and logs its version.
+- The VS Code status bar tooltip shows its icons in remote windows.
+
+### Added
+
+- `/health` reports the shared server's build. `net status` prints `shared server:` and
+  `shared server build:`, and says when the build differs from the installed one.
+
 ## Unreleased
 
 Bundled VS Code package 0.1.38. These changes ship with the next plugin version.
