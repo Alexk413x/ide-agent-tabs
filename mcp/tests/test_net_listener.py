@@ -14,6 +14,7 @@ from ide_agent_tabs.net import listener, tls, wire
 from ide_agent_tabs.net.client import NetClientError, load_identity, read_peer_pem, send_request, verify_pinned
 from ide_agent_tabs.net.listener import IngressForwarder, NetworkWatch, Options, read_listener, run_listener
 from ide_agent_tabs.net.policy import NetworkConfig
+from ide_agent_tabs.version import PACKAGE_VERSION
 from net_support import (
     HAS_OPENSSL,
     LOOPBACK,
@@ -414,6 +415,15 @@ class IngressForwarderTest(unittest.TestCase):
         assert reply is not None
         self.assertEqual(reply["body"], {"peer": "PEER"})
         self.assertEqual(fake.seen[0]["auth"], f"Bearer {fake.token}")
+
+    def test_a_server_older_than_the_listener_gets_nothing_and_the_log_says_why(self) -> None:
+        fake = FakeIngress(self.home, health_version="0.0.1")
+        self.addCleanup(fake.close)
+        missing = os.path.join(self.home, "missing", "shared_server.py")
+        forwarder = IngressForwarder(self.home, fake.port, self.logs.append, launcher=missing, clock=lambda: 0.0)
+        self.assertIsNone(forwarder.forward("PEER", INVENTORY))
+        self.assertEqual(fake.seen, [])
+        self.assertIn(f"the server on port {fake.port} runs 0.0.1, older than this listener's {PACKAGE_VERSION}; replacing it", self.logs)
 
     def test_a_pid_that_differs_from_the_state_file_gets_nothing(self) -> None:
         fake = FakeIngress(self.home, health_pid=os.getpid() + 1000003)

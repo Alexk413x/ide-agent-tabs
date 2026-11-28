@@ -92,6 +92,7 @@ class FakeIngress:
         health_pid: int | None = None,
         state_pid: int | None = None,
         serve_health: bool = True,
+        health_version: str = "1",
     ) -> None:
         self.home = home
         self.seen: list[dict[str, Any]] = []
@@ -115,7 +116,7 @@ class FakeIngress:
                 if self.path == "/health" and serve_health:
                     self._send(
                         200,
-                        {"service": "ide-agent-tabs", "pid": health_pid or os.getpid(), "version": "1", "port": outer.port},
+                        {"service": "ide-agent-tabs", "pid": health_pid or os.getpid(), "version": health_version, "port": outer.port},
                     )
                 else:
                     self._send(404, b"not here")

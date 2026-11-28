@@ -112,6 +112,15 @@ class FrontTest(unittest.TestCase):
         health = request(self.port, "/health", "GET").json
         self.assertEqual((health["pid"], health["port"], health["sessions"]), (os.getpid(), self.port, 0))
 
+    def test_health_reports_the_build_the_listener_compares_against(self) -> None:
+        from ide_agent_tabs.net.listener import installed_build
+
+        installed = installed_build()
+        server = serve(self, self.home, self.host, version=installed.version)
+        health = request(server.port, "/health", "GET").json
+        self.assertEqual((health["version"], health["build"]), (installed.version, installed.id))
+        self.assertNotIn("build", request(self.port, "/health", "GET").json)
+
     def test_discovery_and_tool_listing_answer_from_the_catalog_and_older_protocols_are_refused(self) -> None:
         client = McpHttp(self.port, self.server.token)
         discovered = client.rpc("server/discover")

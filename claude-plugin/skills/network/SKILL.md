@@ -103,6 +103,9 @@ PowerShell it stands for `& "${CLAUDE_PLUGIN_ROOT}/mcp/launch/agent-tabs.ps1"`.
   `serving joins: yes`. `serving joins: starting` means the listener started in the last 15 s; check
   again in a few seconds. When `listener build:` says the listener is not the installed build or records none, an
   older plugin version started it. Run `agent-tabs net lan start`: it restarts the listener and says so.
+- Its shared server runs an older version. After a plugin update, peers' messages reach the server that was already
+  running, and replies go missing. `agent-tabs net status` prints `shared server build:` next to `listener build:` and
+  says when the server is older. Run `agent-tabs net lan start`: it replaces an older server and says so.
 - A network is Public. LAN mode accepts Private networks only, on both machines.
 - The current network is not in `network.allowedNetworks` there. `agent-tabs net networks` lists it.
 - The UDP rule for port 47831 is missing on a Windows machine. `net discoverable on` creates it.

@@ -17,7 +17,7 @@ from ..files import file_lock, read_text_if_exists, write_atomically
 from ..jev.settings import CONFIG_FILE
 from ..jsjson import parse
 from ..processes import child_flags, spawn_detached, terminal_environment
-from ..shared.state import PORT_OPTION_ENV
+from ..shared.state import PORT_OPTION_ENV, SERVER_LAUNCHER
 from ..version import compare_versions
 from .ingress import net_dir
 from .private_files import check_private, ensure_private_dir, make_private_file
@@ -65,6 +65,10 @@ class Install:
     @property
     def listener_script(self) -> str:
         return os.path.join(self.root, "mcp", "launch", "net_listener.py")
+
+    @property
+    def server_script(self) -> str:
+        return os.path.join(self.root, "mcp", "launch", SERVER_LAUNCHER)
 
 
 def plugin_root() -> str:

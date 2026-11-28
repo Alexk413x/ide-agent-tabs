@@ -29,9 +29,10 @@ from ..liveness import pid_alive
 from ..messaging.sessions import SESSION_ID
 from ..processes import spawn_detached, terminal_environment
 from ..profiles import TAB_ID_ENV
+from ..shared.client import ensure_server, probe, server_command, verified_state
 from ..shared.state import DEFAULT_PORT as SERVER_DEFAULT_PORT
-from ..shared.state import PORT_OPTION_ENV, parse_port
-from ..version import PACKAGE_VERSION
+from ..shared.state import PORT_OPTION_ENV, SERVER_LAUNCHER, parse_port
+from ..version import PACKAGE_VERSION, compare_versions
 from . import elevation, firewall, hubsync, ingress, login_task, selfupdate, tls
 from .certgen import CertgenError, Identity, generate_identity
 from .client import identity_dir, local_device_id, peer_cert_path, send_request
@@ -108,6 +109,7 @@ LABEL = re.compile(r"[a-z0-9-]{1,32}")
 _MAX_CERT_BYTES = 65536
 _MAX_MODEL_CHARS = 128
 JOINS_START_S = 15
+SERVER_REPLACE_WAIT_MS = 10_000
 _DRIVE_REMOTE = 4
 NETWORK_SETTINGS_REFUSAL = "refused: a session opened by another machine can't change this machine's network settings"
 _PROJECT_TABLE = re.compile(r"""\s*\[\s*projects\s*\.\s*("(?:[^"\\]|\\.)*"|'[^']*')\s*\]\s*(?:#.*)?""")
@@ -152,6 +154,30 @@ def _spawn_listener(home: str, server_port: int, launcher: str | None = None) ->
     except OSError:
         return None
     return child.pid
+
+
+def _server_launcher() -> str:
+    return str(Path(__file__).resolve().parents[3] / "launch" / SERVER_LAUNCHER)
+
+
+# A server whose state file is in another home belongs to another user or test, so it is neither shown nor replaced.
+def _server_health(home: str, port: int) -> dict[str, Any] | None:
+    found = probe(port)
+    if found.kind != "ours" or found.health is None or verified_state(home, port, found.health) is None:
+        return None
+    return found.health
+
+
+def _replace_server(home: str, port: int, launcher: str, version: str) -> str | None:
+    if not os.path.isfile(launcher):
+        return f"the server launcher {launcher} is missing"
+    ensured = ensure_server(server_command(launcher, port), port, home, version, SERVER_REPLACE_WAIT_MS)
+    if ensured.problem is not None:
+        return ensured.problem
+    running = str((ensured.health or {}).get("version"))
+    if compare_versions(running, version) < 0:
+        return f"the server on port {port} still runs {running} after {SERVER_REPLACE_WAIT_MS / 1000:g} s"
+    return None
 
 
 def _bind_available(address: str) -> bool:
@@ -217,6 +243,9 @@ class Services:
     fresh_install: Callable[[], selfupdate.Install | None] = lambda: selfupdate.newest_install(selfupdate.plugin_root())
     install_build: Callable[[selfupdate.Install], Build] = lambda install: _build_of(install)
     spawn_from: Callable[[str, int, str], int | None] = _spawn_listener
+    server_health: Callable[[str, int], dict[str, Any] | None] = _server_health
+    replace_server: Callable[[str, int, str, str], str | None] = _replace_server
+    server_launcher: str = field(default_factory=_server_launcher)
 
     def record(self, event: str, **fields: object) -> None:
         pairs = " ".join(f"{key}={value}" for key, value in fields.items())
@@ -232,7 +261,12 @@ def _build_of(install: selfupdate.Install) -> Build:
 
 def renewed_services(svc: Services, install: selfupdate.Install) -> Services:
     build = svc.install_build(install)
-    return replace(svc, build=lambda: build, spawn=lambda home, port: svc.spawn_from(home, port, install.listener_script))
+    return replace(
+        svc,
+        build=lambda: build,
+        spawn=lambda home, port: svc.spawn_from(home, port, install.listener_script),
+        server_launcher=install.server_script,
+    )
 
 
 def default_services() -> Services:
@@ -310,7 +344,25 @@ def _wait_for(condition: Callable[[], bool], seconds: float) -> bool:
         time.sleep(0.05)
 
 
+def replace_older_server(svc: Services) -> None:
+    health = svc.server_health(svc.home, svc.server_port)
+    if health is None:
+        return
+    running, installed = str(health.get("version")), svc.build()
+    if compare_versions(running, installed.version) >= 0:
+        return
+    svc.out(f"The shared server (pid {health.get('pid')}) runs {running}, older than the installed {installed.version}. Replacing it.")
+    problem = svc.replace_server(svc.home, svc.server_port, svc.server_launcher, installed.version)
+    svc.record("server-replace", old=running, new=installed.version, ok=int(problem is None))
+    if problem is not None:
+        svc.err(f"warning: the shared server was not replaced: {problem}. Peers' requests reach the older server until it is replaced.")
+        return
+    after = svc.server_health(svc.home, svc.server_port) or {}
+    svc.out(f"The shared server runs {after.get('version', installed.version)} (pid {after.get('pid', 'unknown')}).")
+
+
 def start_listener(svc: Services) -> bool:
+    replace_older_server(svc)
     info = live_listener(svc.home)
     if info is not None:
         stale = stale_reason(info, svc.build())
@@ -472,6 +524,30 @@ def listener_lines(svc: Services, info: ListenerInfo | None, expects_joins: bool
     return lines
 
 
+def server_lines(svc: Services) -> list[str]:
+    health = svc.server_health(svc.home, svc.server_port)
+    if health is None:
+        return [f"shared server: not running on port {svc.server_port}"]
+    installed = svc.build()
+    version, build = str(health.get("version")), health.get("build")
+    shown = build if isinstance(build, str) else f"{version} (no build reported)"
+    lines = [f"shared server: running (pid {health.get('pid')}, port {svc.server_port})"]
+    if compare_versions(version, installed.version) < 0:
+        lines.append(
+            f"shared server build: {shown}, older than the installed build {installed.id}. `agent-tabs net lan start` replaces it."
+        )
+    elif not isinstance(build, str) or build == installed.id:
+        lines.append(f"shared server build: {shown}")
+    elif compare_versions(version, installed.version) > 0:
+        lines.append(f"shared server build: {build}, newer than the installed {installed.id}")
+    else:
+        lines.append(
+            f"shared server build: {build}, not the installed build {installed.id}. "
+            "`agent-tabs server stop` stops it, and the next session or peer request starts the installed build."
+        )
+    return lines
+
+
 def _cmd_status(svc: Services, args: Sequence[str]) -> int:
     make_parser("status").parse_args(args)
     unsupported = svc.unsupported_reason()
@@ -491,7 +567,7 @@ def _cmd_status(svc: Services, args: Sequence[str]) -> int:
         gate_open = ts_gate.allowed
     elif network_enabled(config) and config.bind is not None:
         gate_open = gate_state(config.allowed_networks, _read_network_id(svc, config.bind)).allowed
-    for line in listener_lines(svc, live_listener(svc.home), config.discoverable and gate_open):
+    for line in listener_lines(svc, live_listener(svc.home), config.discoverable and gate_open) + server_lines(svc):
         svc.out(line)
     svc.out(f"login task: {svc.login_status(svc.home)}")
     svc.out(f"identity: {local_device_id(svc.home) or 'none'}")

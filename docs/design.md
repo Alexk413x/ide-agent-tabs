@@ -3253,6 +3253,17 @@ LAN mode stays the minimal option for one home or office network, with nothing e
   starts the listener waits up to 20 s for it to write `net/listener.json`. When the started process still runs at
   that bound, the command says the listener has not finished starting, not that it did not start. The restart changes no setting, and
   `net discoverable on`, `net hub join` and `net hub create` still refuse a session that another machine opened.
+- The listener hands peers' requests to the shared server on `127.0.0.1`, and a plugin update leaves that server on the
+  old code until a session on the new plugin runs the headers helper. So every command that starts the listener, the
+  same list plus `net tailscale on`, first reads the shared server's `/health`. When that server's state file is in this
+  home and its version is older than the installed one, the command replaces it the way the headers helper does: it
+  starts the installed server, which asks the old one to hand over the port. It leaves a server of the same or a newer
+  version running. A server that is not replaced gets a warning, and the listener still starts. `/health` reports the
+  server's `build`, the same id the listener records, and `net status` prints it next to the listener's build, with a
+  line that names an older server or another build of the same version.
+- Before it forwards a request, the listener compares the server's version with its own. To an older server it forwards
+  nothing: it logs the two versions in `net/listener.log`, starts its own server build once, and refuses the request
+  when the older server still holds the port.
 - `net lan on --at-login` registers a Scheduled Task, LaunchAgent or systemd user unit for the listener.
   This is a widening command. The task runs as the logged-in user without elevation, never SYSTEM or
   root, only when the user is logged on, with no stored password. It uses absolute interpreter and
