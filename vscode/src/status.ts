@@ -47,6 +47,5 @@ export function refreshStatus(ext: Ext, status: vscode.StatusBarItem): void {
   const tooltip = new vscode.MarkdownString(statusTooltip(links, missing.map(p => p.label), process.platform === 'darwin'));
   tooltip.isTrusted = { enabledCommands: ['ideAgentTabs.openAgent', 'ideAgentTabs.openSettings'] };
   tooltip.supportThemeIcons = true;
-  tooltip.supportHtml = true;
   status.tooltip = tooltip;
 }
