@@ -4,12 +4,14 @@ export const commandKey = (name: string) => name.replace(/-(\w)/g, (_, c: string
 
 export const escapeMarkdown = (text: string) => text.replace(/[\\`*_{}[\]()#+\-.!|<>]/g, '\\$&');
 
-const iconHtml = (src: string) => `<img src="${src}" width="16" height="16" align="absmiddle">`;
+// Markdown image, not an <img> tag: in a remote window the editor converts only Markdown link and image
+// URIs to remote ones, so a file: src in raw HTML points at the UI machine's disk and the icon is missing.
+const iconImage = (src: string) => `![](${src}|width=16,height=16)`;
 
 export function agentLink(name: string, label: string, logo: string | undefined, viaLogo: string | undefined): string {
   const args = encodeURIComponent(JSON.stringify([name]));
-  const img = logo ? `${iconHtml(logo)} ` : '';
-  const via = viaLogo ? ` ${iconHtml(viaLogo)} ${VIA_LABEL}` : '';
+  const img = logo ? `${iconImage(logo)} ` : '';
+  const via = viaLogo ? ` ${iconImage(viaLogo)} ${VIA_LABEL}` : '';
   return `${img}[${escapeMarkdown(label)}](command:ideAgentTabs.openAgent?${args})${via}`;
 }
 

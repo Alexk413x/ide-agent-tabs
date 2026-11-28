@@ -18,8 +18,8 @@ test('an agent link opens the agent by name and shows its logos', () => {
   assert.equal(agentLink('ori:claude', 'Claude Code', undefined, undefined), `[Claude Code](command:ideAgentTabs.openAgent?${args})`);
   assert.equal(
     agentLink('ori:claude', 'Claude Code', 'file:///a.svg', 'file:///o.svg'),
-    `<img src="file:///a.svg" width="16" height="16" align="absmiddle"> [Claude Code](command:ideAgentTabs.openAgent?${args})` +
-      ' <img src="file:///o.svg" width="16" height="16" align="absmiddle"> via OpenRouter',
+    `![](file:///a.svg|width=16,height=16) [Claude Code](command:ideAgentTabs.openAgent?${args})` +
+      ' ![](file:///o.svg|width=16,height=16) via OpenRouter',
   );
 });
 
