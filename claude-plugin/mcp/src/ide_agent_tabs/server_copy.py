@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import contextlib
+import functools
 import hashlib
 import os
 import re
@@ -130,6 +131,11 @@ def build_name(version: str, digest: str) -> str:
 
 def bundled_build(source: Source) -> str:
     return build_name(source.version, source_hash(source_files(source)))
+
+
+@functools.lru_cache(maxsize=1)
+def own_build() -> str:
+    return bundled_build(plugin_source())
 
 
 def _read_json(path: str) -> dict[str, Any] | None:

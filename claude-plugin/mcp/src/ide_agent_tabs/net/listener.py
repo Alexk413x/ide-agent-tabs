@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import contextlib
-import functools
 import ipaddress
 import os
 import select
@@ -122,11 +121,10 @@ class Build:
     id: str
 
 
-@functools.lru_cache(maxsize=1)
 def installed_build() -> Build:
-    from ..server_copy import bundled_build, plugin_source
+    from ..server_copy import own_build
 
-    return Build(PACKAGE_VERSION, bundled_build(plugin_source()))
+    return Build(PACKAGE_VERSION, own_build())
 
 
 def stale_reason(info: ListenerInfo, installed: Build) -> str | None:
@@ -271,12 +269,24 @@ class IngressForwarder:
             return None
         return ensured.health
 
+    @staticmethod
+    def _older(health: dict[str, Any]) -> bool:
+        return compare_versions(str(health.get("version")), PACKAGE_VERSION) < 0
+
     def forward(self, peer: str, request: object) -> dict[str, Any] | None:
         found = probe(self._port)
         if found.kind == "other":
             self._log(f"port {self._port} belongs to another program; the request is refused")
             return None
         health = found.health if found.kind == "ours" else self._start()
+        if health is not None and self._older(health):
+            self._log(
+                f"the server on port {self._port} runs {health.get('version')}, older than this listener's {PACKAGE_VERSION}; replacing it"
+            )
+            health = self._start()
+            if health is not None and self._older(health):
+                self._log(f"the server on port {self._port} still runs {health.get('version')}; the request is refused")
+                return None
         if health is None:
             return None
         state = verified_state(self._home, self._port, health)

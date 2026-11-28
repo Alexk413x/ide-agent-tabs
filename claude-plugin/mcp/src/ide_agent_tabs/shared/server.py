@@ -12,7 +12,7 @@ from ..clock import now_iso
 from ..files import ensure_private_dir
 from ..home import agent_tabs_home
 from ..liveness import pid_alive
-from ..server_copy import copy_root, write_copilot_config, write_port
+from ..server_copy import copy_root, own_build, write_copilot_config, write_port
 from ..version import PACKAGE_VERSION
 from .ancestry import Lookup, process_lookup
 from .front import Front, FrontDeps
@@ -61,6 +61,13 @@ class Logger:
                 f.write(line.encode("utf-8", "replace"))
 
 
+def _own_build() -> str | None:
+    try:
+        return own_build()
+    except OSError:
+        return None
+
+
 class SharedServer:
     def __init__(
         self,
@@ -72,11 +79,13 @@ class SharedServer:
         now: Callable[[], float] = time.monotonic,
         alive: Callable[[int], bool] | None = None,
         process_info: Callable[[], Lookup] | None = None,
+        build: str | None = None,
     ) -> None:
         self.home = home
         self.port = port
         self.host = host
         self.version = version
+        self.build = build if build is not None or version != PACKAGE_VERSION else _own_build()
         self.log = log or Logger(os.path.join(server_dir(home), f"server-{port}.log"))
         self.now = now
         self.pid = os.getpid()
@@ -107,7 +116,7 @@ class SharedServer:
             use_port(port)
 
     def health(self) -> dict[str, Any]:
-        return {
+        health: dict[str, Any] = {
             "service": SERVICE,
             "version": self.version,
             "pid": self.pid,
@@ -115,6 +124,9 @@ class SharedServer:
             "sessions": self.hub.size,
             "startedAt": self.started_at,
         }
+        if self.build is not None:
+            health["build"] = self.build
+        return health
 
     def touch(self) -> None:
         self.last_request = self.now()

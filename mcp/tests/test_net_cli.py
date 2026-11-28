@@ -50,6 +50,9 @@ class Harness:
         self.firewall_error: Exception | None = None
         self.firewall_removals = 0
         self.build = Build("0.14.2", "0.14.2-aaaaaaaaaaaa")
+        self.server_health: dict[str, Any] | None = None
+        self.replaced: list[tuple[str, int, str, str]] = []
+        self.replace_problem: str | None = None
         self.listener_joins = True
         self.user_home = make_root(test, "iat-net-user-")
         values: dict[str, Any] = {
@@ -72,9 +75,18 @@ class Harness:
             "env": {},
             "start_wait_s": 2.0,
             "stop_wait_s": 2.0,
+            "server_health": lambda _home, _port: self.server_health,
+            "replace_server": self._replace_server,
+            "server_launcher": "/plugin/mcp/launch/shared_server.py",
         }
         values.update(overrides)
         self.services = Services(**values)
+
+    def _replace_server(self, home: str, port: int, launcher: str, version: str) -> str | None:
+        self.replaced.append((home, port, launcher, version))
+        if self.replace_problem is None:
+            self.server_health = {"version": version, "build": self.build.id, "pid": 4242}
+        return self.replace_problem
 
     def _confirm(self, lines: Any) -> bool:
         self.confirmed.append(list(lines))
@@ -741,6 +753,38 @@ class LanTest(CliTestCase):
         self.assertIn("Restarting it.", self.h.text)
         self.assertEqual(len(self.h.spawned), 1)
 
+    def test_start_replaces_an_older_shared_server_even_when_the_listener_is_current(self) -> None:
+        self.lan_config()
+        self.h.write_listener_file(self.a)
+        self.h.server_health = {"version": "0.14.1", "pid": 23320}
+        self.assertEqual(self.h.run("lan", "start"), 0, self.h.errors)
+        self.assertEqual(self.h.replaced, [(self.a, 47828, "/plugin/mcp/launch/shared_server.py", "0.14.2")])
+        self.assertIn("The shared server (pid 23320) runs 0.14.1, older than the installed 0.14.2. Replacing it.", self.h.text)
+        self.assertIn("The shared server runs 0.14.2 (pid 4242).", self.h.text)
+        self.assertIn("server-replace old=0.14.1 new=0.14.2 ok=1", Path(log_file(self.a, "cli.log")).read_text())
+
+    def test_on_replaces_an_older_shared_server(self) -> None:
+        self.h.server_health = {"version": "0.11.0", "pid": 23320}
+        self.assertEqual(self.h.run("lan", "on", "--bind", "10.0.0.5"), 0, self.h.errors)
+        self.assertEqual(len(self.h.replaced), 1)
+
+    def test_start_keeps_a_shared_server_of_the_same_or_a_newer_version(self) -> None:
+        self.lan_config()
+        self.h.write_listener_file(self.a)
+        for version in ("0.14.2", "9.0.0"):
+            self.h.server_health = {"version": version, "pid": 23320}
+            self.assertEqual(self.h.run("lan", "start"), 0, self.h.errors)
+        self.assertEqual(self.h.replaced, [])
+        self.assertNotIn("Replacing it", self.h.text)
+
+    def test_start_warns_and_still_starts_the_listener_when_the_server_is_not_replaced(self) -> None:
+        self.lan_config()
+        self.h.server_health = {"version": "0.14.1", "pid": 23320}
+        self.h.replace_problem = "the server on port 47828 still runs 0.14.1 after 10 s"
+        self.assertEqual(self.h.run("lan", "start"), 0, self.h.errors)
+        self.assertIn("warning: the shared server was not replaced: the server on port 47828 still runs 0.14.1 after 10 s.", self.h.errors)
+        self.assertEqual(len(self.h.spawned), 1)
+
     def test_stop_asks_the_listener_to_stop_and_keeps_the_config(self) -> None:
         Path(self.a, "config.json").write_text(json.dumps({"network": {"network": "lan", "bind": "10.0.0.5"}}))
         self.assertEqual(self.h.run("lan", "stop"), 0)
@@ -829,6 +873,35 @@ class StatusAndDispatchTest(CliTestCase):
         self.assertIn("listener build: not recorded", self.h.text)
         self.assertIn("`agent-tabs net lan start` restarts it", self.h.text)
         self.assertNotIn("serving joins: yes", self.h.text)
+
+    def test_status_shows_the_shared_server_build_next_to_the_listener_build(self) -> None:
+        self.h.write_listener_file(self.a)
+        self.h.server_health = {"version": "0.14.2", "build": self.h.build.id, "pid": 40624}
+        self.assertEqual(self.h.run("status"), 0)
+        self.assertIn("shared server: running (pid 40624, port 47828)", self.h.text)
+        self.assertIn(f"shared server build: {self.h.build.id}", self.h.text)
+
+    def test_status_names_an_older_shared_server_and_how_to_replace_it(self) -> None:
+        self.h.server_health = {"version": "0.14.1", "pid": 23320}
+        self.assertEqual(self.h.run("status"), 0)
+        self.assertIn(
+            "shared server build: 0.14.1 (no build reported), older than the installed build 0.14.2-aaaaaaaaaaaa. "
+            "`agent-tabs net lan start` replaces it.",
+            self.h.text,
+        )
+        self.assertEqual(self.h.replaced, [])
+
+    def test_status_names_a_shared_server_of_another_build_and_a_newer_one(self) -> None:
+        self.h.server_health = {"version": "0.14.2", "build": "0.14.2-bbbbbbbbbbbb", "pid": 1}
+        self.assertEqual(self.h.run("status"), 0)
+        self.assertIn("shared server build: 0.14.2-bbbbbbbbbbbb, not the installed build 0.14.2-aaaaaaaaaaaa.", self.h.text)
+        self.h.server_health = {"version": "9.0.0", "build": "9.0.0-cccccccccccc", "pid": 1}
+        self.assertEqual(self.h.run("status"), 0)
+        self.assertIn("shared server build: 9.0.0-cccccccccccc, newer than the installed 0.14.2-aaaaaaaaaaaa", self.h.text)
+
+    def test_status_says_when_no_shared_server_runs(self) -> None:
+        self.assertEqual(self.h.run("status"), 0)
+        self.assertIn("shared server: not running on port 47828", self.h.text)
 
     def test_status_reports_an_unreadable_policy(self) -> None:
         Path(policy_path(self.a)).write_text("{not json")
