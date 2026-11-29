@@ -1,0 +1,388 @@
+from __future__ import annotations
+
+import http.client
+import os
+import tempfile
+import threading
+import unittest
+from typing import Any
+from urllib.parse import parse_qs, urlencode, urlsplit
+
+from ide_agent_tabs.connector import cli as connector_cli
+from ide_agent_tabs.connector import oauth
+from ide_agent_tabs.connector.oauth import CALLBACK_URIS, AuthError, AuthServer, new_pairing_code, pkce_challenge, valid_public_url
+from ide_agent_tabs.connector.server import TOOLS, ConnectorServer
+from ide_agent_tabs.connector.upstream import CONNECTOR_CLIENT, WAIT_CAP_S, Upstream, UpstreamError
+from ide_agent_tabs.jsjson import parse, stringify
+
+PUBLIC = "https://marbles-pc.example.ts.net"
+VERIFIER = "v" * 64
+
+
+class Clock:
+    def __init__(self) -> None:
+        self.t = 1_000_000.0
+
+    def __call__(self) -> float:
+        return self.t
+
+
+def _authorize_query(client_id: str, **extra: str) -> dict[str, str]:
+    query = {
+        "response_type": "code",
+        "client_id": client_id,
+        "redirect_uri": CALLBACK_URIS[0],
+        "code_challenge": pkce_challenge(VERIFIER),
+        "code_challenge_method": "S256",
+        "state": "xyz",
+        "resource": f"{PUBLIC}/mcp",
+    }
+    query.update(extra)
+    return query
+
+
+class OAuthTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.dir = tempfile.TemporaryDirectory()
+        self.home = self.dir.name
+        self.clock = Clock()
+        self.auth = AuthServer(self.home, PUBLIC, self.clock)
+        self.client = self.auth.register({"redirect_uris": list(CALLBACK_URIS), "client_name": "Claude"})["client_id"]
+
+    def tearDown(self) -> None:
+        self.dir.cleanup()
+
+    def _code(self) -> str:
+        request = self.auth.check_authorize(_authorize_query(self.client))
+        location = self.auth.approve(request, new_pairing_code(self.home, self.clock))
+        query = parse_qs(urlsplit(location).query)
+        self.assertEqual(query["state"], ["xyz"])
+        self.assertEqual(query["iss"], [PUBLIC])
+        return query["code"][0]
+
+    def _exchange(self, code: str, verifier: str = VERIFIER) -> dict[str, Any]:
+        form = {"grant_type": "authorization_code", "code": code, "client_id": self.client, "redirect_uri": CALLBACK_URIS[0]}
+        return self.auth.token({**form, "code_verifier": verifier})
+
+    def test_register_takes_only_the_claude_callback(self) -> None:
+        with self.assertRaises(AuthError) as caught:
+            self.auth.register({"redirect_uris": ["https://evil.example/cb"]})
+        self.assertEqual(caught.exception.error, "invalid_redirect_uri")
+        with self.assertRaises(AuthError):
+            self.auth.register({"redirect_uris": list(CALLBACK_URIS), "token_endpoint_auth_method": "client_secret_basic"})
+
+    def test_authorize_needs_pkce_s256_and_this_resource(self) -> None:
+        for bad in (
+            {"code_challenge_method": "plain"},
+            {"code_challenge": "short"},
+            {"resource": "https://other/mcp"},
+            {"response_type": "token"},
+        ):
+            with self.subTest(bad=bad), self.assertRaises(AuthError):
+                self.auth.check_authorize(_authorize_query(self.client, **bad))
+        with self.assertRaises(AuthError):
+            self.auth.check_authorize(_authorize_query("duet-unknown"))
+
+    def test_full_flow_issues_a_token_that_verifies(self) -> None:
+        tokens = self._exchange(self._code())
+        self.assertEqual(tokens["token_type"], "Bearer")
+        self.assertTrue(self.auth.verify_access(f"Bearer {tokens['access_token']}"))
+        self.assertFalse(self.auth.verify_access("Bearer nope"))
+        self.assertFalse(self.auth.verify_access(None))
+        with open(os.path.join(self.home, "connector", "state.json"), encoding="utf-8") as f:
+            state = f.read()
+        self.assertNotIn(tokens["access_token"], state)
+        self.assertNotIn(tokens["refresh_token"], state)
+
+    def test_wrong_verifier_and_reused_code_fail(self) -> None:
+        code = self._code()
+        with self.assertRaises(AuthError):
+            self._exchange(code, "w" * 64)
+        with self.assertRaises(AuthError):
+            self._exchange(code)
+
+    def test_code_expires(self) -> None:
+        code = self._code()
+        self.clock.t += oauth.CODE_TTL_S + 1
+        with self.assertRaises(AuthError):
+            self._exchange(code)
+
+    def test_access_token_expires(self) -> None:
+        tokens = self._exchange(self._code())
+        self.clock.t += oauth.ACCESS_TTL_S + 1
+        self.assertFalse(self.auth.verify_access(f"Bearer {tokens['access_token']}"))
+
+    def test_refresh_rotates(self) -> None:
+        tokens = self._exchange(self._code())
+        fresh = self.auth.token({"grant_type": "refresh_token", "refresh_token": tokens["refresh_token"], "client_id": self.client})
+        self.assertNotEqual(fresh["refresh_token"], tokens["refresh_token"])
+        with self.assertRaises(AuthError):
+            self.auth.token({"grant_type": "refresh_token", "refresh_token": tokens["refresh_token"]})
+
+    def test_pairing_code_locks_after_three_wrong_tries(self) -> None:
+        request = self.auth.check_authorize(_authorize_query(self.client))
+        code = new_pairing_code(self.home, self.clock)
+        for _ in range(oauth.PAIRING_TRIES):
+            with self.assertRaises(AuthError):
+                self.auth.approve(request, "WRONGCODE")
+        with self.assertRaises(AuthError):
+            self.auth.approve(request, code)
+
+    def test_pairing_code_works_once_and_expires(self) -> None:
+        request = self.auth.check_authorize(_authorize_query(self.client))
+        code = new_pairing_code(self.home, self.clock)
+        self.auth.approve(request, code.lower()[:4] + "-" + code[4:])
+        with self.assertRaises(AuthError):
+            self.auth.approve(request, code)
+        late = new_pairing_code(self.home, self.clock)
+        self.clock.t += oauth.PAIRING_TTL_S + 1
+        with self.assertRaises(AuthError):
+            self.auth.approve(request, late)
+
+    def test_revoke_drops_tokens_and_clients(self) -> None:
+        tokens = self._exchange(self._code())
+        self.assertGreater(self.auth.revoke_all(), 0)
+        self.assertFalse(self.auth.verify_access(f"Bearer {tokens['access_token']}"))
+        with self.assertRaises(AuthError):
+            self.auth.check_authorize(_authorize_query(self.client))
+
+    def test_public_url(self) -> None:
+        self.assertEqual(valid_public_url("https://Marbles-PC.example.ts.net/"), "https://marbles-pc.example.ts.net")
+        self.assertEqual(valid_public_url("https://a.ts.net:8443"), "https://a.ts.net:8443")
+        for bad in ("http://a.ts.net", "https://a.ts.net/mcp", "https://a.ts.net:9000", "https://u:p@a.ts.net", "https://a.ts.net?x=1"):
+            with self.subTest(bad=bad):
+                self.assertIsNone(valid_public_url(bad))
+
+
+class FakeUpstream:
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, dict[str, Any]]] = []
+
+    def call(self, name: str, arguments: dict[str, Any], request_id: int | str = 1) -> dict[str, Any]:
+        self.calls.append((name, arguments))
+        return {"content": [{"type": "text", "text": f"ran {name}"}]}
+
+
+class ServerTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.dir = tempfile.TemporaryDirectory()
+        self.home = self.dir.name
+        self.auth = AuthServer(self.home, PUBLIC)
+        self.upstream = FakeUpstream()
+        self.server = ConnectorServer(0, self.auth, self.upstream)
+        self.port = self.server.server_address[1]
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+
+    def tearDown(self) -> None:
+        self.server.shutdown()
+        self.server.server_close()
+        self.thread.join(5)
+        self.dir.cleanup()
+
+    def _request(
+        self, method: str, path: str, body: str = "", headers: dict[str, str] | None = None, host: str | None = None
+    ) -> tuple[int, dict[str, str], str]:
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        try:
+            sent = {"Host": host or urlsplit(PUBLIC).netloc, **(headers or {})}
+            conn.request(method, path, body=body.encode("utf-8") if body else None, headers=sent)
+            response = conn.getresponse()
+            return response.status, {k.lower(): v for k, v in response.getheaders()}, response.read().decode("utf-8")
+        finally:
+            conn.close()
+
+    def _token(self) -> str:
+        client = self.auth.register({"redirect_uris": list(CALLBACK_URIS)})["client_id"]
+        code = new_pairing_code(self.home)
+        form = urlencode({**_authorize_query(client), "pairing_code": code, "decision": "approve"})
+        status, headers, _ = self._request("POST", "/authorize", form, {"Content-Type": "application/x-www-form-urlencoded"})
+        self.assertEqual(status, 302)
+        auth_code = parse_qs(urlsplit(headers["location"]).query)["code"][0]
+        exchange = {
+            "grant_type": "authorization_code",
+            "code": auth_code,
+            "client_id": client,
+            "redirect_uri": CALLBACK_URIS[0],
+            "code_verifier": VERIFIER,
+        }
+        status, _, body = self._request("POST", "/token", urlencode(exchange), {"Content-Type": "application/x-www-form-urlencoded"})
+        self.assertEqual(status, 200)
+        return parse(body)["access_token"]
+
+    def _rpc(self, token: str | None, method: str, params: dict[str, Any] | None = None, version: str | None = None) -> tuple[int, Any]:
+        headers = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream"}
+        if token is not None:
+            headers["Authorization"] = f"Bearer {token}"
+        if version is not None:
+            headers["mcp-protocol-version"] = version
+        status, _, body = self._request(
+            "POST", "/mcp", stringify({"jsonrpc": "2.0", "id": 7, "method": method, "params": params or {}}), headers
+        )
+        return status, parse(body) if body else None
+
+    def test_metadata(self) -> None:
+        status, _, body = self._request("GET", "/.well-known/oauth-protected-resource")
+        self.assertEqual(status, 200)
+        self.assertEqual(parse(body)["resource"], f"{PUBLIC}/mcp")
+        status, _, body = self._request("GET", "/.well-known/oauth-authorization-server")
+        metadata = parse(body)
+        self.assertEqual(metadata["code_challenge_methods_supported"], ["S256"])
+        self.assertEqual(metadata["registration_endpoint"], f"{PUBLIC}/register")
+
+    def test_mcp_without_token_is_401_with_resource_metadata(self) -> None:
+        status, headers, _ = self._request("POST", "/mcp", "{}", {"Content-Type": "application/json"})
+        self.assertEqual(status, 401)
+        self.assertEqual(headers["www-authenticate"], f'Bearer resource_metadata="{PUBLIC}/.well-known/oauth-protected-resource"')
+
+    def test_other_host_is_refused(self) -> None:
+        status, _, _ = self._request("GET", "/.well-known/oauth-authorization-server", host="evil.example")
+        self.assertEqual(status, 403)
+
+    def test_register_endpoint(self) -> None:
+        status, _, body = self._request(
+            "POST", "/register", stringify({"redirect_uris": list(CALLBACK_URIS)}), {"Content-Type": "application/json"}
+        )
+        self.assertEqual(status, 201)
+        self.assertTrue(parse(body)["client_id"].startswith("duet-"))
+
+    def test_authorize_page_and_wrong_code(self) -> None:
+        client = self.auth.register({"redirect_uris": list(CALLBACK_URIS)})["client_id"]
+        status, headers, body = self._request("GET", "/authorize?" + urlencode(_authorize_query(client)))
+        self.assertEqual(status, 200)
+        self.assertIn("agent-tabs connector pair", body)
+        self.assertIn("frame-ancestors 'none'", headers["content-security-policy"])
+        new_pairing_code(self.home)
+        form = urlencode({**_authorize_query(client), "pairing_code": "NOPE", "decision": "approve"})
+        status, _, body = self._request("POST", "/authorize", form, {"Content-Type": "application/x-www-form-urlencoded"})
+        self.assertEqual(status, 403)
+        self.assertIn("wrong pairing code", body)
+
+    def test_deny_redirects_with_access_denied(self) -> None:
+        client = self.auth.register({"redirect_uris": list(CALLBACK_URIS)})["client_id"]
+        form = urlencode({**_authorize_query(client), "decision": "deny"})
+        status, headers, _ = self._request("POST", "/authorize", form, {"Content-Type": "application/x-www-form-urlencoded"})
+        self.assertEqual(status, 302)
+        self.assertEqual(parse_qs(urlsplit(headers["location"]).query)["error"], ["access_denied"])
+
+    def test_tools_are_the_messaging_four_and_calls_forward(self) -> None:
+        token = self._token()
+        status, reply = self._rpc(token, "initialize", {"protocolVersion": "2025-06-18", "clientInfo": {"name": "claude-ai"}})
+        self.assertEqual(status, 200)
+        self.assertEqual(reply["result"]["protocolVersion"], "2025-06-18")
+        _, reply = self._rpc(token, "tools/list")
+        self.assertEqual(sorted(t["name"] for t in reply["result"]["tools"]), sorted(TOOLS))
+        _, reply = self._rpc(token, "tools/call", {"name": "send_message", "arguments": {"to": "abc@xps", "text": "hi"}})
+        self.assertEqual(reply["result"]["content"][0]["text"], "ran send_message")
+        self.assertEqual(self.upstream.calls, [("send_message", {"to": "abc@xps", "text": "hi"})])
+
+    def test_other_tools_are_refused(self) -> None:
+        token = self._token()
+        for name in ("open_tab", "close_tab", "handoff", "agent_tabs_mod", "start_lan_listener"):
+            with self.subTest(name=name):
+                _, reply = self._rpc(token, "tools/call", {"name": name, "arguments": {}})
+                self.assertEqual(reply["error"]["code"], -32602)
+        self.assertEqual(self.upstream.calls, [])
+
+    def test_newer_protocol_is_told_to_fall_back(self) -> None:
+        token = self._token()
+        status, reply = self._rpc(token, "server/discover", version="2026-07-28")
+        self.assertEqual(status, 400)
+        self.assertEqual(reply["error"]["code"], -32022)
+
+
+class FakeResponse:
+    def __init__(self, status: int, body: str) -> None:
+        self.status = status
+        self.body = body
+
+    def read(self) -> bytes:
+        return self.body.encode("utf-8")
+
+
+class FakeConnection:
+    sent: list[tuple[str, str, bytes, dict[str, str]]]
+
+    def __init__(self, reply: str) -> None:
+        self.reply = reply
+        self.sent = []
+
+    def request(self, method: str, path: str, body: bytes, headers: dict[str, str]) -> None:
+        self.sent.append((method, path, body, headers))
+
+    def getresponse(self) -> FakeResponse:
+        return FakeResponse(200, self.reply)
+
+    def close(self) -> None:
+        pass
+
+
+class UpstreamTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.dir = tempfile.TemporaryDirectory()
+        self.home = self.dir.name
+        os.makedirs(os.path.join(self.home, "server"))
+        with open(os.path.join(self.home, "server", "token"), "w", encoding="utf-8") as f:
+            f.write("a" * 64)
+
+    def tearDown(self) -> None:
+        self.dir.cleanup()
+
+    def _upstream(self, conn: FakeConnection, running: bool = True) -> Upstream:
+        return Upstream(self.home, 47828, "/home/alex", connect=lambda _p, _t: conn, check=lambda: running)  # type: ignore[arg-type,return-value]
+
+    def test_sends_one_fixed_client_and_caps_waits(self) -> None:
+        conn = FakeConnection(stringify({"jsonrpc": "2.0", "id": 1, "result": {"content": []}}))
+        result = self._upstream(conn).call("wait_for_message", {"timeout": 600})
+        self.assertEqual(result, {"content": []})
+        _, path, body, headers = conn.sent[0]
+        self.assertEqual(path, "/mcp")
+        self.assertEqual(headers["x-agent-tabs-client"], CONNECTOR_CLIENT)
+        self.assertEqual(headers["Authorization"], "Bearer " + "a" * 64)
+        self.assertEqual(headers["x-agent-tabs-cwd"], "/home/alex")
+        self.assertNotIn("claude", headers["User-Agent"].lower())
+        self.assertEqual(parse(body.decode("utf-8"))["params"]["arguments"]["timeout"], WAIT_CAP_S)
+
+    def test_refuses_when_the_server_is_not_ours(self) -> None:
+        conn = FakeConnection("{}")
+        with self.assertRaises(UpstreamError):
+            self._upstream(conn, running=False).call("list_sessions", {})
+        self.assertEqual(conn.sent, [])
+
+    def test_rpc_error_becomes_upstream_error(self) -> None:
+        conn = FakeConnection(stringify({"jsonrpc": "2.0", "id": 1, "error": {"code": -32602, "message": "bad"}}))
+        with self.assertRaises(UpstreamError):
+            self._upstream(conn).call("list_sessions", {})
+
+
+class CliTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.dir = tempfile.TemporaryDirectory()
+        self.env = {"IDE_AGENT_TABS_HOME": self.dir.name}
+
+    def tearDown(self) -> None:
+        self.dir.cleanup()
+
+    def _run(self, *args: str) -> tuple[int, str]:
+        printed: list[str] = []
+        code = connector_cli.main(list(args), self.env, printed.append)
+        return code, "".join(printed)
+
+    def test_pair_prints_a_code_that_approves(self) -> None:
+        code, text = self._run("pair")
+        self.assertEqual(code, 0)
+        pairing = parse(text)["code"]
+        auth = AuthServer(self.dir.name, PUBLIC)
+        client = auth.register({"redirect_uris": list(CALLBACK_URIS)})["client_id"]
+        auth.approve(auth.check_authorize(_authorize_query(client)), pairing)
+
+    def test_serve_needs_an_https_public_url(self) -> None:
+        for args in (("serve",), ("serve", "--public-url", "http://a.ts.net"), ("serve", "--port"), ("bogus",), ("pair", "x")):
+            with self.subTest(args=args):
+                code, text = self._run(*args)
+                self.assertEqual(code, 2)
+                self.assertIn("connector serve --public-url", parse(text)["error"])
+
+
+if __name__ == "__main__":
+    unittest.main()

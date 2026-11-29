@@ -32,6 +32,12 @@ Bundled VS Code package 0.1.38. These changes ship with the next plugin version.
 - The status bar tooltip shows the agent icons in a remote window (WSL, SSH, Dev Container). The
   tooltip uses Markdown images, whose paths the editor converts to remote paths.
 
+### Added
+
+- `agent-tabs connector serve|pair|revoke`, phase 1 of a Claude Duet connector. It is a remote MCP
+  server with built-in OAuth and a pairing code that lists and messages sessions through the local
+  shared server. Nothing starts it yet. See "Claude Duet connector" in `docs/design.md`.
+
 ## 0.14.5
 
 Plugin and MCP server 0.14.5. The bundled IDE packages are unchanged (VS Code 0.1.37, JetBrains 0.4.20).

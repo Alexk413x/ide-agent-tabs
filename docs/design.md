@@ -3552,6 +3552,35 @@ completion outcome, reason code, policy generation, tab id and time. It holds no
 It keeps two files of 5 MB. Handshake failures are logged at most once per source per minute, and that
 map is bounded. If the audit can't be written, remote requests are refused.
 
+### Claude Duet connector
+
+Phase 1 of a remote MCP server that Claude Duet can add as a claude.ai custom connector. The full design
+is in the Claude Duet connector design doc. `agent-tabs connector serve --public-url <https url>` runs it
+on the hub machine, and nothing starts it yet.
+
+- It listens on `127.0.0.1:47832` only. Tailscale Funnel (or another HTTPS proxy) publishes it on 443,
+  8443 or 10000. `--public-url` must be that `https://` origin with no path.
+- It is an OAuth 2.1 authorization server and protected resource in one: RFC 9728 and RFC 8414
+  metadata, dynamic client registration, PKCE with S256 only, form-encoded token requests, and refresh
+  tokens that rotate. Registration takes only the claude.ai callback. CIMD is not offered, because it
+  needs an outbound fetch.
+- `/authorize` shows a page that asks for a pairing code. `agent-tabs connector pair` prints one: 8
+  characters, 10 minutes, one use, locked after 3 wrong tries. Auth endpoints take 10 tries a minute.
+- Tokens are stored as SHA-256 hashes in `connector/state.json`, written 0600. Access tokens last an hour
+  and refresh tokens 30 days. `agent-tabs connector revoke` drops every client and token.
+- `/mcp` without a valid token answers 401 with `WWW-Authenticate: Bearer resource_metadata=...`, as
+  claude.ai expects. The shared server keeps its 403. Host must be the public host or loopback.
+- It answers `initialize`, `ping` and `tools/list` itself and forwards `tools/call` for
+  `list_sessions`, `send_message`, `read_messages` and `wait_for_message` only. Every other tool is
+  refused. `wait_for_message` is capped at 240 seconds, under claude.ai's 300 second call limit.
+- It forwards to the local shared server as one classic client, `x-agent-tabs-client:
+  claude-duet-connector`. That client has a stable session id and mailbox, so its sends carry `from`
+  and replies come back to it. The shared server token is sent only after the port answers as this
+  user's verified server. Its User-Agent does not contain `claude`, so the server does not take it
+  for a Claude Code tab.
+- Not in phase 1: opening and closing tabs, reading output, a machine list, a login task, and any change
+  to the rule that refuses outbound calls from a tab a peer opened.
+
 ### Phase 0 gates
 
 All four pass before code depends on this section:
