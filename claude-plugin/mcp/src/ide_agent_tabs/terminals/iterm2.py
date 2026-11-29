@@ -274,6 +274,13 @@ class Iterm2(TerminalDriver):
     def available(self, ctx: TerminalContext) -> bool:
         return self.deps.platform == "darwin" and self.blocked is None and self.deps.find_app() is not None
 
+    def unavailable_reason(self, ctx: TerminalContext) -> str | None:
+        if self.available(ctx):
+            return None
+        if self.deps.platform != "darwin":
+            return "iTerm2 runs on macOS only"
+        return self.blocked or "iTerm2 was not found in /Applications; install it from iterm2.com"
+
     def open(self, ctx: TerminalContext, spec: LaunchSpec, title: str, options: OpenOptions | None = None) -> TerminalTab:
         if self.deps.platform != "darwin":
             raise RuntimeError("iTerm2 runs on macOS only")

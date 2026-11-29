@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Any, Callable, NamedTuple, Protocol, TypeVar
 
 from .agent_config import hook_config_file
 from .clock import now_ms, parse_iso
-from .detection import DRIVER_ERRORS, Detection, available_drivers, detect, read_detection, write_detection
+from .detection import DRIVER_ERRORS, Detection, available_drivers, detect, read_detection, unavailable_reason, write_detection
 from .editor_clis import env_value, path_var_of
 from .files import read_text_if_exists, remove_stale_files
 from .ide_catalog import IdeEntry, find_ide_entry, matches_product, product_matches_name
@@ -19,7 +19,9 @@ from .ide_installs import IdeInstall, discover_ides, ide_launch_command, launch_
 from .installed import is_cmd_shim, is_installed
 from .jsjson import js_round, js_string
 from .launch_plan import ORI_AGENTS, ORI_PREFIX, LaunchPlan, LaunchRequest, plan_launch
+from .net.wsl import Paths, is_wsl, windows_profile
 from .parallel import Task, run_all
+from .processes import spawn_detached
 from .profiles import (
     AGENTS_FILE,
     CONFIG_FILE,
@@ -44,9 +46,10 @@ from .reveal import RevealDeps, check_reveal_target, file_manager_command, syste
 from .routing import ChoiceError, IdeCandidate, Project, choose_ide, choose_terminal, project_depth
 from .spec import launch_spec
 from .tab_store import TabStore
-from .terminals import default_terminal_name
+from .terminals import default_terminal_name, terminal_platform
 from .terminals.driver import OpenOptions, TerminalContext, TerminalDriver, TerminalTab
 from .terminals.powershell import ShellProbe, list_power_shells, pick_power_shell, system_probe
+from .wsl_editors import REMOTE_KIND, remote_wsl_launch, wsl_installs
 
 if TYPE_CHECKING:
     from .closed import TranscriptDirs
@@ -115,11 +118,21 @@ class SystemIdes:
     def __init__(self, platform: str, env: Mapping[str, str]) -> None:
         self.platform = platform
         self.env = env
+        self._paths = Paths()
 
     def discover(self) -> list[IdeInstall]:
-        return discover_ides(system_discovery(self.platform, self.env))
+        ctx = system_discovery(self.platform, self.env)
+        found = discover_ides(ctx)
+        if not is_wsl(self.env, self.platform):
+            return found
+        return wsl_installs(found, windows_profile, self._paths, ctx.fs.read_text, ctx.fs.exists)
 
     def launch(self, install: IdeInstall, folder: str) -> None:
+        if install.kind == REMOTE_KIND:
+            fs = system_discovery(self.platform, self.env).fs
+            remote = remote_wsl_launch(install, folder, self.env, self._paths, fs.read_text, fs.exists)
+            spawn_detached(remote.args, {**launch_environment(self.env), **remote.env}, remote.cwd)
+            return
         comspec = env_value(self.env, "ComSpec", "COMSPEC")
         spawn_ide(ide_launch_command(install, folder, self.platform, comspec), launch_environment(self.env))
 
@@ -417,13 +430,13 @@ class Service:
             driver = self._driver(request.ide)
             if driver is not None:
                 if not self._driver_available(driver):
-                    raise ToolError(f"terminal {driver.name} is not available on this machine")
+                    raise ToolError(f"terminal {driver.name} is not available on this machine: {unavailable_reason(driver, self.ctx)}")
                 return self._open_in_terminal(driver, request, "named by ide")
             endpoint = next((e for e in endpoints if e.id == request.ide), None)
             if endpoint is not None:
                 return self._open_in_ide(endpoint, request, "named by ide")
             return self._open_named(request.ide, request, endpoints, settings, wait, on_progress)
-        return self._route(request, endpoints, settings)
+        return self._route(request, endpoints, settings, wait, on_progress)
 
     def _caller_host(self) -> tuple[str | None, str | None]:
         own = self.deps.env.get(TAB_ID_ENV)
@@ -434,7 +447,15 @@ class Service:
         except (OSError, ValueError, IdeError):
             return own, None
 
-    def _route(self, request: OpenRequest, endpoints: Sequence[Endpoint], settings: AgentSettings) -> dict[str, Any]:
+    def _route(
+        self,
+        request: OpenRequest,
+        endpoints: Sequence[Endpoint],
+        settings: AgentSettings,
+        wait: str = "full",
+        on_progress: Progress | None = None,
+        start_ide: bool = True,
+    ) -> dict[str, Any]:
         own, caller_host = self._caller_host()
         caller_terminal = self._driver(caller_host)
         if settings.terminal.tab_routing == "caller" and caller_terminal is not None and self._driver_available(caller_terminal):
@@ -446,8 +467,11 @@ class Service:
         if choice is not None:
             endpoint = next(i.endpoint for i in infos if i.endpoint.id == choice.name)
             return self._open_in_ide(endpoint, request, choice.reason)
+        if start_ide and settings.terminal.start_ide is not None:
+            return self._open_named(settings.terminal.start_ide, request, endpoints, settings, wait, on_progress)
         available = [d.name for d in self._available_drivers()]
-        terminal = choose_terminal(settings.terminal.preferred_terminal, default_terminal_name(self.deps.platform, available), available)
+        default = default_terminal_name(terminal_platform(self.deps.platform, self.deps.env), available)
+        terminal = choose_terminal(settings.terminal.preferred_terminal, default, available)
         if isinstance(terminal, ChoiceError):
             detail = f" IDE errors: {'; '.join(e['error'] for e in errors)}" if errors else ""
             raise ToolError(f"{terminal.error}.{detail}")
@@ -610,7 +634,7 @@ class Service:
             near = self._stored_tab(own)
             opened = self._open_in_terminal(driver, request, f"{why}; the caller's terminal", near)
         else:
-            routed = self._route(request, endpoints, settings)
+            routed = self._route(request, endpoints, settings, start_ide=False)
             opened = {**routed, "reason": f"{why}; {routed['reason']}"}
         note = f"{why}, so the tab opened in {js_string(opened.get('product'))} instead."
         return {**opened, "note": note if opened.get("note") is None else f"{note} {opened['note']}"}
@@ -674,7 +698,10 @@ class Service:
         power_shell = self._power_shell(settings.terminal.shell)
         ctx = self.ctx if power_shell is None else self.ctx.with_power_shell(power_shell)
         try:
-            opened = driver.open(ctx, spec, profile.label, OpenOptions(settings.terminal.terminal_window, near, request.focus is True))
+            options = OpenOptions(
+                settings.terminal.terminal_window, near, request.focus is True, settings.terminal.windows_terminal_profile
+            )
+            opened = driver.open(ctx, spec, profile.label, options)
         except Exception as e:
             raise ToolError(f"{driver.label}: {error_text(e)}") from e
         tab = {k: v for k, v in opened.items() if k != "note"}

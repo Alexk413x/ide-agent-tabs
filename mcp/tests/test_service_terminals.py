@@ -4,9 +4,11 @@ import json
 import ntpath
 import os
 import unittest
+from collections.abc import Sequence
 from typing import Any
 
 from fake_ide import fake_ide
+from ide_agent_tabs import terminals
 from ide_agent_tabs.clock import iso, now_ms, parse_iso
 from ide_agent_tabs.detection import detect_ori
 from ide_agent_tabs.list_ides_cli import SessionPresence
@@ -15,6 +17,7 @@ from ide_agent_tabs.service import FRESH_TAB_START_MS, Service, ServiceDeps, Too
 from ide_agent_tabs.spec import LaunchSpec
 from ide_agent_tabs.terminals.driver import OpenOptions, TerminalContext, TerminalDriver, TerminalTab, caps
 from ide_agent_tabs.terminals.powershell import ShellProbe
+from ide_agent_tabs.terminals.rex import Rex
 from support import temp_home
 from test_messaging import session
 from test_service import FakeTerminal, Setup, write
@@ -265,6 +268,125 @@ class OriSideBySideTest(unittest.TestCase):
         self.assertEqual(
             sorted((r["id"], r["agent"], r["via"]) for r in rows), [("tab-direct", "claude", "direct"), ("tab-ori", "claude", "ori")]
         )
+
+
+class NamedTerminal(FakeTerminal):
+    def __init__(self, name: str, ok: bool = True) -> None:
+        super().__init__(ok)
+        self.name = name
+
+
+def terminal_service(test: unittest.TestCase, config: dict[str, Any], drivers: Sequence[TerminalDriver], env: dict[str, str]) -> Service:
+    home = temp_home(test)
+    write(os.path.join(home, "config.json"), config)
+    ids = iter(f"tab-{i}" for i in range(1, 100))
+    return Service(
+        ServiceDeps(
+            home=home,
+            scripts_dir=home,
+            platform="linux",
+            env=env,
+            call_ide=lambda *_a: {},
+            drivers=drivers,
+            new_id=lambda: next(ids),
+            presence=SessionPresence(),
+        )
+    )
+
+
+class TerminalFallbackTest(unittest.TestCase):
+    def test_a_configured_terminal_the_server_cannot_drive_falls_back_to_the_platform_default_and_says_so(self) -> None:
+        work = temp_home(self, "iat-work-")
+        tmux = NamedTerminal("tmux")
+        service = terminal_service(self, {"terminal": "windows-terminal"}, [tmux], {"PATH": ""})
+        opened = service.open_tab({"path": work})
+        self.assertEqual(opened["ide"], "tmux")
+        self.assertEqual(
+            opened["reason"], 'config.json names terminal "windows-terminal", which isn\'t available here; platform default terminal'
+        )
+        self.assertEqual(len(tmux.opened), 1)
+
+    def test_a_configured_terminal_that_is_installed_but_unavailable_falls_back_too(self) -> None:
+        work = temp_home(self, "iat-work-")
+        tmux, wezterm = NamedTerminal("tmux"), NamedTerminal("wezterm", ok=False)
+        service = terminal_service(self, {"terminal": "wezterm"}, [wezterm, tmux], {"PATH": ""})
+        opened = service.open_tab({"path": work})
+        self.assertEqual(opened["ide"], "tmux")
+        self.assertIn('names terminal "wezterm"', opened["reason"])
+        self.assertEqual(wezterm.opened, [])
+
+    def test_a_configured_terminal_that_is_available_opens_without_a_fallback_reason(self) -> None:
+        work = temp_home(self, "iat-work-")
+        service = terminal_service(self, {"terminal": "tmux"}, [NamedTerminal("tmux")], {"PATH": ""})
+        self.assertEqual(service.open_tab({"path": work})["reason"], "no IDE is running; preferred terminal from config.json")
+
+    def test_with_no_terminal_available_the_configured_name_is_still_an_error(self) -> None:
+        work = temp_home(self, "iat-work-")
+        service = terminal_service(self, {"terminal": "windows-terminal"}, [NamedTerminal("tmux", ok=False)], {"PATH": ""})
+        with self.assertRaisesRegex(
+            ToolError, 'config.json names terminal "windows-terminal", which this server can\'t drive on this OS; supported: none'
+        ):
+            service.open_tab({"path": work})
+
+    def test_under_wsl_the_default_is_windows_terminal_then_tmux(self) -> None:
+        work = temp_home(self, "iat-work-")
+        env = {"PATH": "", "WSL_DISTRO_NAME": "Ubuntu"}
+        both = [NamedTerminal("ghostty"), NamedTerminal("tmux"), NamedTerminal("windows-terminal")]
+        self.assertEqual(terminal_service(self, {}, both, env).open_tab({"path": work})["ide"], "windows-terminal")
+        without = [NamedTerminal("ghostty"), NamedTerminal("tmux"), NamedTerminal("windows-terminal", ok=False)]
+        self.assertEqual(terminal_service(self, {}, without, env).open_tab({"path": work})["ide"], "tmux")
+        linux = [NamedTerminal("ghostty"), NamedTerminal("tmux")]
+        self.assertEqual(terminal_service(self, {}, linux, {"PATH": ""}).open_tab({"path": work})["ide"], "ghostty")
+
+    def test_windows_terminal_profile_reaches_the_driver_options(self) -> None:
+        work = temp_home(self, "iat-work-")
+        driver = NamedTerminal("windows-terminal")
+        service = terminal_service(self, {"terminal": "windows-terminal", "windowsTerminalProfile": "Ubuntu"}, [driver], {"PATH": ""})
+        service.open_tab({"path": work})
+        options = driver.opened[0][2]
+        assert options is not None
+        self.assertEqual(options.windows_terminal_profile, "Ubuntu")
+
+
+class RexRegistrationTest(unittest.TestCase):
+    def test_rex_is_last_in_every_default_order(self) -> None:
+        for platform, order in terminals._DEFAULT_ORDER.items():
+            with self.subTest(platform=platform):
+                self.assertEqual(order[-1], "rex")
+                self.assertEqual(order.count("rex"), 1)
+
+    def test_the_default_terminal_is_rex_only_when_nothing_before_it_is_available(self) -> None:
+        for platform in terminals._DEFAULT_ORDER:
+            with self.subTest(platform=platform):
+                self.assertEqual(terminals.default_terminal_name(platform, ["rex"]), "rex")
+                self.assertNotEqual(terminals.default_terminal_name(platform, ["rex", *terminals._DEFAULT_ORDER[platform][:-1]]), "rex")
+
+    def test_the_real_driver_list_ends_with_rex_on_every_platform(self) -> None:
+        for wsl in (False, True):
+            self.assertIsInstance(terminals.drivers_for(wsl)[-1], Rex)
+
+    def test_a_config_naming_rex_selects_it_when_it_is_available(self) -> None:
+        work = temp_home(self, "iat-work-")
+        rex, tmux = NamedTerminal("rex"), NamedTerminal("tmux")
+        opened = terminal_service(self, {"terminal": "rex"}, [tmux, rex], {"PATH": ""}).open_tab({"path": work})
+        self.assertEqual(opened["ide"], "rex")
+        self.assertEqual(opened["reason"], "no IDE is running; preferred terminal from config.json")
+        self.assertEqual((len(rex.opened), len(tmux.opened)), (1, 0))
+
+    def test_a_config_naming_rex_falls_back_when_it_is_not_available(self) -> None:
+        work = temp_home(self, "iat-work-")
+        rex, tmux = NamedTerminal("rex", ok=False), NamedTerminal("tmux")
+        opened = terminal_service(self, {"terminal": "rex"}, [tmux, rex], {"PATH": ""}).open_tab({"path": work})
+        self.assertEqual(opened["ide"], "tmux")
+        self.assertIn('names terminal "rex"', opened["reason"])
+
+    def test_a_named_terminal_that_is_not_available_raises_with_the_reason(self) -> None:
+        work = temp_home(self, "iat-work-")
+        service = terminal_service(self, {}, [NamedTerminal("rex", ok=False)], {"PATH": ""})
+        with self.assertRaisesRegex(
+            ToolError, r"terminal rex is not available on this machine: Fake Terminal was not found on this machine"
+        ):
+            service.open_tab({"path": work, "ide": "rex"})
 
 
 if __name__ == "__main__":

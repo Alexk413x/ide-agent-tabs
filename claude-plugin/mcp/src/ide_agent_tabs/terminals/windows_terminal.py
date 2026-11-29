@@ -86,6 +86,13 @@ class WindowsTerminal(TerminalDriver):
     def available(self, ctx: TerminalContext) -> bool:
         return sys.platform == "win32" and find_windows_terminal(ctx.path_var, ctx.env.get("LOCALAPPDATA")) is not None
 
+    def unavailable_reason(self, ctx: TerminalContext) -> str | None:
+        if self.available(ctx):
+            return None
+        if sys.platform != "win32":
+            return "this Windows Terminal driver runs on Windows only; in WSL the server uses its WSL driver"
+        return "wt.exe was not found; install Windows Terminal from the Microsoft Store"
+
     def open(self, ctx: TerminalContext, spec: LaunchSpec, title: str, options: OpenOptions | None = None) -> TerminalTab:
         wt = find_windows_terminal(ctx.path_var, ctx.env.get("LOCALAPPDATA"))
         if not wt:

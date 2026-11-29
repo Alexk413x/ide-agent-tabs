@@ -218,6 +218,21 @@ class Tmux(TerminalDriver):
     def available(self, ctx: TerminalContext) -> bool:
         return (sys.platform == "darwin" or sys.platform.startswith("linux")) and _find_tmux(ctx) is not None
 
+    def unavailable_reason(self, ctx: TerminalContext) -> str | None:
+        if self.available(ctx):
+            return None
+        if not (sys.platform == "darwin" or sys.platform.startswith("linux")):
+            return "tmux runs on macOS and Linux only"
+        return "tmux was not found on PATH; install it with your package manager"
+
+    def notes(self, ctx: TerminalContext) -> list[str]:
+        return [
+            (
+                f"tmux opens a tab in a session with an attached client when one exists, else in the session {TMUX_SESSION} "
+                f'(or {TMUX_DEDICATED_SESSION} when terminalWindow is "dedicated"); a tab in a session with no attached client is not visible'
+            )
+        ]
+
     def open(self, ctx: TerminalContext, spec: LaunchSpec, title: str, options: OpenOptions | None = None) -> TerminalTab:
         exe = _tmux_path(ctx)
         check_posix_env_names(spec.env)

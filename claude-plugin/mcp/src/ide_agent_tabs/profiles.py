@@ -7,6 +7,7 @@ from collections.abc import Mapping, Sequence
 from types import MappingProxyType
 from typing import Any, Callable, NamedTuple
 
+from .ide_catalog import find_ide_entry
 from .jev.settings import CONFIG_FILE, JEV_OFF, JevSettings, parse_jev_settings
 from .jsjson import entries, is_finite, parse, trim, utf16_len
 from .jspath import posix_is_absolute, win32_is_absolute
@@ -25,7 +26,10 @@ ALLOW_RESUME_KEY = "allowResume"
 IDE_START_TIMEOUT_KEY = "ideStartTimeoutSec"
 DEFAULT_IDE_START_TIMEOUT_SEC = 180
 MAX_IDE_START_TIMEOUT_SEC = 3600
+WT_PROFILE_KEY = "windowsTerminalProfile"
+START_IDE_KEY = "startIde"
 
+_WT_PROFILE = re.compile(r'[^\s\x00-\x1f\x7f-\x9f;"-][^\s\x00-\x1f\x7f-\x9f;"]{0,79}')
 _PROFILE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 _BAD_ENV_NAME = re.compile("[=\\s\ufeff\x00]")
 
@@ -501,6 +505,8 @@ class TerminalSettings(NamedTuple):
     ide_start_timeout_sec: float = DEFAULT_IDE_START_TIMEOUT_SEC
     preferred_terminal: str | None = None
     shell: str | None = None
+    windows_terminal_profile: str | None = None
+    start_ide: str | None = None
 
 
 def variant_settings(t: TerminalSettings) -> dict[str, bool]:
@@ -569,6 +575,24 @@ def read_terminal_settings(config: dict[str, Any], warnings: list[str]) -> Termi
         shell = shell_value
     elif shell_value is not None:
         warnings.append(f'Ignoring shell in {CONFIG_FILE}: it must be "auto" or the absolute path of a shell executable')
+    wt_profile: str | None = None
+    wt_value = config.get(WT_PROFILE_KEY)
+    if isinstance(wt_value, str) and (_is_blank(wt_value) or wt_value == AUTO):
+        wt_profile = None
+    elif isinstance(wt_value, str) and _WT_PROFILE.fullmatch(wt_value):
+        wt_profile = wt_value
+    elif wt_value is not None:
+        warnings.append(
+            f"Ignoring {WT_PROFILE_KEY} in {CONFIG_FILE}: it must be a Windows Terminal profile name or GUID with no space, ';' or quote"
+        )
+    start_ide: str | None = None
+    start_value = config.get(START_IDE_KEY)
+    if isinstance(start_value, str) and (_is_blank(start_value) or start_value == AUTO):
+        start_ide = None
+    elif isinstance(start_value, str) and find_ide_entry(start_value) is not None:
+        start_ide = start_value
+    elif start_value is not None:
+        warnings.append(f"Ignoring {START_IDE_KEY} in {CONFIG_FILE}: it must be an IDE name such as vscode, antigravity or idea")
     return TerminalSettings(
         tab_routing=tab_routing,
         terminal_window=terminal_window,
@@ -582,6 +606,8 @@ def read_terminal_settings(config: dict[str, Any], warnings: list[str]) -> Termi
         ide_start_timeout_sec=timeout,
         preferred_terminal=preferred or None,
         shell=shell or None,
+        windows_terminal_profile=wt_profile,
+        start_ide=start_ide,
     )
 
 

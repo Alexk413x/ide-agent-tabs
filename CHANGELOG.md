@@ -20,9 +20,34 @@ Plugin and MCP server 0.15.0. The bundled IDE packages are unchanged (VS Code 0.
   `wsl guests:` lines in `net status`.
 - `send_message` takes the name that `list_sessions` shows for a session on another machine, such as
   `worker-1 [3fa9c1]@laptop`, as well as its id.
+- Windows Terminal tabs from a server inside WSL 2. The tab runs the agent in the distribution through
+  `wsl.exe` and the new `agent-launch.wsl` wrapper, and `list_tabs` and `close_tab` work from the Linux
+  side. `"windowsTerminalProfile"` in `config.json` picks the Windows Terminal profile for these tabs.
+- The Rex terminal driver. `open_tab` opens a tab in the Rex app through its `rex` command, on Windows and from
+  WSL, `list_tabs` and `close_tab` work, and the wake line can be typed into the tab. `"terminal": "rex"` picks
+  it, it comes last in every default order, and `"terminalWindow": "dedicated"` uses a Rex session named
+  `agent-tabs`.
+- Remote-WSL windows. Inside WSL, an editor that bundles its own remote support, such as Antigravity, starts as a
+  Remote-WSL window on the folder, so its extension runs in the distribution. A stale `remote-cli` launcher is
+  ignored.
+- `"startIde"` in `config.json` names an IDE that `open_tab` starts, before it falls back to a terminal, when no
+  running IDE has the project.
+- `agent-tabs setup [--json]` reports the terminals and IDEs that this machine offers, why a terminal isn't
+  available, which terminal an `open_tab` without `ide` would use, and the tab settings. It starts nothing.
+  The `setup` skill runs it first.
+- Each terminal driver gives a reason when it isn't available, and the `terminal <name> is not available` error
+  carries it.
+- Ghostty in WSL starts on the NVIDIA adapter (`MESA_D3D12_DEFAULT_ADAPTER_NAME=NVIDIA`) when the distribution has
+  one. WSL's default adapter is often an integrated GPU that offers OpenGL 4.1, and Ghostty needs 4.3. A value
+  you set stays.
 
 ### Fixed
 
+- `open_tab` opens the platform's default terminal when `config.json` names a terminal that the server
+  can't drive or that isn't available, and `reason` says so. Before, it returned an error. It still
+  returns an error when no terminal is available.
+- A server in WSL picks Windows Terminal, then tmux, WezTerm, kitty and Ghostty as its default terminal.
+  Before, it used the Linux order, which has no Windows Terminal.
 - `net tailscale on` creates the machine's network identity when it has none. Before, it stopped and asked
   for `net lan setup --openssl`. In WSL without Tailscale, the error says to run the command on the Windows
   side.

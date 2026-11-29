@@ -25,8 +25,8 @@ def find_executable(path_var: str, name: str, fallbacks: Sequence[str]) -> str |
     return find_on_path(path_var, name) or next((p for p in fallbacks if os.path.exists(p)), None)
 
 
-def start_detached(command: str, args: Sequence[str], env: Mapping[str, str], settle_ms: float) -> None:
-    child = spawn_detached([command, *args], env)
+def start_detached(command: str, args: Sequence[str], env: Mapping[str, str], settle_ms: float, cwd: str | None = None) -> None:
+    child = spawn_detached([command, *args], env, cwd)
     try:
         code = child.wait(timeout=settle_ms / 1000)
     except subprocess.TimeoutExpired:

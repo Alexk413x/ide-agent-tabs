@@ -87,12 +87,14 @@ def choose_ide(
 
 def choose_terminal(preferred: str | None, default_terminal: str | None, known: list[str]) -> Choice | ChoiceError:
     if preferred is not None:
-        if preferred not in known:
-            supported = ", ".join(known) or "none"
-            return ChoiceError(
-                f'config.json names terminal "{preferred}", which this server can\'t drive on this OS; supported: {supported}'
+        if preferred in known:
+            return Choice(preferred, "no IDE is running; preferred terminal from config.json")
+        if default_terminal is not None:
+            return Choice(
+                default_terminal, f'config.json names terminal "{preferred}", which isn\'t available here; platform default terminal'
             )
-        return Choice(preferred, "no IDE is running; preferred terminal from config.json")
+        supported = ", ".join(known) or "none"
+        return ChoiceError(f'config.json names terminal "{preferred}", which this server can\'t drive on this OS; supported: {supported}')
     if default_terminal is not None:
         return Choice(default_terminal, "no IDE is running; platform default terminal")
     return ChoiceError("no IDE is running and no supported terminal is available on this OS")

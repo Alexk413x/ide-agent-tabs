@@ -105,6 +105,9 @@ class Paths:
     def to_windows(self, wsl_path: str) -> str | None:
         return self._convert("-w", wsl_path)
 
+    def to_mixed(self, wsl_path: str) -> str | None:
+        return self._convert("-m", wsl_path)
+
 
 class _Profile:
     def __init__(self) -> None:

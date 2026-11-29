@@ -12,6 +12,7 @@ COMMANDS: dict[str, str] = {
     "jev": "ide_agent_tabs.jev.cli",
     "net": "ide_agent_tabs.net.cli",
     "server": "ide_agent_tabs.server_cli",
+    "setup": "ide_agent_tabs.setup_cli",
     "sync-ides": "ide_agent_tabs.sync_cli",
 }
 

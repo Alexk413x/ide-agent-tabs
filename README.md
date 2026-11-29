@@ -34,9 +34,12 @@ the new plugin as a normal plugin update.
 - An IDE: IntelliJ IDEA, Android Studio or another JetBrains IDE at build 262.10315 or later (2026.2.2),
   or VS Code 1.100 or later and editors built on it, such as Cursor, Windsurf, VSCodium, Antigravity, Kiro,
   Positron and Trae.
-- Or, without an IDE, a terminal: Windows Terminal or WezTerm on Windows; Ghostty, iTerm2, kitty, WezTerm
-  or tmux on macOS; Ghostty, kitty, WezTerm or tmux on Linux. iTerm2 and Ghostty on macOS need the
-  Automation permission that macOS asks for on the first tab.
+- Or, without an IDE, a terminal: Windows Terminal, WezTerm or Rex on Windows; Ghostty, iTerm2, kitty,
+  WezTerm, tmux or Rex on macOS; Ghostty, kitty, WezTerm, tmux or Rex on Linux; Windows Terminal, tmux,
+  WezTerm, kitty, Ghostty or Rex in WSL. iTerm2 and Ghostty on macOS need the Automation permission that
+  macOS asks for on the first tab. To see which terminals and IDEs this machine offers, and which one
+  `open_tab` would use, run `agent-tabs setup`. The `setup` skill runs it first and then guides you through
+  your environment.
 - At least one agent CLI, such as Claude Code, Codex, Antigravity CLI, Copilot CLI, Grok Build, Pi,
   Hermes, OpenCode, Qwen Code or Goose. Codex - LM Studio and Codex - Ollama run Codex with a local model
   and need LM Studio, or Ollama 0.13.4 or later.

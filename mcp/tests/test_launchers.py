@@ -10,7 +10,7 @@ from typing import Any
 
 from ide_agent_tabs.profiles import AgentProfile, launch_of
 from ide_agent_tabs.spec import launch_spec, posix_spec, power_shell_spec
-from ide_agent_tabs.terminals.shell import LoginShell, argv_mode_command
+from ide_agent_tabs.terminals.shell import LoginShell, argv_mode_command, surface_argv
 from support import ROOT, temp_home
 
 LAUNCH_DIR = os.path.join(ROOT, "claude-plugin", "dist", "launch")
@@ -230,6 +230,113 @@ class LauncherTest(unittest.TestCase):
         self.assertFalse(os.path.exists(spec_file), "the launcher deletes its spec")
         with open(pid_file, encoding="utf-8") as f:
             self.assertEqual(f.read().strip(), result.stdout)
+
+    @unittest.skipIf(WINDOWS, "the WSL wrapper runs under a POSIX sh")
+    def test_the_wsl_wrapper_starts_the_posix_launcher_and_writes_its_shell_pid(self) -> None:
+        bash = find_bash()
+        if bash is None:
+            self.skipTest("no bash found")
+        out = os.path.join(self.work, "wsl.json")
+        spec_file = os.path.join(self.work, "wsl.spec")
+        pid_file = os.path.join(self.work, "wsl.pid")
+        with open(spec_file, "wb") as f:
+            f.write(posix_spec(launch_spec("tab-1", self.work, self.launch(out, True), pid_file)))
+        result = subprocess.run(
+            ["/bin/sh", os.path.join(LAUNCH_DIR, "agent-launch.wsl"), bash, os.path.join(LAUNCH_DIR, "agent-launch.sh"), spec_file],
+            env={**os.environ, "HOME": self.work},
+            capture_output=True,
+            check=False,
+            encoding="utf-8",
+            errors="replace",
+            timeout=120,
+            stdin=subprocess.DEVNULL,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        got = self.read_probe(out)
+        got.pop("cwd")
+        self.assertEqual(got, self.expected(True))
+        self.assertFalse(os.path.exists(spec_file), "the launcher deletes its spec")
+        with open(pid_file, encoding="utf-8") as f:
+            self.assertRegex(f.read(), r"\A\d+\n\Z")
+
+
+RECORDER = """#!/bin/sh
+{ printf '%s\\n' "$IDE_AGENT_TABS_LAUNCHER" "$IDE_AGENT_TABS_SPEC"; for a in "$@"; do printf 'arg:%s\\n' "$a"; done; } > "$RECORD_OUT"
+"""
+
+STAND_IN_LAUNCHER = """printf '%s\\n%s\\n' "$IDE_AGENT_TABS_LAUNCHER" "$IDE_AGENT_TABS_SPEC" > "$RECORD_OUT"
+"""
+
+
+@unittest.skipIf(WINDOWS or not os.path.exists("/bin/sh"), "the WSL wrapper runs under a POSIX sh")
+class WslWrapperTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.work = temp_home(self, "iatwsl")
+        self.wrapper = os.path.join(LAUNCH_DIR, "agent-launch.wsl")
+        self.out = os.path.join(self.work, "out.txt")
+        self.env = {"PATH": os.environ.get("PATH", ""), "HOME": self.work, "RECORD_OUT": self.out}
+
+    def fake_shell(self, name: str) -> str:
+        folder = os.path.join(self.work, name + "-dir")
+        os.mkdir(folder)
+        path = os.path.join(folder, name)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(RECORDER)
+        os.chmod(path, 0o755)
+        return path
+
+    def run_wrapper(self, *args: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            ["/bin/sh", self.wrapper, *args],
+            env=self.env,
+            capture_output=True,
+            check=False,
+            encoding="utf-8",
+            errors="replace",
+            timeout=60,
+            stdin=subprocess.DEVNULL,
+        )
+
+    def lines(self) -> list[str]:
+        with open(self.out, encoding="utf-8") as f:
+            return f.read().splitlines()
+
+    def test_it_runs_the_login_shell_with_the_surface_argv_and_the_launcher_and_spec_in_the_environment(self) -> None:
+        launcher, spec = os.path.join(self.work, "agent-launch.sh"), os.path.join(self.work, "t.spec")
+        for name, kind in (("bash", "posix"), ("zsh", "posix"), ("fish", "fish")):
+            with self.subTest(shell=name):
+                shell = self.fake_shell(name)
+                result = self.run_wrapper(shell, launcher, spec)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                expected = [f"arg:{a}" for a in surface_argv(LoginShell(shell, kind))[1:]]
+                self.assertEqual(self.lines(), [launcher, spec, *expected])
+
+    def test_it_sources_the_launcher_in_a_real_login_shell(self) -> None:
+        bash = find_bash()
+        if bash is None:
+            self.skipTest("no bash found")
+        launcher = os.path.join(self.work, "stand-in.sh")
+        with open(launcher, "w", encoding="utf-8") as f:
+            f.write(STAND_IN_LAUNCHER)
+        spec = os.path.join(self.work, "t.spec")
+        result = self.run_wrapper(bash, launcher, spec)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.lines(), [launcher, spec])
+
+    def test_it_refuses_a_shell_path_that_is_not_absolute_or_holds_other_characters(self) -> None:
+        for shell in ("", "bash", "/bin/ba sh", "/bin/bash;id", "/bin/$(id)", "/bin/ba'sh", '/bin/ba"sh'):
+            with self.subTest(shell=shell):
+                result = self.run_wrapper(shell, "/l.sh", "/t.spec")
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("unsafe shell path", result.stderr)
+        self.assertFalse(os.path.exists(self.out))
+
+    def test_it_refuses_a_missing_launcher_or_spec(self) -> None:
+        shell = self.fake_shell("bash")
+        for args in ((shell,), (shell, "/l.sh"), (shell, "", "/t.spec")):
+            with self.subTest(args=args):
+                self.assertEqual(self.run_wrapper(*args).returncode, 1)
+        self.assertFalse(os.path.exists(self.out))
 
 
 if __name__ == "__main__":

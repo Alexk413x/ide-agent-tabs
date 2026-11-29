@@ -1,0 +1,26 @@
+#!/bin/sh
+# Usage: agent-launch.wsl SHELL LAUNCHER SPEC. Windows Terminal starts it through wsl.exe, so no shell syntax crosses that command line.
+shell=$1
+launcher=$2
+spec=$3
+case $shell in
+    /*[!A-Za-z0-9._/+-]* | [!/]* | "")
+        printf 'ide-agent-tabs: unsafe shell path\n' >&2
+        exit 1
+        ;;
+esac
+if [ -z "$launcher" ] || [ -z "$spec" ]; then
+    printf 'ide-agent-tabs: missing launcher or spec path\n' >&2
+    exit 1
+fi
+IDE_AGENT_TABS_LAUNCHER=$launcher
+IDE_AGENT_TABS_SPEC=$spec
+export IDE_AGENT_TABS_LAUNCHER IDE_AGENT_TABS_SPEC
+case ${shell##*/} in
+    fish)
+        exec "$shell" -l -i -c "source \"\$IDE_AGENT_TABS_LAUNCHER\"; exec $shell -l -i"
+        ;;
+    *)
+        exec "$shell" -l -i -c ". \"\$IDE_AGENT_TABS_LAUNCHER\"; exec $shell -l -i"
+        ;;
+esac
