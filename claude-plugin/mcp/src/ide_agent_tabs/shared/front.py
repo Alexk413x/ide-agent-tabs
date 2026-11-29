@@ -16,7 +16,19 @@ from typing import Any, Callable, NamedTuple, cast
 from ..jsjson import MAX_SAFE_INTEGER, js_string, parse, stringify
 from .hub import ROOTS_REQUEST, Identity
 from .socket_owner import connection_owner
-from .state import AGENT_NAME, HEADER_AGENT, HEADER_CLIENT, HEADER_CWD, HEADER_PID, HEADER_PID_START, HEADER_TAB, TAB_ID
+from .state import (
+    AGENT_NAME,
+    CHALLENGE,
+    HEADER_AGENT,
+    HEADER_CHALLENGE,
+    HEADER_CLIENT,
+    HEADER_CWD,
+    HEADER_PID,
+    HEADER_PID_START,
+    HEADER_TAB,
+    TAB_ID,
+    health_proof,
+)
 
 MODERN_PROTOCOL = "2026-07-28"
 CLASSIC_PROTOCOLS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
@@ -342,7 +354,7 @@ class Handler(socketserver.StreamRequestHandler):
             return
         path = self.path.split("?", 1)[0]
         if path == "/health" and self.command == "GET":
-            self.send(200, deps.health())
+            self.send(200, self._health())
             return
         if path == "/shutdown":
             self._shutdown()
@@ -361,6 +373,17 @@ class Handler(socketserver.StreamRequestHandler):
             self.refuse(404, "not found")
             return
         self._mcp_post()
+
+    # A client sends a random challenge and gets a proof that this server can read the user's token, before it
+    # sends any token here.
+    def _health(self) -> dict[str, Any]:
+        deps = self.front.deps
+        health = dict(deps.health())
+        challenge = self.header(HEADER_CHALLENGE)
+        pid = health.get("pid")
+        if challenge is not None and CHALLENGE.fullmatch(challenge) and deps.token and isinstance(pid, int):
+            health["proof"] = health_proof(deps.token, deps.port, pid, challenge)
+        return health
 
     def _origin_refusal(self) -> str | None:
         front = self.front

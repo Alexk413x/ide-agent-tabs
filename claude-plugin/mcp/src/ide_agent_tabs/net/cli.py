@@ -29,7 +29,7 @@ from ..liveness import pid_alive
 from ..messaging.sessions import SESSION_ID
 from ..processes import spawn_detached, terminal_environment
 from ..profiles import TAB_ID_ENV
-from ..shared.client import ensure_server, probe, server_command, verified_state
+from ..shared.client import ensure_server, probe, server_command, stoppable_state
 from ..shared.state import DEFAULT_PORT as SERVER_DEFAULT_PORT
 from ..shared.state import PORT_OPTION_ENV, SERVER_LAUNCHER, parse_port
 from ..version import PACKAGE_VERSION, compare_versions
@@ -38,7 +38,7 @@ from .certgen import CertgenError, Identity, generate_identity
 from .client import identity_dir, local_device_id, peer_cert_path, send_request
 from .confirm import ConfirmError, confirm
 from .firewall import FirewallError
-from .hub import default_member_folder
+from .hub import default_member_folder, wide_folder_problem
 from .hubstate import HubStateError, clear_removed, ensure_hub_key, remove_hub_state
 from .identity import der_from_pem, format_digest, parse_device_id
 from .interfaces import InterfaceError, InterfaceInfo, interface_for
@@ -161,9 +161,10 @@ def _server_launcher() -> str:
 
 
 # A server whose state file is in another home belongs to another user or test, so it is neither shown nor replaced.
+# Nothing is sent to it here, so a server older than the health proof counts when its pid and port match.
 def _server_health(home: str, port: int) -> dict[str, Any] | None:
     found = probe(port)
-    if found.kind != "ours" or found.health is None or verified_state(home, port, found.health) is None:
+    if found.health is None or stoppable_state(home, port, found) is None:
         return None
     return found.health
 
@@ -1174,12 +1175,29 @@ def _folder_key(path: str) -> str:
     return os.path.normcase(os.path.normpath(path))
 
 
+# Checks a folder against the home folder as given and as its real path, since a stored folder is a real path.
+def _wide_folder(svc: Services, folder: str) -> str | None:
+    homes = (svc.user_home, os.path.realpath(svc.user_home)) if svc.user_home else ("",)
+    return next((problem for home in homes if (problem := wide_folder_problem(folder, home)) is not None), None)
+
+
 def folder_defaults(svc: Services, config: NetworkConfig, folder: str | None) -> dict[str, list[str]]:
     if config.member_folders and config.outbound_folders:
         return {}
     session = os.path.abspath(folder if folder is not None else svc.cwd())
     _local_folder(session, "the session folder")
-    default = _local_folder(default_member_folder(session, svc.user_home), "the default member folder")
+    found = default_member_folder(session, svc.user_home)
+    default = None if found is None else _local_folder(found, "the default member folder")
+    # Sharing a root, the home folder or a system folder with every member is far too wide, so set nothing and let
+    # the user name a folder.
+    if default is None or _wide_folder(svc, default) is not None:
+        reason = _wide_folder(svc, session) or "it is too close to a system folder or another user's home"
+        svc.err(
+            f"warning: no default member folder was set, because the session folder {session} is too wide to share "
+            f"with the hub ({reason}). Members can open no tabs on this machine, and its sessions can't reach them, "
+            'until you name a folder: agent-tabs net folders add "<folder>" and agent-tabs net folders add --outbound "<folder>".'
+        )
+        return {}
     updates: dict[str, list[str]] = {}
     if not config.member_folders:
         updates["memberFolders"] = [default]
@@ -1189,8 +1207,8 @@ def folder_defaults(svc: Services, config: NetworkConfig, folder: str | None) ->
 
 
 def report_folders(svc: Services, config: NetworkConfig, updates: Mapping[str, Sequence[str]]) -> None:
-    svc.out(f"member folders: {', '.join(updates.get('memberFolders', config.member_folders))}")
-    svc.out(f"outbound folders: {', '.join(updates.get('outboundFolders', config.outbound_folders))}")
+    svc.out(f"member folders: {', '.join(updates.get('memberFolders', config.member_folders)) or 'none'}")
+    svc.out(f"outbound folders: {', '.join(updates.get('outboundFolders', config.outbound_folders)) or 'none'}")
 
 
 def _cmd_hub_create(svc: Services, args: Sequence[str]) -> int:
@@ -1357,12 +1375,23 @@ def _cmd_folders(svc: Services, args: Sequence[str]) -> int:
         else:
             svc.out("member folders: " + (", ".join(config.member_folders) or "none"))
             svc.out("outbound folders: " + (", ".join(config.outbound_folders) or "none"))
+        # An older version could set the home folder or a root as the default, so name any such folder.
+        for listed in config.member_folders:
+            problem = _wide_folder(svc, listed)
+            if problem is not None:
+                svc.err(
+                    f"warning: the member folder {listed} is too wide to share with the hub ({problem}). "
+                    f'Remove it with agent-tabs net folders remove "{listed}" and add a folder inside it.'
+                )
         return 0
     path: str | None = options.path
     if path is None:
         raise UsageError(f"agent-tabs net folders {options.action}: expected an absolute path")
     if options.action == "add":
         real = _local_folder(path, kind)
+        problem = None if options.outbound else _wide_folder(svc, real)
+        if problem is not None:
+            raise CliError(f"{kind}: {real} is too wide to share with the hub ({problem}); add a folder inside it instead")
         if any(_folder_key(f) == _folder_key(real) for f in folders):
             svc.out(f"{real} is already an {kind}." if options.outbound else f"{real} is already a {kind}.")
             return 0

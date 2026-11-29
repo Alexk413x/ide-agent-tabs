@@ -2,23 +2,44 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 import threading
 import time
 import unittest
 from http.server import BaseHTTPRequestHandler, HTTPServer
-from typing import Any
+from typing import Any, ClassVar
 from unittest import mock
 
 from ide_agent_tabs.liveness import pid_alive
 from ide_agent_tabs.net.login_task import LoginTaskError
-from ide_agent_tabs.shared.client import ensure_server, probe, server_command, start_server, stop_server
+from ide_agent_tabs.shared.client import (
+    ensure_server,
+    notify_end,
+    probe,
+    server_command,
+    start_server,
+    stop_server,
+    stoppable_state,
+    verified_state,
+    verified_token,
+)
 from ide_agent_tabs.shared.handover import claim_port
 from ide_agent_tabs.shared.headers import helper_headers, launcher_path
 from ide_agent_tabs.shared.start_hook import run as run_hook
-from ide_agent_tabs.shared.state import ServerState, read_state, read_token, state_path, write_state
+from ide_agent_tabs.shared.state import (
+    HEADER_CHALLENGE,
+    ServerState,
+    ensure_token,
+    new_token,
+    read_state,
+    read_token,
+    state_path,
+    write_state,
+)
 from shared_support import McpHttp, free_port, pid_headers, reset_store_mode, serve
+from shared_support import request as raw_request
 from store_host import StoreHost
 from support import ROOT, temp_home
 
@@ -164,6 +185,101 @@ class OtherProgramTest(unittest.TestCase):
         )
 
 
+# A program that took the port and answers /health with the pid in this user's state file, but can't read the token.
+class _Squatter(BaseHTTPRequestHandler):
+    health: ClassVar[dict[str, Any]] = {}
+    seen: ClassVar[list[tuple[str, str | None]]] = []
+
+    def do_GET(self) -> None:
+        self._answer()
+
+    def do_POST(self) -> None:
+        self._answer()
+
+    def _answer(self) -> None:
+        self.seen.append((self.path, self.headers.get("Authorization")))
+        body = json.dumps(self.health).encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, format: str, *args: Any) -> None:
+        pass
+
+
+class HealthProofTest(unittest.TestCase):
+    def squatter(self, home: str, version: str) -> int:
+        server = HTTPServer(("127.0.0.1", free_port()), _Squatter)
+        port = server.server_address[1]
+        _Squatter.seen = []
+        _Squatter.health = {"service": "ide-agent-tabs", "version": version, "pid": 4242, "port": port}
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        write_state(home, ServerState(4242, port, version, "now", "s" * 64))
+        return port
+
+    def test_the_real_server_proves_it_reads_the_token_and_gets_it(self) -> None:
+        home = temp_home(self, "iat-srv-")
+        server = serve(self, home, StoreHost(home))
+        found = probe(server.port)
+        self.assertRegex(found.proof, r"^[0-9a-f]{64}$")
+        self.assertNotIn("proof", found.health or {})
+        self.assertIsNotNone(verified_state(home, server.port, found))
+        self.assertEqual(verified_token(home, server.port, found), server.token)
+        self.assertEqual(ensure_server(["unused"], server.port, home, "0", 500).token, server.token)
+
+    def test_a_proof_for_another_challenge_or_another_token_is_refused(self) -> None:
+        home = temp_home(self, "iat-srv-")
+        server = serve(self, home, StoreHost(home))
+        found = probe(server.port)
+        self.assertIsNone(verified_state(home, server.port, found._replace(challenge=new_token())))
+        self.assertIsNone(verified_state(home, server.port, found._replace(proof="")))
+        other = temp_home(self, "iat-srv-")
+        ensure_token(other)
+        write_state(other, read_state(home, server.port))  # type: ignore[arg-type]
+        self.assertIsNone(verified_state(other, server.port, found))
+
+    def test_a_health_request_without_a_challenge_gets_no_proof(self) -> None:
+        home = temp_home(self, "iat-srv-")
+        server = serve(self, home, StoreHost(home))
+        self.assertNotIn("proof", raw_request(server.port, "/health", "GET").json)
+        self.assertNotIn("proof", raw_request(server.port, "/health", "GET", {HEADER_CHALLENGE: "not hex"}).json)
+
+    def test_a_listener_with_the_right_pid_but_no_proof_gets_no_token(self) -> None:
+        home = temp_home(self, "iat-srv-")
+        ensure_token(home)
+        port = self.squatter(home, "9.9.9")
+        found = probe(port)
+        self.assertEqual(found.kind, "ours")
+        self.assertIsNone(verified_state(home, port, found))
+        self.assertIsNone(stoppable_state(home, port, found))
+        ensured = ensure_server(["unused"], port, home, "0", 300)
+        self.assertIsNone(ensured.token)
+        self.assertIn("gives no proof that it is this user's server", ensured.problem or "")
+        self.assertFalse(notify_end(home, port, 1234))
+        self.assertFalse(stop_server(home, port, 300)["stopped"])
+        headers = helper_headers(
+            {"IDE_AGENT_TABS_HOME": home, "CLAUDE_CODE_MCP_SERVER_URL": f"http://127.0.0.1:{port}/mcp"}, PLUGIN, wait_ms=300
+        )
+        self.assertNotIn("Authorization", headers)
+        self.assertEqual([path for path, _auth in _Squatter.seen if path != "/health"], [])
+        self.assertTrue(all(auth is None for _path, auth in _Squatter.seen))
+
+    def test_a_listener_older_than_the_proof_gets_only_its_shutdown_token(self) -> None:
+        home = temp_home(self, "iat-srv-")
+        ensure_token(home)
+        port = self.squatter(home, "0.14.6")
+        found = probe(port)
+        self.assertIsNone(verified_state(home, port, found))
+        self.assertIsNotNone(stoppable_state(home, port, found))
+        self.assertIsNone(ensure_server(["unused"], port, home, "0.0.1", 300).token)
+        log: list[str] = []
+        self.assertIsNone(claim_port(port, home, "9.9.9", log.append, 300))
+        self.assertEqual([auth for _path, auth in _Squatter.seen if auth is not None], [f"Bearer {'s' * 64}"])
+
+
 class HandoverTest(unittest.TestCase):
     def test_a_newer_build_takes_the_port_from_an_older_one_it_verifies_and_leaves_a_newer_or_unverified_one(self) -> None:
         home = temp_home(self, "iat-srv-")
@@ -178,6 +294,22 @@ class HandoverTest(unittest.TestCase):
         write_state(home, honest)
         self.assertIsNone(claim_port(port, home, "0.0.1", log.append, 300))
         sock = claim_port(port, home, "9.9.9", log.append)
+        self.assertIsNotNone(sock)
+        assert sock is not None
+        sock.close()
+        self.assertTrue(old.stopped.wait(10))
+
+    def test_a_newer_build_takes_the_port_from_a_server_older_than_the_proof(self) -> None:
+        home = temp_home(self, "iat-srv-")
+        # A server from before the proof ignores the challenge header.
+        with mock.patch("ide_agent_tabs.shared.front.CHALLENGE", re.compile("(?!)")):
+            old = serve(self, home, StoreHost(home), version="0.14.6")
+            port = old.port
+            found = probe(port)
+            self.assertEqual(found.proof, "")
+            self.assertIsNone(verified_token(home, port, found))
+            log: list[str] = []
+            sock = claim_port(port, home, "9.9.9", log.append)
         self.assertIsNotNone(sock)
         assert sock is not None
         sock.close()

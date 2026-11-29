@@ -21,7 +21,7 @@ from ide_agent_tabs.net.identity import der_from_pem
 from ide_agent_tabs.net.listener import Listener, Options
 from ide_agent_tabs.net.policy import NetworkConfig, PeerGrant, Policy, load_policy, save_policy
 from ide_agent_tabs.net.private_files import ensure_private_dir
-from ide_agent_tabs.shared.state import ServerState, write_state
+from ide_agent_tabs.shared.state import HEADER_CHALLENGE, ServerState, ensure_token, health_proof, write_state
 
 OPENSSL = Path(r"C:\Program Files\Git\usr\bin\openssl.exe") if os.name == "nt" else Path(shutil.which("openssl") or "/nonexistent/openssl")
 HAS_OPENSSL = OPENSSL.is_file()
@@ -93,10 +93,13 @@ class FakeIngress:
         state_pid: int | None = None,
         serve_health: bool = True,
         health_version: str = "1",
+        prove: bool = True,
     ) -> None:
         self.home = home
         self.seen: list[dict[str, Any]] = []
         self.token = ingress.ensure_ingress_token(home)
+        # A fake that can't read the local token answers no challenge, like a program squatting on the port.
+        local_token = ensure_token(home) if prove else None
         self.reply = reply or (lambda peer, request: wire.ok_reply(request["id"], {"peer": peer}))
         outer = self
 
@@ -114,10 +117,12 @@ class FakeIngress:
 
             def do_GET(self) -> None:
                 if self.path == "/health" and serve_health:
-                    self._send(
-                        200,
-                        {"service": "ide-agent-tabs", "pid": health_pid or os.getpid(), "version": health_version, "port": outer.port},
-                    )
+                    pid = health_pid or os.getpid()
+                    health: dict[str, Any] = {"service": "ide-agent-tabs", "pid": pid, "version": health_version, "port": outer.port}
+                    challenge = self.headers.get(HEADER_CHALLENGE)
+                    if local_token is not None and challenge is not None:
+                        health["proof"] = health_proof(local_token, outer.port, pid, challenge)
+                    self._send(200, health)
                 else:
                     self._send(404, b"not here")
 
