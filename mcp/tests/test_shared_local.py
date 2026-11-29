@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import contextlib
 import json
 import os
 import socket
@@ -109,6 +108,20 @@ class OwnerHost(Catalog):
 def unix_socket() -> socket.socket:
     assert sys.platform != "win32"
     return socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+
+
+def reply_to_a_refused_peer(path: str) -> bytes:
+    with unix_socket() as s:
+        s.settimeout(10)
+        s.connect(path)
+        # The listener may close before the request leaves: macOS then fails the send with ENOTCONN, Linux with EPIPE.
+        try:
+            s.sendall(b"GET /health HTTP/1.1\r\nHost: 127.0.0.1:1\r\n\r\n")
+            return s.recv(100)
+        except socket.timeout:
+            raise
+        except OSError:
+            return b""
 
 
 def endpoint_of(test: unittest.TestCase, home: str, port: int) -> str:
@@ -248,12 +261,7 @@ class UnixListenerTest(unittest.TestCase):
         original = local.unix_peer
         local.unix_peer = lambda _sock: None
         self.addCleanup(setattr, local, "unix_peer", original)
-        with unix_socket() as s:
-            s.settimeout(10)
-            s.connect(self.path)
-            s.sendall(b"GET /health HTTP/1.1\r\nHost: 127.0.0.1:1\r\n\r\n")
-            with contextlib.suppress(ConnectionResetError):
-                self.assertEqual(s.recv(100), b"")
+        self.assertEqual(reply_to_a_refused_peer(self.path), b"")
 
     def test_a_peer_with_no_start_time_is_closed_before_a_byte_is_read(self) -> None:
         listener = open_local(self.front, self.home, self.port, self.log)
@@ -263,12 +271,7 @@ class UnixListenerTest(unittest.TestCase):
         original = local.unix_peer
         local.unix_peer = lambda _sock: Peer(os.getpid(), None, None)
         self.addCleanup(setattr, local, "unix_peer", original)
-        with unix_socket() as s:
-            s.settimeout(10)
-            s.connect(self.path)
-            s.sendall(b"GET /health HTTP/1.1\r\nHost: 127.0.0.1:1\r\n\r\n")
-            with contextlib.suppress(ConnectionResetError):
-                self.assertEqual(s.recv(100), b"")
+        self.assertEqual(reply_to_a_refused_peer(self.path), b"")
 
     def test_an_accept_that_fails_is_logged_once_and_the_listener_keeps_serving(self) -> None:
         listener = open_local(self.front, self.home, self.port, self.log)
