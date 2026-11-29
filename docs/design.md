@@ -3578,6 +3578,14 @@ on the hub machine, and nothing starts it yet.
   exchanged. `agent-tabs connector revoke` drops every client and token.
 - Every socket read times out after 20 seconds, at most 32 requests are handled at once, and at most 4
   `wait_for_message` calls run at once.
+- Only Anthropic's published outbound ranges for connector calls, 160.79.104.0/21 and 153.61.208.0/20, get
+  past Funnel. Funnel sets `X-Forwarded-For` to the one caller address it saw, replacing any the caller sent, so
+  the connector checks that address and answers anything else with 403 before any limit or token is touched. A
+  request for the public host with no forwarded address, or with two, is refused. `/authorize` is the one
+  exception, because the person's own browser opens it; a stranger there has no client to approve, since only
+  Anthropic can register one, and still needs the pairing code. `--allow-from <cidr,...>` replaces the ranges
+  for the day Anthropic changes them, and takes nothing wider than a /16, so the check can't be switched off.
+  Loopback requests with a loopback Host need no forwarded address.
 - `/mcp` without a valid token answers 401 with `WWW-Authenticate: Bearer resource_metadata=...`, as
   claude.ai expects. The shared server keeps its 403. Host must be the public host or loopback.
 - It answers `initialize`, `ping` and `tools/list` itself and forwards `tools/call` for

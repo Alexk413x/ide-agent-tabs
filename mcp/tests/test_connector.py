@@ -13,11 +13,21 @@ from ide_agent_tabs.connector import cli as connector_cli
 from ide_agent_tabs.connector import oauth
 from ide_agent_tabs.connector import server as server_module
 from ide_agent_tabs.connector.oauth import CALLBACK_URIS, AuthError, AuthServer, new_pairing_code, pkce_challenge, valid_public_url
-from ide_agent_tabs.connector.server import MAX_WAITS, REGISTRATIONS_PER_MINUTE, TOOLS, ConnectorServer
+from ide_agent_tabs.connector.server import (
+    ANTHROPIC_SOURCES,
+    MAX_WAITS,
+    REGISTRATIONS_PER_MINUTE,
+    TOOLS,
+    ConnectorServer,
+    parse_sources,
+    source_allowed,
+)
 from ide_agent_tabs.connector.upstream import CONNECTOR_AGENT, CONNECTOR_CLIENT, WAIT_CAP_S, Upstream, UpstreamError
 from ide_agent_tabs.jsjson import parse, stringify
 
 PUBLIC = "https://marbles-pc.example.ts.net"
+CLAUDE_IP = "160.79.104.10"
+STRANGER_IP = "203.0.113.7"
 VERIFIER = "v" * 64
 
 
@@ -253,7 +263,7 @@ class FakeUpstream:
         return {"content": [{"type": "text", "text": f"ran {name}"}]}
 
 
-class ServerTest(unittest.TestCase):
+class _ServerCase(unittest.TestCase):
     def setUp(self) -> None:
         self.dir = tempfile.TemporaryDirectory()
         self.home = self.dir.name
@@ -271,11 +281,19 @@ class ServerTest(unittest.TestCase):
         self.dir.cleanup()
 
     def _request(
-        self, method: str, path: str, body: str = "", headers: dict[str, str] | None = None, host: str | None = None
+        self,
+        method: str,
+        path: str,
+        body: str = "",
+        headers: dict[str, str] | None = None,
+        host: str | None = None,
+        source: str | None = CLAUDE_IP,
     ) -> tuple[int, dict[str, str], str]:
         conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
         try:
-            sent = {"Host": host or urlsplit(PUBLIC).netloc, **(headers or {})}
+            # Funnel sets X-Forwarded-For to the caller it saw; the default is an address in Anthropic's range.
+            forwarded = {"X-Forwarded-For": source} if source is not None else {}
+            sent = {"Host": host or urlsplit(PUBLIC).netloc, **forwarded, **(headers or {})}
             conn.request(method, path, body=body.encode("utf-8") if body else None, headers=sent)
             response = conn.getresponse()
             return response.status, {k.lower(): v for k, v in response.getheaders()}, response.read().decode("utf-8")
@@ -311,6 +329,8 @@ class ServerTest(unittest.TestCase):
         )
         return status, parse(body) if body else None
 
+
+class ServerTest(_ServerCase):
     def test_metadata(self) -> None:
         status, _, body = self._request("GET", "/.well-known/oauth-protected-resource")
         self.assertEqual(status, 200)
@@ -423,6 +443,86 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(reply["error"]["code"], -32022)
 
 
+class SourceTest(_ServerCase):
+    """Only Anthropic's outbound ranges get past Funnel, except the page the person's own browser opens."""
+
+    def test_anthropic_ranges_parse(self) -> None:
+        self.assertEqual([str(n) for n in parse_sources(list(ANTHROPIC_SOURCES)) or ()], list(ANTHROPIC_SOURCES))
+
+    def test_too_wide_or_bad_ranges_are_refused(self) -> None:
+        for values in (["0.0.0.0/0"], ["10.0.0.0/8"], ["::/0"], ["2001:db8::/16"], ["not a range"], ["160.79.104.1/21"], []):
+            self.assertIsNone(parse_sources(values), values)
+
+    def test_source_matching(self) -> None:
+        allowed = parse_sources(list(ANTHROPIC_SOURCES)) or ()
+        self.assertTrue(source_allowed("160.79.104.10", allowed))
+        self.assertTrue(source_allowed("153.61.223.255", allowed))
+        self.assertTrue(source_allowed("::ffff:160.79.111.1", allowed))
+        self.assertTrue(source_allowed("203.0.113.7, 160.79.104.10", allowed))
+        for value in ("160.79.112.0", "203.0.113.7", "160.79.104.10, 203.0.113.7", "", "garbage", "2607:6bc0::1"):
+            self.assertFalse(source_allowed(value, allowed), value)
+
+    def test_a_stranger_is_refused_everywhere_but_the_pairing_page(self) -> None:
+        for method, path in (
+            ("GET", "/.well-known/oauth-protected-resource"),
+            ("GET", "/.well-known/oauth-authorization-server"),
+            ("GET", "/health"),
+            ("POST", "/register"),
+            ("POST", "/token"),
+            ("POST", "/mcp"),
+        ):
+            status, _, body = self._request(method, path, "{}" if method == "POST" else "", source=STRANGER_IP)
+            self.assertEqual(status, 403, path)
+            self.assertIn("Claude only", body)
+
+    def test_a_stranger_can_not_fill_the_registration_limit(self) -> None:
+        body = stringify({"redirect_uris": list(CALLBACK_URIS)})
+        for _ in range(REGISTRATIONS_PER_MINUTE * 2):
+            self.assertEqual(self._request("POST", "/register", body, {"Content-Type": "application/json"}, source=STRANGER_IP)[0], 403)
+        self.assertEqual(self._request("POST", "/register", body, {"Content-Type": "application/json"})[0], 201)
+
+    def test_a_stranger_with_a_stolen_token_is_refused(self) -> None:
+        token = self._token()
+        status, _, _ = self._request(
+            "POST",
+            "/mcp",
+            stringify({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}),
+            {"Content-Type": "application/json", "Authorization": f"Bearer {token}"},
+            source=STRANGER_IP,
+        )
+        self.assertEqual(status, 403)
+        self.assertEqual(self._rpc(token, "tools/list")[0], 200)
+
+    def test_the_pairing_page_opens_from_any_browser(self) -> None:
+        client = self.auth.register({"redirect_uris": list(CALLBACK_URIS)})["client_id"]
+        status, _, body = self._request("GET", "/authorize?" + urlencode(_authorize_query(client)), source=STRANGER_IP)
+        self.assertEqual(status, 200)
+        self.assertIn("Pairing code", body)
+
+    def test_the_public_host_without_a_forwarded_address_is_refused(self) -> None:
+        self.assertEqual(self._request("GET", "/.well-known/oauth-authorization-server", source=None)[0], 403)
+
+    def test_two_forwarded_headers_are_refused(self) -> None:
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        try:
+            conn.putrequest("GET", "/health", skip_host=True)
+            conn.putheader("Host", urlsplit(PUBLIC).netloc)
+            conn.putheader("X-Forwarded-For", CLAUDE_IP)
+            conn.putheader("X-Forwarded-For", STRANGER_IP)
+            conn.endheaders()
+            self.assertEqual(conn.getresponse().status, 403)
+        finally:
+            conn.close()
+
+    def test_a_local_request_on_loopback_needs_no_forwarded_address(self) -> None:
+        self.assertEqual(self._request("GET", "/health", host=f"127.0.0.1:{self.port}", source=None)[0], 200)
+
+    def test_allow_from_replaces_the_ranges(self) -> None:
+        self.server.allowed_sources = parse_sources(["203.0.113.0/24"]) or ()
+        self.assertEqual(self._request("GET", "/health", source=STRANGER_IP)[0], 200)
+        self.assertEqual(self._request("GET", "/health")[0], 403)
+
+
 class FakeResponse:
     def __init__(self, status: int, body: str) -> None:
         self.status = status
@@ -520,6 +620,13 @@ class CliTest(unittest.TestCase):
                 code, text = self._run(*args)
                 self.assertEqual(code, 2)
                 self.assertIn("connector serve --public-url", parse(text)["error"])
+
+    def test_serve_refuses_an_allow_from_that_lets_everyone_in(self) -> None:
+        for ranges in ("0.0.0.0/0", "160.79.104.0/21,10.0.0.0/8", "nonsense"):
+            with self.subTest(ranges=ranges):
+                code, text = self._run("serve", "--public-url", PUBLIC, "--allow-from", ranges)
+                self.assertEqual(code, 2)
+                self.assertIn("--allow-from", parse(text)["error"])
 
 
 if __name__ == "__main__":
