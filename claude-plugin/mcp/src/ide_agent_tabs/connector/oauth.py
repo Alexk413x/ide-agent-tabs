@@ -33,6 +33,7 @@ CALLBACK_URIS = ("https://claude.ai/api/mcp/auth_callback",)
 CONNECTOR_DIR = "connector"
 STATE_FILE = "state.json"
 PAIRING_FILE = "pairing.json"
+WORKSPACE_DIR = "workspace"
 ACCESS_TTL_S = 3600
 REFRESH_TTL_S = 30 * 24 * 3600
 CODE_TTL_S = 120
@@ -74,6 +75,11 @@ class _Code(NamedTuple):
 
 def connector_dir(home: str) -> str:
     return os.path.join(home, CONNECTOR_DIR)
+
+
+def connector_workspace(home: str) -> str:
+    """The folder the connector's session works in. It counts as an outbound folder, so Duet reaches hub members."""
+    return os.path.join(connector_dir(home), WORKSPACE_DIR)
 
 
 def _digest(secret: str) -> str:

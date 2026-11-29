@@ -3588,8 +3588,9 @@ on the hub machine, and nothing starts it yet.
   Tabs home. That client has a stable session id and mailbox, so its sends carry `from` and replies come
   back to it. Recipients see the `duet` agent and that folder, not a Claude Code session in the home folder.
   The shared server token is sent only after the port answers as this user's verified server.
-- The workspace folder is in no `network.outboundFolders` entry until the person adds it, so by default
-  the connector sees and messages this machine's sessions only. Adding it lets Duet reach hub members.
+- The outbound checks count the workspace folder as an outbound folder, so the connector sees and
+  messages the sessions on every machine of the hub without a setting. A session a peer started is still
+  refused by its origin, and the network must be on.
 - A message from the connector reaches an agent that may act on it, so the server's instructions tell
   Duet to send only what the person asked for in their own words.
 - Not in phase 1: opening and closing tabs, reading output, a machine list, a login task, and any change

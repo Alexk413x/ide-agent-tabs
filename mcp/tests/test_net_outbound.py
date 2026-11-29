@@ -6,6 +6,7 @@ import unittest
 from typing import Any
 
 from ide_agent_tabs.clock import now_ms
+from ide_agent_tabs.connector.oauth import connector_workspace
 from ide_agent_tabs.messaging import store as mail
 from ide_agent_tabs.messaging.history import Who, history
 from ide_agent_tabs.messaging.sessions import read_presence
@@ -127,6 +128,14 @@ class SendTest(NetCase):
         os.makedirs(inner)
         caller = Caller("tab-a", inner)
         self.assertEqual(self.net.send(caller, {"to": "tab-r@laptop", "text": "hi"})["delivery"], "remote")
+
+    def test_the_duet_connector_reaches_peers_without_an_outbound_folder(self) -> None:
+        self.enable(outboundFolders=[])
+        caller = Caller("tab-a", connector_workspace(self.home))
+        self.assertEqual(self.net.send(caller, {"to": "tab-r@laptop", "text": "hi"})["delivery"], "remote")
+        with self.assertRaises(OutboundError) as caught:
+            self.net.send(Caller("tab-a", os.path.join(self.home, "connector")), {"to": "tab-r@laptop", "text": "hi"})
+        self.assertEqual(str(caught.exception), FOLDER_REFUSAL)
 
     def test_a_remote_origin_session_may_not_send_to_peers(self) -> None:
         self.record_remote_tab("tab-a")
@@ -576,6 +585,12 @@ class MemberRowsTest(NetCase):
         self.assertEqual(load_policy(self.home).peers[0].send, ())
         self.seed({"sessions": [wire_row("tab-r")], "folders": []})
         self.assertEqual([r["id"] for r in self.remote_rows()], ["tab-r@laptop"])
+
+    def test_the_duet_connector_sees_member_rows_without_an_outbound_folder(self) -> None:
+        self.seed({"sessions": [wire_row("tab-r")], "folders": []})
+        self.enable(outboundFolders=[])
+        rows = self.net.remote_rows(Caller("tab-duet", connector_workspace(self.home)))
+        self.assertEqual([r["id"] for r in rows], ["tab-r@laptop"])
 
     def test_no_rows_appear_outside_an_allowed_folder(self) -> None:
         self.seed({"sessions": [wire_row("tab-r")], "folders": []})
