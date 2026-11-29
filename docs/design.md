@@ -531,7 +531,7 @@ the command as literal arguments. The launcher therefore creates the tab id befo
 `headers.py` takes the same four values from its arguments that it takes from the environment under
 Claude Code, and adds `X-Agent-Tabs-Cwd`, which the front turns into the session's folder, because a
 classic client can't be asked for its roots. The tab then costs a short-lived helper process at connect
-instead of a resident Python server. A path with a space, a quote or `%`, a missing port or stub, or a tab
+instead of a resident Python server. With `"sharedTransport": "pipe"` in `config.json`, a Codex tab that the Python service opens in a terminal gets a stdio entry that runs `py/launch/bridge.py` in place of the HTTP entry (see [Local endpoint and stdio bridge](#local-endpoint-and-stdio-bridge)). A path with a space, a quote or `%`, a missing port or stub, or a tab
 id outside `[A-Za-z0-9._-]` leaves the tab on the stdio server. The hooks are unchanged: they call
 `agent_tabs_hook` over the same connection.
 
@@ -725,6 +725,11 @@ Two more keys have no IDE setting, and the IDEs keep them: `startIde` (an IDE na
 none) starts that IDE when no running IDE has the project, as rule 6 says, and `windowsTerminalProfile` names
 the Windows Terminal profile for tabs that a server in WSL opens. The server ignores an unknown IDE name or an
 unsafe profile, uses the default and reports a warning in `list_agents`.
+
+A third key has no IDE setting either: `sharedTransport`, `http` (default) or `pipe`. With `pipe`, a Codex
+tab that the Python service opens in a terminal runs the stdio bridge in place of the shared server's HTTP
+entry (see [Local endpoint and stdio bridge](#local-endpoint-and-stdio-bridge)). The IDEs keep the key and
+their tabs ignore it.
 
 An explicit name always wins. An `open_tab` call that names `ide` or an agent, or a user who names an IDE
 or a terminal, overrides these settings. They apply only when nothing is named. The server ignores a value
@@ -934,6 +939,49 @@ A tool call that the client drops is cancelled. The front sends no progress noti
   it. That token stops only the server that wrote the file and is no key to anything, so a squatter that
   reports an old version gains nothing from it. A holder that reports 0.14.7 or newer without a valid
   proof gets nothing.
+
+### Local endpoint and stdio bridge
+
+The shared server opens a second listener beside its loopback port. The kernel names the process on the other end of a connection to it, so the server needs no connection-table scan to find the caller. A stdio bridge relays an agent's MCP stream to the server over that endpoint. A `config.json` setting makes Codex terminal tabs use the bridge.
+
+**Endpoint.** The listener opens after the server claims its TCP port, and it speaks the same HTTP/1.1 as the loopback listener, with the same bearer token and `X-Agent-Tabs-*` headers. One request uses one connection.
+
+| Platform | Endpoint | Access | Peer call |
+|---|---|---|---|
+| Linux | Unix socket `server/s-<port>.sock` in the home's private server folder | Mode 0600, bound under umask `0o177`. The server closes a connection whose peer uid differs from its own before it reads a byte. | `SO_PEERCRED` |
+| macOS | The same Unix socket | The same | `LOCAL_PEERPID` for the pid, `LOCAL_PEERCRED` for the uid |
+| Windows | Named pipe `\\.\pipe\ide-agent-tabs-<user SID>-<port>` | The pipe is `PIPE_REJECT_REMOTE_CLIENTS`, and its first instance carries `FILE_FLAG_FIRST_PIPE_INSTANCE`. Its DACL comes from the SDDL `D:P(A;;0x12019b;;;<user SID>)(A;;GA;;;SY)`: the user and SYSTEM. | `GetNamedPipeClientProcessId`: the client process id the pipe reports |
+
+- A path of more than 100 bytes gets no Unix socket, because `sun_path` is short. The server then serves HTTP only.
+- Before it binds, the server unlinks a stale socket file. That is safe only because the listener opens after the server owns the TCP port.
+- If the server can't build the pipe's DACL, it opens no pipe.
+- `server/local-<port>.json` holds `{"pid": …, "endpoint": …}`. A client reads the endpoint only when that pid is alive and the endpoint equals the name derived from the home and the port. The server removes the file on exit when it still names its pid.
+
+**Start-time binding.** At accept, the server records the peer's pid with that process's start time. `connection_pid` returns the pid only while a process with that pid still has that start time, within the same slack as the process lookup. When the start time is unknown or the process changed, the server falls back to the headers, as it does on the TCP path. On Unix, a connection whose peer call fails or names another uid is closed before the server reads it. On Windows, a failed peer call leaves the owner to the headers.
+
+**Fail closed.** A failure to open or use the endpoint is logged and leaves the loopback listener serving. It never stops the server.
+
+**Bridge.** `claude-plugin/mcp/launch/bridge.py` runs as `<python> -I -S <bridge.py> --tab <id> --agent <agent> --port <port> --home <home>`. It reads the agent's JSON-RPC lines from standard input and writes one reply line to standard output for each request.
+
+- Each message goes to the server as one `POST /mcp` on its own connection, with the headers that `headers.py` sends and the bearer token.
+- A `notifications/cancelled` for a request in flight closes that request's connection. A notification, or a 202 reply, writes nothing.
+- The bridge opens the local endpoint when `read_endpoint` names one and it answers. Otherwise it connects to `127.0.0.1:<port>`.
+- Before the bridge sends the token over the local endpoint, it sends `GET /health` with a fresh challenge and checks the proof, as `headers.py` does over TCP. A reply with no valid proof ends local use for the life of the process, and the bridge uses loopback.
+- A request that never reached the server, or a 403 that isn't a JSON-RPC error, makes the bridge ask `ensure_server` for a running server and a token, then retry once. This starts the server when none runs.
+- Requests run on separate threads, so a long `wait_for_message` doesn't block another call.
+
+**Setting.** `"sharedTransport"` in `config.json` is `"http"` (default) or `"pipe"`. With `"pipe"`, a Codex tab that the Python service opens in a terminal, and that would get the shared server's HTTP entry, gets a stdio entry that runs the bridge instead:
+`mcp_servers.ide-agent-tabs={ command = '<python>', args = ['-I', '-S', '<bridge.py>', '--tab', '<id>', '--agent', '<agent>', '--port', '<port>', '--home', '<home>'], startup_timeout_sec = 30, tool_timeout_sec = 660 }`.
+The entry follows the rules of the HTTP entry: a recorded interpreter and port, a `py/launch/bridge.py` stub, no space, quote or `%` in a path, and a tab id and agent in `[A-Za-z0-9._-]`. When any rule fails, the tab gets the HTTP entry, or the stdio server when the HTTP entry fails too. The setting has no IDE control. The server reads an unknown value as `http` and reports a warning in `list_agents`.
+
+**Limits.**
+
+- The loopback HTTP port stays open. The endpoint gives clients that use it a faster and more certain owner lookup. It closes no path that exists on loopback.
+- Claude Code tabs stay on HTTP. Their server entry is the plugin manifest's fixed HTTP entry, and a bridge adds one Python process per session.
+- Copilot CLI tabs stay on HTTP. Tabs that the VS Code and JetBrains extensions open build their own commands and stay on HTTP.
+- The macOS peer calls (`LOCAL_PEERPID`, `LOCAL_PEERCRED`) are untested on a real machine.
+- On Windows, the pid comes from the client process id that the pipe reports, bound to that process's start time. The pipe's DACL, not the pid, limits who can connect.
+- No Codex tab has run with the bridge entry on a real machine. Tests cover the argument, the launch plan and the bridge against a real server.
 
 ### Server start
 
@@ -2417,7 +2465,7 @@ copy of the server in `~/.ide-agent-tabs/mcp/`, because the plugin's own folder 
 | `claude-tab-settings.json` | The hooks and environment a Claude Code tab gets through `--settings` (see [Tab hooks](#tab-hooks)). |
 | `py/<version>-<hash>/` | One build: `src/ide_agent_tabs/`, `launch/*.py`, the terminal scripts `launch/agent-launch.*`, and `version.json`. The hash covers every file, so a changed file makes a new build. |
 | `py/current.json` | `{"build": …, "version": …}`, naming the current build. |
-| `py/launch/mcp_server.py`, `py/launch/agent_hook.py` | Stubs. Each reads `current.json` and runs the script of the same name in that build. |
+| `py/launch/mcp_server.py`, `py/launch/agent_hook.py`, `py/launch/headers.py`, `py/launch/bridge.py` | Stubs. Each reads `current.json` and runs the script of the same name in that build. |
 
 - A registration holds the stub's path, which outlives every update, and an update never changes a file
   a running server may still import: it writes a new build folder through a temporary folder and a

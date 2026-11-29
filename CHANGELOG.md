@@ -9,6 +9,10 @@ Plugin and MCP server 0.14.7, with VS Code 0.1.39. JetBrains is unchanged (0.4.2
 
 ### Added
 
+- `"sharedTransport": "pipe"` in `config.json` makes a Codex terminal tab reach the shared server through a stdio
+  bridge over a Unix socket (Linux, macOS) or a named pipe (Windows), and the server names the calling process
+  from the operating system. It covers only Codex tabs that the Python service opens in a terminal, and only
+  where the HTTP entry applies. The default, `"http"`, is unchanged.
 - The WSL link. The Agent Tabs server in a WSL distribution links to the server on its Windows host, so WSL
   sessions use the host's hub with no setup inside WSL. WSL and Windows sessions on one machine list and
   message each other, WSL sessions list and message sessions on the other hub members, and the other

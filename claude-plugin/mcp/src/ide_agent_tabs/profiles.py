@@ -159,6 +159,55 @@ def codex_http(home: str, windows: bool, tab: str, agent: str) -> CodexHttp | No
     return CodexHttp(python, headers, port, tab, agent, home)
 
 
+class CodexBridge(NamedTuple):
+    python: str
+    bridge: str
+    port: int
+    tab: str
+    agent: str
+    home: str
+
+
+def codex_bridge_arg(bridge: CodexBridge) -> str:
+    args = ", ".join(
+        f"'{a}'"
+        for a in (
+            "-I",
+            "-S",
+            bridge.bridge,
+            "--tab",
+            bridge.tab,
+            "--agent",
+            bridge.agent,
+            "--port",
+            str(bridge.port),
+            "--home",
+            bridge.home,
+        )
+    )
+    return (
+        f"mcp_servers.ide-agent-tabs={{ command = '{bridge.python}', args = [{args}], startup_timeout_sec = 30, tool_timeout_sec = 660 }}"
+    )
+
+
+def with_codex_bridge(args: Sequence[str], bridge: CodexBridge | None) -> tuple[str, ...] | None:
+    if bridge is None or CODEX_SERVER_ARG not in args:
+        return None
+    arg = codex_bridge_arg(bridge)
+    return tuple(arg if a == CODEX_SERVER_ARG else a for a in args)
+
+
+def codex_bridge(http: CodexHttp | None, windows: bool) -> CodexBridge | None:
+    from .server_copy import bridge_copy_path
+
+    if http is None:
+        return None
+    stub = bridge_copy_path(http.home, "win32" if windows else "linux")
+    if _HTTP_SAFE.match(stub) is None or not os.path.isfile(stub):
+        return None
+    return CodexBridge(http.python, stub, http.port, http.tab, http.agent, http.home)
+
+
 class CopilotHttp(NamedTuple):
     config: str
     port: int
@@ -496,6 +545,7 @@ class TerminalSettings(NamedTuple):
     tab_routing: str = "project"
     terminal_window: str = "last"
     launch_via: str = "direct"
+    shared_transport: str = "http"
     focus_new_tabs: str = "auto"
     claude_mod: str = "on"
     allow_resume: bool = True
@@ -554,6 +604,7 @@ def read_terminal_settings(config: dict[str, Any], warnings: list[str]) -> Termi
     tab_routing = _choice(config, "tabRouting", ("project", "caller"), warnings)
     terminal_window = _choice(config, "terminalWindow", ("last", "dedicated"), warnings)
     launch_via = _choice(config, "launchVia", ("direct", "ori"), warnings)
+    shared_transport = _choice(config, "sharedTransport", ("http", "pipe"), warnings)
     focus_new_tabs = _choice(config, "focusNewTabs", ("auto", "always", "never"), warnings)
     claude_mod = _choice(config, "claudeMod", ("on", "off"), warnings)
     allow_resume = _flag(config, ALLOW_RESUME_KEY, True, warnings)
@@ -597,6 +648,7 @@ def read_terminal_settings(config: dict[str, Any], warnings: list[str]) -> Termi
         tab_routing=tab_routing,
         terminal_window=terminal_window,
         launch_via=launch_via,
+        shared_transport=shared_transport,
         focus_new_tabs=focus_new_tabs,
         claude_mod=claude_mod,
         allow_resume=allow_resume,

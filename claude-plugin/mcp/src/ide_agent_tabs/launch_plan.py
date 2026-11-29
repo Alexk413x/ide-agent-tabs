@@ -8,11 +8,13 @@ from .profiles import (
     GOOSE_RUN_ARGS,
     AgentLaunch,
     AgentProfile,
+    CodexBridge,
     CodexHttp,
     ConfigError,
     CopilotHttp,
     launch_of,
     with_claude_settings,
+    with_codex_bridge,
     with_codex_http,
     with_codex_python,
     with_copilot_http,
@@ -42,6 +44,7 @@ class LaunchRequest(NamedTuple):
     cmd_shim: bool | None = None
     python: tuple[str, ...] | None = None
     http: CodexHttp | None = None
+    bridge: CodexBridge | None = None
     copilot: CopilotHttp | None = None
     claude_settings: str | None = None
     cwd: str | None = None
@@ -73,7 +76,8 @@ def _without_prompt(p: AgentProfile, prompt: str | None) -> AgentProfile:
 
 def plan_launch(profile: AgentProfile, r: LaunchRequest) -> LaunchPlan:
     p = _without_prompt(profile, r.prompt)
-    p = p._replace(args=with_codex_http(p.args, r.http) or with_codex_python(p.args, r.python))
+    bridged = with_codex_bridge(p.args, r.bridge) if r.http is not None else None
+    p = p._replace(args=bridged or with_codex_http(p.args, r.http) or with_codex_python(p.args, r.python))
     copilot_args, copilot_env = with_copilot_http(p.command, p.args, p.env, r.copilot, r.cwd)
     p = p._replace(args=copilot_args, env=copilot_env)
     args, caller_args = with_claude_settings(p.command, p.args, r.args, r.claude_settings, r.cwd)
