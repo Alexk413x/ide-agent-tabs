@@ -203,6 +203,67 @@ def process_lookup(platform: str = sys.platform, timeout_s: float = LOOKUP_TIMEO
     return _ps_lookup(timeout_s)
 
 
+def _windows_start_ms(pid: int) -> float | None:
+    if sys.platform != "win32" or pid <= 0:
+        return None
+    import ctypes
+    from ctypes import wintypes
+
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+    k32.OpenProcess.restype = wintypes.HANDLE
+    k32.GetProcessTimes.argtypes = (wintypes.HANDLE, *(ctypes.POINTER(wintypes.FILETIME),) * 4)
+    k32.GetProcessTimes.restype = wintypes.BOOL
+    k32.CloseHandle.argtypes = (wintypes.HANDLE,)
+    k32.CloseHandle.restype = wintypes.BOOL
+    handle = k32.OpenProcess(_PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+    if not handle:
+        return None
+    try:
+        times = [wintypes.FILETIME() for _ in range(4)]
+        if not k32.GetProcessTimes(handle, *(ctypes.byref(t) for t in times)):
+            return None
+        created = (times[0].dwHighDateTime << 32) | times[0].dwLowDateTime
+        return created / 10_000 - WINDOWS_EPOCH_OFFSET_MS if created else None
+    finally:
+        k32.CloseHandle(handle)
+
+
+_PROC_PIDTBSDINFO = 3
+# struct proc_bsdinfo from <sys/proc_info.h> is 136 bytes; pbi_start_tvsec and pbi_start_tvusec are its last two fields.
+_BSDINFO_SIZE = 136
+_BSDINFO_START = 120
+
+
+def _darwin_start_ms(pid: int) -> float | None:
+    if sys.platform != "darwin" or pid <= 0:
+        return None
+    import ctypes
+    import struct
+
+    try:
+        lib = ctypes.CDLL("/usr/lib/libproc.dylib")
+        pid_info = lib.proc_pidinfo
+        pid_info.argtypes = (ctypes.c_int, ctypes.c_int, ctypes.c_uint64, ctypes.c_void_p, ctypes.c_int)
+        pid_info.restype = ctypes.c_int
+        buffer = ctypes.create_string_buffer(_BSDINFO_SIZE)
+        if int(pid_info(pid, _PROC_PIDTBSDINFO, 0, buffer, _BSDINFO_SIZE)) != _BSDINFO_SIZE:
+            return None
+        seconds, micros = struct.unpack_from("<QQ", buffer.raw, _BSDINFO_START)
+    except (OSError, AttributeError, struct.error):
+        return None
+    return seconds * 1000 + micros / 1000 if seconds else None
+
+
+def process_start_ms(pid: int) -> float | None:
+    if sys.platform == "win32":
+        return _windows_start_ms(pid)
+    if sys.platform == "darwin":
+        return _darwin_start_ms(pid)
+    info = _linux_lookup()(pid) if sys.platform.startswith("linux") else None
+    return None if info is None else info.start_ms
+
+
 def find_agent_process(self_pid: int | None = None, timeout_s: float = LOOKUP_TIMEOUT_S) -> ProcessInfo | None:
     try:
         return find_agent(process_lookup(sys.platform, timeout_s), os.getpid() if self_pid is None else self_pid)

@@ -7,7 +7,7 @@ import socket
 import threading
 import time
 from collections.abc import Mapping, Sequence
-from typing import Any, Callable
+from typing import Any, Callable, cast
 
 from ..clock import now_iso
 from ..files import ensure_private_dir
@@ -20,6 +20,8 @@ from .front import Front, FrontDeps
 from .handover import HANDOVER_MS, claim_port
 from .host import ToolHost
 from .hub import Hub
+from .local import LocalListener, open_local
+from .peer import remove_endpoint, write_endpoint
 from .socket_owner import socket_owner as find_socket_owner
 from .state import (
     DEFAULT_PORT,
@@ -107,6 +109,7 @@ class SharedServer:
             process_info=process_info or process_lookup,
         )
         self.front: Front | None = None
+        self.local: LocalListener | None = None
         self.stopped = threading.Event()
         self._stopping = threading.Lock()
         self._stop_started = False
@@ -165,7 +168,22 @@ class SharedServer:
             write_port(self.home, self.port)
             write_copilot_config(self.home, self.port, self.token)
         self.log(f"{SERVICE} {self.version} serving http://127.0.0.1:{self.port}/mcp for {self.home}")
+        self.start_local()
         return True
+
+    def start_local(self) -> None:
+        local = open_local(cast(Front, self.front), self.home, self.port, self.log)
+        if local is None:
+            return
+        try:
+            local.start()
+            write_endpoint(self.home, self.port, self.pid, local.endpoint)
+        except Exception as e:  # noqa: BLE001 - the local endpoint is optional; the TCP listener keeps serving
+            self.log(f"local endpoint not started: {type(e).__name__}: {e}")
+            local.close()
+            return
+        self.local = local
+        self.log(f"serving the local endpoint {local.endpoint}")
 
     def idle_expired(self) -> bool:
         return (self.now() - self.last_request) * 1000 >= IDLE_EXIT_MS and self.hub.live_sessions() == 0
@@ -254,6 +272,10 @@ class SharedServer:
         close_link = getattr(self.host, "close_link", None)
         if close_link is not None:
             self._quietly("closing the WSL link", close_link)
+        local, self.local = self.local, None
+        if local is not None:
+            self._quietly("closing the local endpoint", local.close)
+            self._quietly("removing the endpoint file", lambda: remove_endpoint(self.home, self.port, self.pid))
         if self.front is not None:
             # socketserver's shutdown() waits for serve_forever() to return, so it would hang before serve() runs.
             if serving:
