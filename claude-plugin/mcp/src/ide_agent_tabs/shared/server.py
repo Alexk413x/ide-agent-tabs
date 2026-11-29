@@ -3,6 +3,7 @@ from __future__ import annotations
 import contextlib
 import os
 import signal
+import socket
 import threading
 import time
 from collections.abc import Mapping, Sequence
@@ -19,6 +20,7 @@ from .front import Front, FrontDeps
 from .handover import HANDOVER_MS, claim_port
 from .host import ToolHost
 from .hub import Hub
+from .socket_owner import socket_owner as find_socket_owner
 from .state import (
     DEFAULT_PORT,
     PORT_OPTION_ENV,
@@ -80,8 +82,10 @@ class SharedServer:
         alive: Callable[[int], bool] | None = None,
         process_info: Callable[[], Lookup] | None = None,
         build: str | None = None,
+        socket_owner: Callable[[socket.socket, Sequence[int]], int | None] = find_socket_owner,
     ) -> None:
         self.home = home
+        self.socket_owner = socket_owner
         self.port = port
         self.host = host
         self.version = version
@@ -147,6 +151,7 @@ class SharedServer:
             net_ingress=getattr(self.host, "net_ingress", None),
             net_link=getattr(self.host, "net_link", None),
             ingress_token=lambda: ingress_token(self.home),
+            socket_owner=self.socket_owner,
         )
 
     def claim(self, wait_ms: float = HANDOVER_MS) -> bool:

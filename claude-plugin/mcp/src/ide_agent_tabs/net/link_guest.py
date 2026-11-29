@@ -201,7 +201,7 @@ class LinkClient:
 
     def _hello_timeout(self, process: subprocess.Popen[bytes]) -> None:
         if not self.connected:
-            self._note("the Windows host did not answer the link hello; it may run Agent Tabs older than 0.15.0")
+            self._note("the Windows host did not answer the link hello; it may run Agent Tabs older than 0.14.7")
             with contextlib.suppress(OSError):
                 process.terminate()
 

@@ -3,9 +3,9 @@
 Each entry names the Claude Code plugin version (`claude-plugin/.claude-plugin/plugin.json`) and the
 bundled IDE versions when they change. Tags are `ide-agent-tabs--v<version>`.
 
-## 0.15.0
+## Unreleased
 
-Plugin and MCP server 0.15.0, with VS Code 0.1.39. JetBrains is unchanged (0.4.20).
+These changes ship with the next plugin version, with VS Code 0.1.39. JetBrains is unchanged (0.4.20).
 
 ### Added
 
@@ -15,7 +15,7 @@ Plugin and MCP server 0.15.0, with VS Code 0.1.39. JetBrains is unchanged (0.4.2
   members list WSL sessions as sessions of that machine and can open tabs in WSL folders. The link is one
   Windows process that stays open and talks over standard input and output, so it needs no port and works
   in every WSL networking mode. It runs while the host's network is `lan` or `tailscale`, the
-  distribution's own network is `off`, and both sides run 0.15.0 or later.
+  distribution's own network is `off`, and both sides run 0.14.7 or later.
 - `agent-tabs net wsl [on | off | status]`, the `network.wslLink` setting, and `wsl link:` and
   `wsl guests:` lines in `net status`.
 - `send_message` takes the name that `list_sessions` shows for a session on another machine, such as
@@ -76,6 +76,14 @@ Plugin and MCP server 0.15.0, with VS Code 0.1.39. JetBrains is unchanged (0.4.2
   said "on this machine" for a message from another machine.
 - A command that looks for the shared server finds it by the state files in the home, so a server on a
   port other than the one last recorded in `mcp/port.json` is found.
+
+### Security
+
+- The shared server checks which process holds the client end of each connection, on Linux and
+  Windows, and treats a session as started by a peer when that process descends from a tab a peer
+  opened. Before, a session a peer started could read the local token, call the server without a pid
+  header, claim any folder, and be treated as local, which let it call other machines. macOS keeps the
+  header-based check.
 
 ## 0.14.6
 

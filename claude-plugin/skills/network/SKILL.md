@@ -208,7 +208,7 @@ the WSL link, which starts by itself.
 - **What `list_sessions` shows.** In WSL: Windows sessions under `windows (remote)`, and each hub member under its own
   label. On the Windows side: WSL sessions under `wsl-<distribution> (remote)`. On another machine: the WSL sessions
   appear among that machine's sessions, with the machine's label.
-- **Not linked.** The status line gives the reason. The link needs the network on on the Windows side, 0.15.0 or later
+- **Not linked.** The status line gives the reason. The link needs the network on on the Windows side, 0.14.7 or later
   on both sides, the distribution's own network `off`, and Windows interop. After a plugin update on the Windows side,
   the link comes up within a minute of the next agent session in WSL.
 - **Folders.** A WSL session sees other machines when its folder is inside the Windows side's outbound folders, read

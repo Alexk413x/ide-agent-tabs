@@ -10,10 +10,12 @@ import socket
 import socketserver
 import sys
 import threading
+from collections.abc import Sequence
 from typing import Any, Callable, NamedTuple, cast
 
 from ..jsjson import MAX_SAFE_INTEGER, js_string, parse, stringify
 from .hub import ROOTS_REQUEST, Identity
+from .socket_owner import connection_owner
 from .state import AGENT_NAME, HEADER_AGENT, HEADER_CLIENT, HEADER_CWD, HEADER_PID, HEADER_PID_START, HEADER_TAB, TAB_ID
 
 MODERN_PROTOCOL = "2026-07-28"
@@ -86,6 +88,7 @@ class FrontDeps(NamedTuple):
     net_ingress: Callable[[str, object], dict[str, Any]] | None = None
     ingress_token: Callable[[], str | None] | None = None
     net_link: Callable[[object], dict[str, Any]] | None = None
+    socket_owner: Callable[[socket.socket, Sequence[int]], int | None] | None = None
 
 
 def positive_int(value: str | None, minimum: int) -> int | None:
@@ -212,6 +215,8 @@ class Handler(socketserver.StreamRequestHandler):
     command = ""
     path = ""
     headers = Headers()
+    owner_found = False
+    owner: int | None = None
 
     @property
     def front(self) -> Front:
@@ -288,6 +293,15 @@ class Handler(socketserver.StreamRequestHandler):
             pid,
             pid_start if pid is not None else None,
         )
+
+    # The process that holds the client end of this connection, found once per connection and only when a tool call
+    # asks; the pid the headers name is looked at first, as it is the owner for a client that sends one.
+    def connection_pid(self, hint: int | None) -> int | None:
+        if not self.owner_found:
+            find = self.front.deps.socket_owner
+            self.owner = None if find is None else find(cast(socket.socket, self.connection), () if hint is None else (hint,))
+            self.owner_found = True
+        return self.owner
 
     def send(self, status: int, body: Any = None, close: bool = False, headers: dict[str, str] | None = None) -> None:
         text = b"" if body is None else stringify(body).encode("utf-8")
@@ -645,9 +659,11 @@ class Handler(socketserver.StreamRequestHandler):
                 raise RpcError(INVALID_PARAMS, "tools/call needs a tool name")
             cancel = threading.Event()
             sock = cast(socket.socket, self.connection)
+            identity = self.identity()
             self.front.drops.watch(sock, cancel)
             try:
-                return deps.call(self.identity(), params, cancel)
+                with connection_owner(lambda: self.connection_pid(identity.pid)):
+                    return deps.call(identity, params, cancel)
             finally:
                 self.front.drops.unwatch(sock)
         return None

@@ -19,6 +19,7 @@ from ..parallel import Task
 from ..profiles import AGENT_ENV, BUILTIN_PROFILES, TAB_ID_ENV, canonical_agent
 from ..retention import prune_old_files
 from ..scheduler import Job, Scheduler
+from ..shared.socket_owner import current_connection_pid
 from .codex_config import read_codex_config
 from .db import MailError
 from .history import Who, history, history_counts, log_id, older_than, previews, text_piece
@@ -618,6 +619,8 @@ class Messaging:
             result["warnings"] = [*result.get("warnings", []), *notes]
         return result
 
+    # In the shared server, deps.pid is what the client's headers claimed, or the server's own pid when it sent
+    # none; the owner of the connection the current tool call came in on is the operating system's word for it.
     def caller(self) -> Caller:
         own = read_presence(self.deps.home, self._session_id) or {}
         return Caller(
@@ -626,6 +629,7 @@ class Messaging:
             self.deps.env.get(TAB_ID_ENV) or None,
             self.deps.pid,
             self.deps.pid_start,
+            current_connection_pid(),
         )
 
     def _remote_rows(self) -> tuple[list[dict[str, Any]], list[str]]:

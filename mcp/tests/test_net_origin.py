@@ -9,8 +9,10 @@ from typing import Any
 from ide_agent_tabs.messaging import store as mail
 from ide_agent_tabs.messaging.sessions import update_presence
 from ide_agent_tabs.net.origin import REMOTE_ORIGIN_REFUSAL, REMOTE_REPLY_REFUSAL, Caller, OriginChecker
+from ide_agent_tabs.net.outbound import OutboundError
 from ide_agent_tabs.net.store import NetStore, NetStoreError, db_path
 from ide_agent_tabs.shared.ancestry import Lookup, ProcessInfo
+from ide_agent_tabs.shared.socket_owner import connection_owner
 from outbound_support import OTHER, PEER, NetCase, peer_grant, write_config, write_policy
 
 PRESENCE_START = "2027-01-15T07:00:00.000Z"
@@ -89,6 +91,55 @@ class OriginTest(NetCase):
         self.presence("tab-l", agentPid=300, agentPidStart=5_000)
         chain = [ProcessInfo(100, 300, "bash", 5_500), ProcessInfo(300, 1, "claude", 5_000)]
         self.assertFalse(self.checker(chain).is_remote(Caller("s-0123456789ab", self.folder, None, 100)))
+
+    # A remote tab whose agent is pid 200, a process 100 started inside it, a local tab whose agent is pid 300, and
+    # the shared server at pid 50, which is the pid a session that names no process of its own is bound to.
+    def owners(self) -> list[ProcessInfo]:
+        self.record_remote_tab("tab-r")
+        self.presence("tab-r", agentPid=200, agentPidStart=5_000)
+        self.presence("tab-l", agentPid=300, agentPidStart=5_000)
+        return [
+            ProcessInfo(100, 150, "curl", 6_000),
+            ProcessInfo(150, 200, "bash", 5_500),
+            ProcessInfo(200, 1, "claude", 5_000),
+            ProcessInfo(300, 1, "claude", 5_000),
+            ProcessInfo(310, 300, "node", 5_200),
+            ProcessInfo(50, 1, "python3", 1_000),
+        ]
+
+    def test_a_caller_that_names_no_process_is_remote_when_its_connection_comes_from_inside_a_remote_tab(self) -> None:
+        checker = self.checker(self.owners())
+        self.assertTrue(checker.is_remote(Caller("s-0123456789ab", self.folder, None, None, None, 100)))
+        self.assertTrue(checker.is_remote(Caller("s-0123456789cd", self.folder, None, 50, None, 100)), "bound to the server's pid")
+        self.assertFalse(checker.is_remote(Caller("s-0123456789ef", self.folder, None, 50)), "no owner found: the headers decide")
+
+    def test_a_caller_that_claims_a_local_tab_or_process_is_remote_when_its_connection_comes_from_a_remote_tab(self) -> None:
+        checker = self.checker(self.owners())
+        self.assertTrue(checker.is_remote(Caller("tab-l", self.folder, "tab-l", 300, 5_000, 100)))
+        self.assertTrue(checker.is_remote(Caller("s-0123456789ab", self.folder, None, 310, None, 150)))
+
+    def test_either_the_headers_or_the_connection_owner_can_make_a_caller_remote(self) -> None:
+        checker = self.checker(self.owners())
+        self.assertTrue(checker.is_remote(Caller("s-0123456789ab", self.folder, None, 100, None, 310)))
+        self.assertTrue(checker.is_remote(Caller("s-0123456789cd", self.folder, "tab-r", None, None, 310)))
+
+    def test_a_connection_from_a_local_tab_or_its_child_leaves_a_local_caller_local(self) -> None:
+        checker = self.checker(self.owners())
+        for caller in (
+            Caller("s-0123456789ab", self.folder, None, 300, 5_000, 300),
+            Caller("s-0123456789cd", self.folder, None, 300, 5_000, 310),
+            Caller("s-0123456789ef", self.folder, None, 50, None, 310),
+            Caller("tab-l", self.folder, "tab-l", 300, None, 310),
+            Caller("s-012345678901", self.folder, None, None, None, 50),
+        ):
+            with self.subTest(caller=caller):
+                self.assertFalse(checker.is_remote(caller))
+
+    def test_a_remote_verdict_holds_for_that_connection_owner_only(self) -> None:
+        checker = self.checker(self.owners())
+        self.assertTrue(checker.is_remote(Caller("tab-l", self.folder, "tab-l", 300, None, 100)))
+        self.assertFalse(checker.is_remote(Caller("tab-l", self.folder, "tab-l", 300, None, 310)))
+        self.assertFalse(checker.is_remote(Caller("tab-l", self.folder, "tab-l", 300)))
 
     def test_an_unreadable_launch_record_counts_as_remote(self) -> None:
         self.record_remote_tab("tab-r")
@@ -275,6 +326,50 @@ class ToolRefusalTest(NetCase):
         write_config(self.home, network="off")
         self.refused("open_tab", {"path": self.folder})
         self.refused("handoff", {"path": self.folder, "brief": "x"})
+
+
+# A session the shared server bound for a caller that sent no process of its own, or claimed a local tab, while the
+# connection its tool calls arrive on is held by a process inside a tab a peer opened.
+class ConnectionOwnerTest(NetCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.record_remote_tab("tab-r")
+        value = {"id": "tab-r", "agent": "claude", "path": self.folder, "pid": 900, "startedAt": PRESENCE_START, "state": "idle"}
+        update_presence(self.home, "tab-r", lambda _: {**value, "agentPid": 200, "agentPidStart": 5_000})
+        chain = [ProcessInfo(100, 200, "curl", 6_000), ProcessInfo(200, 1, "claude", 5_000), ProcessInfo(400, 1, "claude", 5_000)]
+        self.net = self.make_outbound(origin=OriginChecker(self.home, self.clock, lookup=lambda: lookup_of(chain)))
+
+    def test_the_caller_carries_the_owner_of_the_connection_the_tool_call_came_in_on(self) -> None:
+        self.assertIsNone(self.messaging.caller().socket_pid)
+        with connection_owner(lambda: 100):
+            self.assertEqual(self.messaging.caller().socket_pid, 100)
+        self.assertIsNone(self.messaging.caller().socket_pid)
+
+    def test_a_send_over_a_connection_from_inside_a_remote_tab_reaches_only_the_peer_that_opened_the_tab(self) -> None:
+        write_policy(self.home, [peer_grant(), peer_grant(OTHER, "desk", "192.168.1.10")])
+        with connection_owner(lambda: 100), self.assertRaises(OutboundError) as caught:
+            self.net.send(self.messaging.caller(), {"to": "tab-r@desk", "text": "x"})
+        self.assertEqual(str(caught.exception), REMOTE_REPLY_REFUSAL)
+        with connection_owner(lambda: 100):
+            failed, text = self.call("send_message", {"to": "tab-r@desk", "text": "x"})
+        self.assertEqual((failed, text), (True, REMOTE_REPLY_REFUSAL))
+        self.assertEqual(self.request.calls, [])
+        with connection_owner(lambda: 100):
+            self.assertEqual(self.net.send(self.messaging.caller(), {"to": "tab-r@laptop", "text": "x"})["delivery"], "remote")
+        self.assertEqual(len(self.request.calls), 1)
+
+    def test_an_open_over_a_connection_from_inside_a_remote_tab_is_refused(self) -> None:
+        with connection_owner(lambda: 100):
+            failed, text = self.call("open_tab", {"path": self.folder, "host": "laptop", "agent": "claude", "prompt": "x"})
+        self.assertEqual((failed, text), (True, REMOTE_ORIGIN_REFUSAL))
+        self.assertEqual(self.request.calls, [])
+
+    def test_the_same_session_over_a_local_connection_or_none_may_send(self) -> None:
+        with connection_owner(lambda: 400):
+            self.assertEqual(self.net.send(self.messaging.caller(), {"to": "tab-r@laptop", "text": "x"})["delivery"], "remote")
+        with connection_owner(lambda: None):
+            self.assertEqual(self.net.send(self.messaging.caller(), {"to": "tab-r@laptop", "text": "y"})["delivery"], "remote")
+        self.assertEqual(len(self.request.calls), 2)
 
 
 if __name__ == "__main__":

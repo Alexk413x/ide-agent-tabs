@@ -112,7 +112,7 @@ class Relay:
             self._write({"t": "error", "reason": "the Agent Tabs server on the Windows host did not answer"})
             return False
         if reply.get("error") == "host-older":
-            self._write({"t": "error", "reason": "the Windows host runs an Agent Tabs server older than 0.15.0; update the plugin there"})
+            self._write({"t": "error", "reason": "the Windows host runs an Agent Tabs server older than 0.14.7; update the plugin there"})
             return False
         if reply.get("ok") is not True:
             self._write({"t": "error", "reason": str(reply.get("error") or "the Windows host refused the link")})

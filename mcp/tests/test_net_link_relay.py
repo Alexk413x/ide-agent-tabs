@@ -144,7 +144,7 @@ class HelloTest(RelayCase):
         lines = self.sink.lines()
         self.assertEqual(len(lines), 1)
         self.assertEqual(lines[0]["t"], "error")
-        self.assertIn("older than 0.15.0", lines[0]["reason"])
+        self.assertIn("older than 0.14.7", lines[0]["reason"])
 
     def test_a_refusal_passes_its_reason_to_the_guest(self) -> None:
         self.post.hello = {"error": "another Agent Tabs server in this distribution already holds the link as wsl-ubuntu"}

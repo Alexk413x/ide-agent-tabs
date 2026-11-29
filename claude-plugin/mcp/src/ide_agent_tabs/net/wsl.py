@@ -17,7 +17,7 @@ from ..version import compare_versions
 
 HOST_HOME_ENV = "IDE_AGENT_TABS_WSL_HOST_HOME"
 HOST_LAUNCHER_ENV = "IDE_AGENT_TABS_WSL_HOST_LAUNCHER"
-LINK_SINCE = "0.15.0"
+LINK_SINCE = "0.14.7"
 DISTRO_ENV = "WSL_DISTRO_NAME"
 HOME_DIR = ".ide-agent-tabs"
 CONFIG_FILE = "config.json"
