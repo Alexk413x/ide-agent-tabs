@@ -195,6 +195,30 @@ machines connect on any network. Ask the user before you switch modes. Every mac
 Two real Windows machines on Tailscale 1.104.7 are the only tested setup, and the reviewers haven't reviewed Tailscale
 mode. Tell the user that when they turn it on.
 
+## WSL
+
+A WSL distribution needs no network setup. Its sessions use the hub of the Windows side of the same machine through
+the WSL link, which starts by itself.
+
+- **Run the network commands on the Windows side.** `net discoverable on`, `net hub join`, `net hub create` and
+  `net tailscale on` belong in a Windows shell, with the Windows launcher. From a WSL session, run them through
+  `powershell.exe`, or ask the user to open a session on the Windows side. Don't install Tailscale inside WSL for this.
+- **Check the link.** In WSL, run `agent-tabs net wsl status`. Expect `wsl link: linked to the Windows host as
+  wsl-<distribution>`. On the Windows side, `agent-tabs net status` prints `wsl guests:`.
+- **What `list_sessions` shows.** In WSL: Windows sessions under `windows (remote)`, and each hub member under its own
+  label. On the Windows side: WSL sessions under `wsl-<distribution> (remote)`. On another machine: the WSL sessions
+  appear among that machine's sessions, with the machine's label.
+- **Not linked.** The status line gives the reason. The link needs the network on on the Windows side, 0.14.7 or later
+  on both sides, the distribution's own network `off`, and Windows interop. After a plugin update on the Windows side,
+  the link comes up within a minute of the next agent session in WSL.
+- **Folders.** A WSL session sees other machines when its folder is inside the Windows side's outbound folders, read
+  through `/mnt/c/...`, or inside the distribution's own list. For a folder such as `/home/me/project`, ask the user,
+  then run `agent-tabs net folders add --outbound "<path>"` in WSL. `agent-tabs net folders add "<path>"` in WSL lets
+  hub members open tabs there.
+- **Open a tab in WSL from another machine.** Call `open_tab` with `host` set to the machine's label and `path` set to
+  the POSIX path inside the distribution.
+- **Turn it off.** `agent-tabs net wsl off`, on the Windows side or in the distribution. `net wsl on` turns it back on.
+
 ## Folders, networks and members
 
 - `agent-tabs net folders` lists `network.memberFolders`: the folders where members can open tabs on this
@@ -203,8 +227,9 @@ mode. Tell the user that when they turn it on.
 - The same command also lists `network.outboundFolders`: the folders whose sessions on this machine see and
   message sessions on other machines. `net folders add <absolute path> --outbound` and
   `net folders remove <absolute path> --outbound` change that list. A session outside it gets no rows for
-  other machines, and `list_sessions` returns a warning that names the setting and the command. Ask the user
-  before you run it.
+  other machines, and `list_sessions` returns a warning that names the setting and the command. A tab that
+  another machine opened is the exception: it can message and list the machine that opened it from any
+  folder. Ask the user before you run the command.
 - When a member asks to open a tab outside the list, this machine refuses with `folder-not-allowed`. Each
   local session gets a message that names the folder and the command `agent-tabs net folders add "<path>"`,
   at most one such message per member per hour. Ask the user before you run it. The requesting agent sees
@@ -245,6 +270,13 @@ A hub member has one role. There are no per-member levels. On this machine, a me
 A member can't run shell commands over the link, and its request can't name a permission mode, an
 argument or an environment variable. Members can also admit and remove other members, so a compromised
 member is a hub-wide risk. Revoke it at once.
+
+A remote Claude Code tab can use four of this plugin's tools without asking, so that it can read its task and answer:
+`read_messages`, `send_message`, `wait_for_message` and `list_sessions`. Every other tool waits for a person on that machine.
+The task arrives from `<session id>@<label>`, the session that called `open_tab`, and the tab answers with `send_message`
+to that address. A tab that another machine opened can message the machine that opened it, wherever its folder is, and
+no other machine. `list_sessions` shows it only that machine's sessions. `open_tab` with `host` and the other network
+tools stay refused to it. A peer on 0.14.6 or earlier sends the task from `<label>-remote`, which the tab can't answer.
 
 Treat each remote tab as unattended code. It starts with `--permission-mode manual` (or `default`) for
 Claude Code, and with `--sandbox workspace-write --ask-for-approval on-request` for Codex, not with this

@@ -5,7 +5,83 @@ bundled IDE versions when they change. Tags are `ide-agent-tabs--v<version>`.
 
 ## Unreleased
 
-These changes ship with the next plugin version.
+These changes ship with the next plugin version, with VS Code 0.1.39. JetBrains is unchanged (0.4.20).
+
+### Added
+
+- The WSL link. The Agent Tabs server in a WSL distribution links to the server on its Windows host, so WSL
+  sessions use the host's hub with no setup inside WSL. WSL and Windows sessions on one machine list and
+  message each other, WSL sessions list and message sessions on the other hub members, and the other
+  members list WSL sessions as sessions of that machine and can open tabs in WSL folders. The link is one
+  Windows process that stays open and talks over standard input and output, so it needs no port and works
+  in every WSL networking mode. It runs while the host's network is `lan` or `tailscale`, the
+  distribution's own network is `off`, and both sides run 0.14.7 or later.
+- `agent-tabs net wsl [on | off | status]`, the `network.wslLink` setting, and `wsl link:` and
+  `wsl guests:` lines in `net status`.
+- `send_message` takes the name that `list_sessions` shows for a session on another machine, such as
+  `worker-1 [3fa9c1]@laptop`, as well as its id.
+- Windows Terminal tabs from a server inside WSL 2. The tab runs the agent in the distribution through
+  `wsl.exe` and the new `agent-launch.wsl` wrapper, and `list_tabs` and `close_tab` work from the Linux
+  side. `"windowsTerminalProfile"` in `config.json` picks the Windows Terminal profile for these tabs.
+- The Rex terminal driver. `open_tab` opens a tab in the Rex app through its `rex` command, on Windows and from
+  WSL, `list_tabs` and `close_tab` work, and the wake line can be typed into the tab. `"terminal": "rex"` picks
+  it, it comes last in every default order, and `"terminalWindow": "dedicated"` uses a Rex session named
+  `agent-tabs`.
+- Remote-WSL windows. Inside WSL, an editor that bundles its own remote support, such as Antigravity, starts as a
+  Remote-WSL window on the folder, so its extension runs in the distribution. A stale `remote-cli` launcher is
+  ignored.
+- `"startIde"` in `config.json` names an IDE that `open_tab` starts, before it falls back to a terminal, when no
+  running IDE has the project.
+- `agent-tabs setup [--json]` reports the terminals and IDEs that this machine offers, why a terminal isn't
+  available, which terminal an `open_tab` without `ide` would use, and the tab settings. It starts nothing.
+  The `setup` skill runs it first.
+- Each terminal driver gives a reason when it isn't available, and the `terminal <name> is not available` error
+  carries it.
+- Ghostty in WSL starts on the NVIDIA adapter (`MESA_D3D12_DEFAULT_ADAPTER_NAME=NVIDIA`) when the distribution has
+  one. WSL's default adapter is often an integrated GPU that offers OpenGL 4.1, and Ghostty needs 4.3. A value
+  you set stays.
+- `newWindow` in `open_tab`. `true` opens a new IDE window at `path` and puts the tab there. The IDE is the one
+  that `ide` names, else the caller's IDE, else `startIde`, else the best-ranked running IDE. When a window of
+  that IDE already has exactly that folder open, the tab opens there and `note` says so, because editors focus
+  that window instead of opening a second one. A remote open with `host` refuses `newWindow`. Without
+  `newWindow`, `open_tab` never starts a second window of an IDE that runs.
+
+### Fixed
+
+- A Claude Code tab that a hub member opens can read its task and answer. Its launch pre-allows four of
+  this plugin's tools (`read_messages`, `send_message`, `wait_for_message`, `list_sessions`), and every
+  other tool still asks. Before, the tab stopped at a permission prompt on `read_messages` and never read
+  the task. The tab may message the machine that opened it, and no other machine, and `list_sessions` shows it
+  that machine's sessions only. The outbound folder list doesn't apply to these messages. `open_tab` with `host`
+  and the other network tools stay refused to it. The `open` request carries the opener's session, so the task
+  arrives from an address the tab can answer, `<id>@<label>`, instead of `<label>-remote`. A peer on 0.14.6 or
+  earlier refuses that field, so the sender asks again without it, and the task then arrives from `<label>-remote`.
+  Such a tab can't message or list the other sessions on the machine it runs on.
+- A tab for a project that is open in more than one window goes to the caller's window, then the focused
+  window, then the window focused last, then the most recently started one. Before, it went to the most
+  recently started window. This applies with and without `ide`. The deepest project that contains `path`
+  still comes first.
+- The VS Code extension reports the window focus as `focusedAt`, so the server can tell which window the user
+  used last while another application, such as a terminal, has focus. Before, `focused` was `false` for every
+  window then.
+- `open_tab` opens the platform's default terminal when `config.json` names a terminal that the server
+  can't drive or that isn't available, and `reason` says so. Before, it returned an error. It still
+  returns an error when no terminal is available.
+- A server in WSL picks Windows Terminal, then tmux, WezTerm, kitty and Ghostty as its default terminal.
+  Before, it used the Linux order, which has no Windows Terminal.
+- `net tailscale on` creates the machine's network identity when it has none. Before, it stopped and asked
+  for `net lan setup --openssl`. In WSL without Tailscale, the error says to run the command on the Windows
+  side.
+- The notice on received messages says that they come from this machine or a connected one. Before, it
+  said "on this machine" for a message from another machine.
+- A command that looks for the shared server finds it by the state files in the home, so a server on a
+  port other than the one last recorded in `mcp/port.json` is found.
+- A hub member that joins or is introduced with a WSL guest label (`wsl` or `wsl-<distro>`) or `windows`
+  gets another label, such as `peer-wsl-ubuntu`, so it never takes over a linked guest or the name a guest
+  gives its host. A send to a label that a peer and a linked guest share is refused and names the label to
+  rename. A guest names its host `windows-host-2` and so on when the shorter names are taken.
+- A WSL guest that said goodbye or stopped polling frees its place, so new guests can link after eight
+  have come and gone.
 
 ### Security
 
@@ -26,6 +102,14 @@ These changes ship with the next plugin version.
   and the 0.13.0 migration set no member or outbound folder and say how to add one. Before, a session
   at the home folder or a root shared that whole folder with every hub member. `net folders add`
   refuses such a member folder, and `net folders` warns about one already listed.
+- The shared server refuses `/net/link` to a process that descends from a tab a peer opened, by the
+  process that holds the connection and by the pid it claims, and every link call but `hello` must carry
+  the guest's current session.
+- The machine a session a peer started may answer is the opener of the tab that the process holding its
+  connection descends from. When its headers name another opener, it may answer none.
+- An open that a member sends to a WSL folder counts toward the host's tab and hourly limits for that
+  member, so the guests add no budget of their own.
+- A peer's open never starts the IDE that `startIde` names.
 
 ## 0.14.6
 

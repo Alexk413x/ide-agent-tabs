@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import socket
 import threading
 import unittest
 from pathlib import Path
@@ -164,9 +165,17 @@ class RouteTest(RouteCase):
         self.assertEqual(self.post(headers={"Content-Type": "text/plain"}).status, 400)
         self.assertEqual(self.post(headers={"Content-Type": "application/json; charset=utf-8"}).status, 200)
 
+    # The server answers 413 from the headers and closes without reading the body. A client still sending the body
+    # then gets a reset on macOS before it reads the answer, so this sends only the headers and reads the reply.
     def test_a_body_over_64_kib_is_refused_unread(self) -> None:
-        big = json.dumps({"peer": PEER, "request": {"id": "r1", "op": "inventory", "body": {}, "pad": "x" * 70_000}})
-        self.assertEqual(self.post(big).status, 413)
+        head = (
+            f"POST {INGRESS_PATH} HTTP/1.1\r\nHost: 127.0.0.1:{self.server.port}\r\nContent-Type: application/json\r\n"
+            f"Authorization: Bearer {self.ingress_token}\r\nContent-Length: 70000\r\n\r\n"
+        )
+        with socket.create_connection(("127.0.0.1", self.server.port), timeout=30) as sock:
+            sock.sendall(head.encode("ascii"))
+            reply = sock.makefile("rb").readline()
+        self.assertEqual(reply.split()[1:2], [b"413"])
         self.assertEqual(self.host.calls, [])
 
     def test_a_body_just_under_the_cap_is_passed_on(self) -> None:

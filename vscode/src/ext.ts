@@ -2,6 +2,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { AgentSettings } from './agentSettings';
+import { FocusTracker } from './focus';
 import { LaunchScripts, launchScripts } from './launch';
 import { wouldUseOri } from './launchPlan';
 import { InstallScan, isInstalled } from './pathLookup';
@@ -31,6 +32,7 @@ export interface Ext {
   scan: InstallScan;
   tabs: Map<string, Tab>;
   windows: boolean;
+  focus: FocusTracker;
 }
 
 export const config = () => vscode.workspace.getConfiguration('ideAgentTabs');
@@ -59,6 +61,7 @@ export function createExt(context: vscode.ExtensionContext): Ext {
     scan: new InstallScan(INSTALL_SCAN_TTL_MS),
     tabs: new Map(),
     windows: process.platform === 'win32',
+    focus: new FocusTracker(),
   };
 }
 

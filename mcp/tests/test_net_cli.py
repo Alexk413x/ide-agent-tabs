@@ -923,7 +923,7 @@ class StatusAndDispatchTest(CliTestCase):
     def test_net_is_registered_in_the_agent_tabs_command(self) -> None:
         self.assertEqual(top_cli.COMMANDS["net"], "ide_agent_tabs.net.cli")
         self.assertIn(
-            "net <id|status|off|trust|grant|revoke|rename|lan|hub|folders|discoverable|auto-update|networks|find>", top_cli.usage()
+            "net <id|status|off|trust|grant|revoke|rename|lan|hub|folders|discoverable|auto-update|networks|find|wsl>", top_cli.usage()
         )
         captured = io.StringIO()
         with mock.patch.dict(os.environ, {"IDE_AGENT_TABS_HOME": self.a}), contextlib.redirect_stdout(captured):
@@ -1014,6 +1014,15 @@ class DefaultLabelTest(unittest.TestCase):
         label = default_label(long, policy(long))
         self.assertEqual(label, "a" * 30 + "-2")
         self.assertEqual(len(label), 32)
+
+    def test_a_label_that_avoids_the_link_takes_no_wsl_or_windows_name(self) -> None:
+        empty = Policy()
+        self.assertEqual(default_label("WSL-Ubuntu", empty), "wsl-ubuntu")
+        for name, expected in (("WSL-Ubuntu", "peer-wsl-ubuntu"), ("wsl", "peer-wsl"), ("Windows", "peer-windows"), ("pc", "pc")):
+            with self.subTest(name=name):
+                self.assertEqual(default_label(name, empty, avoid_link=True), expected)
+        self.assertEqual(default_label("w" * 40, empty, avoid_link=True), "w" * 32)
+        self.assertEqual(len(default_label("wsl-" + "u" * 40, empty, avoid_link=True)), 32)
 
 
 class ConfirmTest(unittest.TestCase):

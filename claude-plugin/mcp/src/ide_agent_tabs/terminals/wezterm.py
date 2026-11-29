@@ -295,6 +295,9 @@ class Wezterm(TerminalDriver):
     def available(self, ctx: TerminalContext) -> bool:
         return _find_wezterm(ctx) is not None
 
+    def unavailable_reason(self, ctx: TerminalContext) -> str | None:
+        return None if self.available(ctx) else "WezTerm was not found on PATH; install it from wezterm.org"
+
     def open(self, ctx: TerminalContext, spec: LaunchSpec, title: str, options: OpenOptions | None = None) -> TerminalTab:
         exe = _wezterm_path(ctx)
         windows = sys.platform == "win32"

@@ -273,6 +273,13 @@ class Kitty(TerminalDriver):
     def available(self, ctx: TerminalContext) -> bool:
         return platform_name() in ("darwin", "linux") and _find_kitty(ctx) is not None
 
+    def unavailable_reason(self, ctx: TerminalContext) -> str | None:
+        if self.available(ctx):
+            return None
+        if platform_name() not in ("darwin", "linux"):
+            return "kitty runs on macOS and Linux only"
+        return "kitty was not found on PATH; install it from sw.kovidgoyal.net/kitty"
+
     def open(self, ctx: TerminalContext, spec: LaunchSpec, title: str, options: OpenOptions | None = None) -> TerminalTab:
         exe, kitten = _tools(ctx)
         check_posix_env_names(spec.env)

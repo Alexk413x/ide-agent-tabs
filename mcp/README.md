@@ -38,7 +38,7 @@ handover.
 |---|---|---|
 | `list_agents` | none | Profiles (`name`, `label`, `command`, `installed`, `model`: `true` when the profile takes a model, and `ori: true` when Ori can launch it), the `default` agent, `launchVia`, and any warnings about your config files. With `showOriAgents` on, an `ori:<name>` row follows each profile Ori can launch, and `showOriAgents: true` follows `launchVia`. `codex-lmstudio` and `codex-ollama` appear under Codex only with `showLmStudioAgents` or `showOllamaAgents` on. See [Ori entries](#ori-entries). |
 | `list_tabs` | `ide` (optional) | Open tabs across all IDEs and terminals, or in one |
-| `open_tab` | `path`, and optional `agent`, `prompt`, `args`, `env`, `ide` (an id from `list-ides` or an IDE name), `model`, `via`, `focus`, `host` (a paired machine's label; `path` is then a folder alias that machine granted) | The tab `id`, where it opened (`ide`), the `agent`, the `reason` for the route, `via: "ori"` when the tab started through Ori, and a `note` when you need to act, such as attaching to tmux, or when the tab opened somewhere other than the named IDE. While a named IDE is still starting: `pending: true`, the `product` and a `note`, with no `id`. See [IDE names](#ide-names). |
+| `open_tab` | `path`, and optional `agent`, `prompt`, `args`, `env`, `ide` (an id from `list-ides` or an IDE name), `model`, `via`, `focus`, `newWindow` (`true` opens a new IDE window at `path`; see [New windows](#new-windows)), `host` (a paired machine's label; `path` is then a folder alias that machine granted) | The tab `id`, where it opened (`ide`), the `agent`, the `reason` for the route, `via: "ori"` when the tab started through Ori, and a `note` when you need to act, such as attaching to tmux, or when the tab opened somewhere other than the named IDE. While a named IDE is still starting: `pending: true`, the `product` and a `note`, with no `id`. See [IDE names](#ide-names). |
 | `start_lan_listener` | none | Starts the listener when LAN mode (`agent-tabs net lan on`) or Tailscale mode (`agent-tabs net tailscale on`) is already on; it refuses otherwise. See [Network](../docs/design.md#network). |
 | `close_tab` | `id` (optional) | The closed tab. With no `id`, it closes the caller's own tab through `IDE_AGENT_TABS_ID`. |
 | `list_sessions` | none | Live agent sessions in a fixed agent order: `name` and `shortName` (what Claude Code's `SendMessage` takes, in its native style: a Claude session's native name, else `<folder>-<id hex>`, such as `the-index-34`), `legacyName` (the older form, such as `codex-f99f`, which `send_message` still takes), `id`, `session` (the first 8 characters of `id`), `agent`, `harness` (the agent CLI, with ` via OpenRouter` for an Ori launch), `model` and `effort` (`null` when unknown), `route` (`native` or `agent-tabs`), `state`, `tab`, `where` (the IDE product or terminal app, from the live endpoint or the label stored when the tab opened; `null` when neither is known, never a raw host id), `host` (IDE and project, or terminal), `ide` (the host's id), `path` and `folder`, `nativeName` for a Claude session that has one, `via` when known and `startedAt`, with `handedOffTo` for a session that handed its work to another, and `self` for the caller |
@@ -50,11 +50,19 @@ handover.
 | `resume_tab` | `id`, and optional `ide`, `model`, `focus`, `confirm` | `resumed: true` with the new `tab`, `ide`, `product`, `size`, `age` and `cost`, or `resumed: false` and `needsConfirm: true` with `size`, `age`, `reasons` and a `message`. See [Resume](#resume). |
 
 An IDE's id is its registry file name without `.json`: `<ide>-<pid>`, or `<ide>-<pid>-<window>` for a VS
-Code window. A terminal's id is its name: `windows-terminal`, `ghostty`, `iterm2`, `kitty`, `wezterm` or
-`tmux`.
+Code window. A terminal's id is its name: `windows-terminal`, `ghostty`, `iterm2`, `kitty`, `wezterm`,
+`tmux` or `rex`.
 
 When an IDE refuses a request, the tool result is an error that holds the IDE's HTTP status and JSON reply
 unchanged.
+
+With `host`, `open_tab` sends the caller's session id, and its name when it has one, with the request. The tab on
+the other machine reads its task from `<session id>@<label>`, so it answers with `send_message` to the sender of
+that task. A tab that another machine opened can message the machine that opened it, wherever its folder is, and
+no other machine. `list_sessions` shows it that machine's sessions only. `open_tab` with `host`,
+`start_lan_listener` and the other network tools stay refused to it. A peer on 0.14.6 or earlier refuses the
+sender field, so the server sends the request once more without it, and the task then arrives from
+`<label>-remote`, which the tab can't answer. See [Network](../docs/design.md#network).
 
 ### Model and Ori
 
@@ -168,7 +176,8 @@ the new tab. The New Agent Tab button in an IDE always brings its tab to the fro
 | kitty with remote control | `launch --keep-focus`. |
 | tmux | `new-window -d`. |
 | iTerm2, Ghostty on macOS | The previous tab of that window is selected again. A new window takes focus. |
-| Windows Terminal, WezTerm, kitty without remote control, Ghostty on Linux | No effect: the new tab or window comes to the front. |
+| Rex | `window new --focus=false`. |
+| Windows Terminal (also from WSL), WezTerm, kitty without remote control, Ghostty on Linux | No effect: the new tab or window comes to the front. |
 
 ### How `open_tab` picks a place
 
@@ -178,14 +187,29 @@ the new tab. The New Agent Tab button in an IDE always brings its tab to the fro
    own IDE, even when another IDE has the project open, or in a new tab of the caller's terminal window
    when the caller runs in an Agent Tabs terminal tab. A caller outside an Agent Tabs tab goes on to step 3.
 3. Otherwise, the tab opens in the IDE with an open project that contains `path`. The deepest project
-   wins; on a tie, the caller's own IDE, then the focused window, then the most recently started IDE.
+   wins. When several windows tie, the first of these decides: the caller's own window, a window that has
+   focus, the window that had focus last, then the most recently started window. The VS Code extension
+   reports the time its window last had focus as `focusedAt` in `info`, so "had focus last" holds while
+   another application, such as a terminal, has focus. `reason` names the rule that broke the tie.
 4. Otherwise, the tab opens in the caller's own IDE, when the caller runs in an Agent Tabs tab of a running
    IDE.
-5. Otherwise, the tab opens in the most recently started IDE that has a project open.
-6. Otherwise, the tab opens in the terminal named by `"terminal"` in `config.json`.
-7. Otherwise, the tab opens in the first installed terminal in the platform's order: Windows Terminal,
-   then WezTerm on Windows; Ghostty, iTerm2, kitty, WezTerm, then tmux on macOS; Ghostty, kitty,
-   WezTerm, then tmux on Linux.
+5. Otherwise, the tab opens in the IDE with a project open that the same tie order ranks first: the focused
+   window, the window focused last, then the most recently started IDE.
+6. Otherwise, when `config.json` sets `"startIde"`, the server starts that IDE, as for an IDE name (see
+   [IDE names](#ide-names)), and opens the tab there. When that IDE isn't installed, can't start or doesn't
+   register in time, the tab opens in the caller's IDE or terminal, else in a terminal (steps 7 and 8),
+   and the server doesn't start the IDE a second time.
+7. Otherwise, the tab opens in the terminal named by `"terminal"` in `config.json`. When the server
+   can't drive that terminal or it isn't available, the tab opens in the platform's first available
+   terminal (step 8), and `reason` in the reply says that `config.json` names a terminal that isn't
+   available. With no terminal available, `open_tab` returns an error.
+8. Otherwise, the tab opens in the first installed terminal in the platform's order: Windows Terminal,
+   WezTerm, then Rex on Windows; Ghostty, iTerm2, kitty, WezTerm, tmux, then Rex on macOS; Ghostty,
+   kitty, WezTerm, tmux, then Rex on Linux; Windows Terminal, tmux, WezTerm, kitty, Ghostty, then Rex in
+   WSL.
+
+To see which terminal and IDE a call without `ide` would use on this machine, run
+`agent-tabs setup`. See [The setup report](#the-setup-report).
 
 The server skips an IDE that doesn't answer `info`, so an IDE stuck behind a modal dialog doesn't block the
 route.
@@ -198,17 +222,60 @@ such as `"Android Studio"`, or a key: `vscode`, `code-insiders`, `cursor`, `wind
 `pycharm`, `webstorm`, `goland`, `rider`, `clion`, `rustrover`, `phpstorm`, `rubymine`, `datagrip`,
 `dataspell`.
 
-1. A running copy takes the tab: the one with a project that contains `path`, else the most recently
-   started one.
+1. A running copy takes the tab. The window with the deepest project that contains `path` wins. When
+   several windows tie, or none holds the path, the same order breaks the tie as in step 3 above: the
+   caller's own window, a window that has focus, the window that had focus last, then the most recently
+   started window. `reason` names the rule. The server starts no second window of a running IDE.
 2. Otherwise the server starts an installed copy with `path` as its folder, waits for it to register, and
    opens the tab there. `list-ides` shows the installed IDEs under `installed`.
 3. If the IDE isn't installed, can't start, or doesn't register within `ideStartTimeoutSec`, the tab
    opens in the caller's IDE, else the caller's terminal, else the usual route. The `note` says why. An
    IDE that never registers usually lacks the Agent Tabs extension or plugin; run `/ide-agent-tabs:setup`.
 
+Inside WSL, the server starts a Windows-side editor that bundles its own remote support, such as
+Antigravity, as a Remote-WSL window on the distribution's folder, so the Agent Tabs extension runs in WSL
+and the tab runs the agent there. VS Code opens a Remote-WSL window only when Microsoft's Remote-WSL
+extension is installed. `list-ides` and `agent-tabs setup` show which kind each installed editor has.
+
 `open_tab` waits up to 40 s. If the IDE is still loading, it returns `pending: true` and a `note`, and
 the server opens the tab when the IDE loads. `handoff` and `resume_tab` wait the full
 `ideStartTimeoutSec`, and a handoff closes nothing unless its new tab opened.
+
+### New windows
+
+`open_tab` takes `newWindow: true` when the user asks for a new window. Without it, a tab goes to a
+window that is open and never starts a second window of an IDE that runs.
+
+With `newWindow: true`, the server picks the IDE in this order: the IDE that `ide` names, the caller's own
+IDE, the `startIde` setting, then the best-ranked running IDE (the order in step 3 above). With none of
+these, `open_tab` returns an error that asks for `ide` with an IDE name. `ide` can't name a terminal or an
+id from `list-ides` with `newWindow`.
+
+1. When a window of that IDE has exactly `path` open, the tab opens there and `note` says so, because
+   editors focus that window instead of opening a second one. When several windows have it open, the
+   same order as step 3 above picks one.
+2. Otherwise the server starts the IDE with `path` as its folder, waits for the new window to register,
+   and opens the tab there. The wait, the `pending` reply and the fallback work as for an IDE name. The
+   fallback never starts a window again.
+
+`newWindow` is refused when `host` is set.
+
+### The setup report
+
+`agent-tabs setup` prints what Agent Tabs finds on this machine and which terminal and IDE an `open_tab`
+call without `ide` would use. It reads files and looks up programs on `PATH`. It starts no terminal,
+IDE, server, Rex or `wt.exe` process. With `--json`, it prints one JSON object with the same content.
+
+| Section | Content |
+|---|---|
+| Environment | The platform. In WSL: the distribution, whether Windows interop is on, and a reminder that network and hub commands run on the Windows side. |
+| Terminals | For each terminal driver: its name and label, whether it is available, whether it takes a typed wake line, why it isn't available or what limits it, and marks for the terminal that `config.json` names and the platform default. |
+| An `open_tab` with no `ide` | The terminal that the call would use when no running IDE has the project, and why. It names `startIde` and whether that IDE is installed. |
+| IDEs | Installed IDEs with their kind and launcher, and the running IDEs. Run `agent-tabs list-ides` for each running IDE's open folders. |
+| Settings | `terminal`, `startIde`, `windowsTerminalProfile`, `tabRouting` and `terminalWindow`, and the warnings from reading `config.json`. |
+| Network | The `network` mode. In WSL, whether the WSL link is on. Run `agent-tabs net wsl status` for the link itself. |
+
+In WSL, the IDE search runs `cmd.exe` once to read the Windows profile folder. Nothing else starts.
 
 ### Jev tools
 
@@ -359,7 +426,8 @@ agrees. `"allowResume": false` in `config.json` makes `resume_tab` refuse every 
 
 Every session that runs this server can message every other one on the machine, whichever agent CLI it
 is. Claude Code sessions can also use Claude Code's own `SendMessage`, which doesn't reach other CLIs or
-cross between WSL and Windows.
+cross between WSL and Windows. Agent Tabs messages do cross, through the WSL link, once the Windows side
+has the network on (see [WSL link](../docs/design.md#wsl-link)).
 
 1. Call `list_sessions` to find the other session's `id`.
 2. Call `send_message` with `to` and `text`. The text goes to that session's mailbox.
@@ -534,9 +602,11 @@ All files live in `~/.ide-agent-tabs/`. Set `IDE_AGENT_TABS_HOME` to use another
 | `config.json` key | Values | Default |
 |---|---|---|
 | `tabRouting` | `"project"`: the IDE that has the project open. `"caller"`: the IDE or terminal window the request came from. | `"project"` |
-| `terminal` | `"auto"`, or a terminal id such as `windows-terminal`, `wezterm`, `kitty`, `tmux`, `ghostty` or `iterm2` | `"auto"`: the platform's order |
+| `terminal` | `"auto"`, or a terminal id such as `windows-terminal`, `wezterm`, `kitty`, `tmux`, `ghostty`, `iterm2` or `rex` | `"auto"`: the platform's order |
+| `startIde` | `"auto"`, or an IDE name such as `vscode`, `antigravity` or `idea` (see [IDE names](#ide-names)). When no running IDE has the project, an `open_tab` call without `ide` starts this IDE before it falls back to a terminal. | `"auto"`: no IDE starts |
 | `shell` | Windows only. `"auto"`, or the absolute path of a PowerShell executable | `"auto"`: the newest PowerShell 7 or later, else Windows PowerShell 5.1 |
 | `terminalWindow` | `"last"`: your last window. `"dedicated"`: a window kept for Agent Tabs. | `"last"` |
+| `windowsTerminalProfile` | A server in WSL only. The Windows Terminal profile (`-p`) for its tabs: a name or GUID with no space, `;` or `"`. See [From WSL](#from-wsl). | Absent: Windows Terminal's default profile |
 | `launchVia` | `"direct"`: start each agent with its own command. `"ori"`: start supported agents with `ori <agent>`, which bills model usage through OpenRouter. See [Model and Ori](#model-and-ori). | `"direct"` |
 | `showOriAgents` | `true`: list an `ori:<name>` entry (`<label> - Ori`) after each agent Ori can launch, in `list_agents` and the IDE menus. `false`: list each agent once. See [Ori entries](#ori-entries). | `false` |
 | `showLmStudioAgents` | `true`: list `codex-lmstudio` (`Codex - LM Studio`) under Codex, in `list_agents` and the IDE menus. `false`: don't list it. See [Local Codex entries](#local-codex-entries). | `false` |
@@ -716,9 +786,11 @@ To remove Agent Tabs from the other agents, run `--unregister` with each agent, 
 | Terminal | OS | Open | List | Close |
 |---|---|---|---|---|
 | Windows Terminal | Windows | Tab | Tabs this server opened, while their shell runs | Best effort |
+| Windows Terminal, from a server in WSL 2 | WSL 2 | Tab | Tabs this server opened, while their shell runs | Best effort |
+| Rex | Windows, WSL 2, macOS, Linux | Tab | Yes | Yes |
 | Ghostty 1.3 or later | macOS | Tab | Yes | Yes |
 | iTerm2 | macOS | Tab | Yes | Yes |
-| Ghostty | Linux | New window | Windows this server opened, while their shell runs | Best effort |
+| Ghostty | Linux, WSL 2 | New window | Windows this server opened, while their shell runs | Best effort |
 | WezTerm | Windows, macOS, Linux | Tab | Yes | Yes |
 | kitty, remote control on | macOS, Linux | Tab | Yes | Yes |
 | kitty, remote control off | macOS, Linux | New window | Windows this server opened, while their shell runs | Best effort |
@@ -743,16 +815,17 @@ last window. When that window is closed, the next tab opens a new one.
 
 | Terminal | Dedicated window |
 |---|---|
-| Windows Terminal | The named window `agent-tabs` (`wt.exe -w agent-tabs`) |
+| Windows Terminal, also from WSL | The named window `agent-tabs` (`wt.exe -w agent-tabs`), shared with the Windows server and with the server of every WSL distribution |
 | WezTerm | A window the server opens with `wezterm cli spawn --new-window`, then targets with `--window-id` |
 | kitty, remote control on | An OS window the server opens with `--type=os-window`, then targets by one of its windows |
 | tmux | The session `agent-tabs`; `open_tab` returns a `note` to attach to it when no client is attached |
+| Rex | A Rex session named `agent-tabs`, which the server creates when it doesn't exist |
 | iTerm2, Ghostty on macOS | A window the server opens, then targets by its AppleScript `id` |
 | Ghostty on Linux, kitty with remote control off | No change: each agent already gets its own window |
 
 The server keeps the WezTerm, kitty, iTerm2 and Ghostty window ids in `terminal-windows.json`. With
 `"tabRouting": "caller"`, a caller in a terminal tab gets the new tab in its own window, whatever
-`terminalWindow` says. Windows Terminal can't name the window a tab runs in, so a caller's tab there opens
+`terminalWindow` says. Windows Terminal, also from WSL, can't name the window a tab runs in, so a caller's tab there opens
 in the `agent-tabs` window when the caller's tab opened there, and otherwise in the most recently used
 window.
 
@@ -784,6 +857,30 @@ identify the calling agent session, such as `CLAUDECODE` or `CODEX_SANDBOX`.
 - Paths that contain `;` can't be passed to `wt.exe`, because it splits its command line at every `;`.
   The server refuses to open a tab when its own launch script or launch file sits in such a path.
 
+### From WSL
+
+A server in a WSL 2 distribution starts Windows Terminal tabs that run the agent inside that distribution.
+
+- The server needs Windows interop, `WSL_DISTRO_NAME` and `wt.exe`. It looks for `wt.exe` on `PATH`, then in
+  `%USERPROFILE%\AppData\Local\Microsoft\WindowsApps`.
+- The server runs `wt.exe -w <window> new-tab --title <title> wsl.exe -d <distribution> --cd ~ -e /bin/sh
+  agent-launch.wsl <shell> <launcher> <spec>`. `agent-launch.wsl` starts your login shell with the same
+  `-l -i -c` script as other Linux terminals, which sources the launcher and then replaces itself with an
+  interactive login shell. The command line holds no folder, because the launcher changes to `path`.
+- `"windowsTerminalProfile"` in `config.json` names the Windows Terminal profile for the tab, as a name or a
+  GUID. It can't hold a space, `;` or `"`, so use the GUID for a name with spaces. With no value, the tab
+  opens in the default profile.
+- The server refuses a distribution name outside letters, digits, `.`, `_` and `-`, and a path, window name
+  or profile that holds a control character, `;`, `"` or a space. The tab title keeps its spaces as
+  no-break spaces.
+- The launcher writes the shell's process id, as for Ghostty on Linux. `list_tabs` reports a tab while that
+  shell runs, and `close_tab` sends it `SIGHUP`. The server never queries Windows processes.
+- No wake line can be typed into the tab, so a session in it relies on hooks.
+- A closed tab can stay open and show an exit message, depending on the profile's `closeOnExit` setting.
+- `focus: false` has no effect. The tab and its window come to the front.
+- The window `agent-tabs` belongs to Windows Terminal, so the Windows server and each distribution's server
+  share it.
+
 ### Ghostty on macOS
 
 - The server drives Ghostty through AppleScript, which Ghostty 1.3 added. The first call asks you to allow
@@ -808,6 +905,29 @@ identify the calling agent session, such as `CLAUDECODE` or `CODEX_SANDBOX`.
 - The tab title and the wake-up line reach AppleScript as `osascript` arguments, never inside the script.
 - The server finds iTerm2 at `/Applications/iTerm.app` or `~/Applications/iTerm.app`.
 
+### Rex
+
+Rex is a terminal app with a `rex` command line. The server drives it through that command, on Windows and
+from WSL.
+
+- Rex needs its app running. The server passes `--autostart=false`, so it never starts a Rex server that no
+  Rex window shows. When Rex isn't running, `open_tab` returns an error that says to start the app.
+- The server runs `rex window new <title> --shell none --json -- <command>` and records the pane id
+  (`block:<id>`) and its session. `list_tabs` runs `rex block ls`, and `close_tab` runs `rex block close`.
+- Rex has sessions. With `"tabRouting": "caller"`, a caller in a tab that this server opened gets the new tab
+  in that tab's session. With `"terminalWindow": "dedicated"`, the tab opens in the session named `agent-tabs`,
+  which the server creates when it doesn't exist. Otherwise it opens in the session of the Rex pane that the
+  caller runs in (`REX_BLOCK`), and when there is none, in the first session that `rex ls` lists.
+- The server can type the wake line into a Rex tab, with `rex send` and then `rex send-key enter`.
+- `focus: false` passes `--focus=false`.
+- The server finds `rex` on `PATH`. On Windows, it also looks for `rex.com` in
+  `%LOCALAPPDATA%\Superlogical\Rex`. On macOS, Linux and WSL, it also looks in `~/.local/bin`,
+  `/usr/local/bin` and `/opt/homebrew/bin`.
+- In WSL, `rex` is a Windows program. Run `rex skill setup` in WSL, or link `rex` into `~/.local/bin`, so
+  the server finds it. The pane starts `wsl.exe -d <distribution> -e /bin/sh agent-launch.wsl …`, which
+  runs the agent in the distribution.
+- On Windows, the pane runs PowerShell with `agent-launch.ps1`, as in Windows Terminal.
+
 ### Ghostty on Linux
 
 - Ghostty on Linux can't open a tab in a running instance from outside
@@ -818,6 +938,20 @@ identify the calling agent session, such as `CLAUDECODE` or `CODEX_SANDBOX`.
   window.
 - The server finds `ghostty` on `PATH`, then in `/usr/bin`, `/usr/local/bin`, `~/.local/bin` and
   `/snap/bin`.
+
+### Ghostty in WSL
+
+Ghostty in WSL needs OpenGL 4.3, and WSL's default graphics adapter often offers less.
+
+- WSL renders OpenGL through Mesa's D3D12 driver, which uses the first Windows adapter by default. On a
+  laptop that is often an integrated GPU. On the test machine, an Intel UHD 630 offered OpenGL 4.1 and
+  Ghostty opened no window, and a GTX 1650 offered 4.6 and Ghostty worked.
+- When the distribution has an NVIDIA adapter (`/usr/lib/wsl/lib/libnvwgf2umx.so`), the server starts
+  Ghostty with `MESA_D3D12_DEFAULT_ADAPTER_NAME=NVIDIA`. A value you already set stays.
+- With another vendor's card, set `MESA_D3D12_DEFAULT_ADAPTER_NAME` to part of the adapter's name in the
+  environment that starts the server, and in `~/.profile` for a Ghostty you start by hand:
+  `export MESA_D3D12_DEFAULT_ADAPTER_NAME=NVIDIA`.
+- `agent-tabs setup` prints a note for Ghostty when it finds no NVIDIA adapter and the variable is unset.
 
 ### WezTerm
 
@@ -878,8 +1012,12 @@ identify the calling agent session, such as `CLAUDECODE` or `CODEX_SANDBOX`.
 
 Each terminal is a `TerminalDriver` in `claude-plugin/mcp/src/ide_agent_tabs/terminals/`, with
 `available`, `open`, `alive` and `close`, `current_capabilities` when what it can do depends on its
-setup, and `input` when it can type a line into a tab. Add the driver to `TERMINAL_DRIVERS`, and to the
-platform order in `terminals/__init__.py`. Shared pieces live in `shell.py` (login shell, env mode and
+setup, `input` when it can type a line into a tab, `unavailable_reason` when it knows why it isn't
+available (one sentence that says what is missing and how to get it; the default names the label), and
+`notes` for conditions that don't block it (`agent-tabs setup` prints both). Add the driver to the lists that `drivers_for` builds
+in `terminals/__init__.py`, and to the platform order there. A driver that can replace another of the same
+name on one platform, as the WSL driver replaces the native Windows Terminal driver under WSL, goes in
+that platform's list only, because the service uses the first driver with a given name. Shared pieces live in `shell.py` (login shell, env mode and
 argv mode commands, path checks, titles) and `processes.py` (environment, detached start, pid
 tracking).
 
@@ -889,11 +1027,17 @@ tracking).
   GUI already running.
 - kitty: 0.49.1 in WSL Ubuntu, with and without remote control.
 - tmux: 3.6 with bash in WSL Ubuntu, with and without an attached client.
-- Ghostty on Linux: partly. In WSL Ubuntu, Ghostty 1.3.1 accepts the flags, but it needs OpenGL 4.3 and
-  WSLg offers 4.1, so no window opens. The same start, pid and `SIGHUP` path passes with kitty.
+- Ghostty on Linux: 1.3.1 in WSL Ubuntu on the NVIDIA adapter (GTX 1650, OpenGL 4.6): open, list and close.
+  On an Intel UHD 630 (OpenGL 4.1) it opens no window. An AMD GPU is untested.
 - Ghostty on macOS: untested. Unit tests cover the AppleScript and command generation.
 - iTerm2: untested. Unit tests with a stand-in `osascript` cover open, list, close, input, quoting and
   the permission errors.
+- Windows Terminal from WSL: open, list and close on Windows 11 with WSL 2 Ubuntu 26.04.
+- Rex 0.1.0-preview.25 on Windows 11: from a server on the Windows side and from a server in WSL 2 Ubuntu 26.04, each
+  opened a tab, typed the wake line, listed it and closed it. Rex on macOS or Linux is untested.
+- Antigravity 1.107 as a Remote-WSL window that the server started from WSL: its endpoint registered in
+  about 10 s, and a tab opened and closed. VS Code with Microsoft's Remote-WSL extension and `startIde`
+  end to end are untested.
 - No driver is tested on a real Mac.
 
 ## Development

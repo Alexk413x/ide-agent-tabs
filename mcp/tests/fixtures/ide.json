@@ -2305,6 +2305,19 @@
         ]
       ],
       "result": {
+        "name": "windows-terminal",
+        "reason": "config.json names terminal \"kitty\", which isn't available here; platform default terminal"
+      }
+    },
+    {
+      "args": [
+        "kitty",
+        null,
+        [
+          "windows-terminal"
+        ]
+      ],
+      "result": {
         "error": "config.json names terminal \"kitty\", which this server can't drive on this OS; supported: windows-terminal"
       }
     },

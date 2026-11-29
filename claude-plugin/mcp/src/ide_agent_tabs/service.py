@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import contextlib
+import math
 import os
 import threading
 import time
@@ -10,16 +11,18 @@ from typing import TYPE_CHECKING, Any, Callable, NamedTuple, Protocol, TypeVar
 
 from .agent_config import hook_config_file
 from .clock import now_ms, parse_iso
-from .detection import DRIVER_ERRORS, Detection, available_drivers, detect, read_detection, write_detection
+from .detection import DRIVER_ERRORS, Detection, available_drivers, detect, read_detection, unavailable_reason, write_detection
 from .editor_clis import env_value, path_var_of
 from .files import read_text_if_exists, remove_stale_files
-from .ide_catalog import IdeEntry, find_ide_entry, matches_product, product_matches_name
+from .ide_catalog import IdeEntry, entry_for_product, find_ide_entry, matches_product, product_matches_name
 from .ide_client import IdeCall, IdeError
 from .ide_installs import IdeInstall, discover_ides, ide_launch_command, launch_environment, spawn_ide, system_discovery
 from .installed import is_cmd_shim, is_installed
 from .jsjson import js_round, js_string
 from .launch_plan import ORI_AGENTS, ORI_PREFIX, LaunchPlan, LaunchRequest, plan_launch
+from .net.wsl import Paths, is_wsl, windows_profile
 from .parallel import Task, run_all
+from .processes import spawn_detached
 from .profiles import (
     AGENTS_FILE,
     CONFIG_FILE,
@@ -41,12 +44,13 @@ from .profiles import (
 from .registry import Endpoint, Registry, read_registry
 from .request import OpenRequest, validate_open
 from .reveal import RevealDeps, check_reveal_target, file_manager_command, system_reveal
-from .routing import ChoiceError, IdeCandidate, Project, choose_ide, choose_terminal, project_depth
+from .routing import TIE_TEXT, ChoiceError, IdeCandidate, Project, choose_ide, choose_terminal, rank_windows, same_folder
 from .spec import launch_spec
 from .tab_store import TabStore
-from .terminals import default_terminal_name
+from .terminals import default_terminal_name, terminal_platform
 from .terminals.driver import OpenOptions, TerminalContext, TerminalDriver, TerminalTab
 from .terminals.powershell import ShellProbe, list_power_shells, pick_power_shell, system_probe
+from .wsl_editors import REMOTE_KIND, remote_wsl_launch, wsl_installs
 
 if TYPE_CHECKING:
     from .closed import TranscriptDirs
@@ -115,11 +119,21 @@ class SystemIdes:
     def __init__(self, platform: str, env: Mapping[str, str]) -> None:
         self.platform = platform
         self.env = env
+        self._paths = Paths()
 
     def discover(self) -> list[IdeInstall]:
-        return discover_ides(system_discovery(self.platform, self.env))
+        ctx = system_discovery(self.platform, self.env)
+        found = discover_ides(ctx)
+        if not is_wsl(self.env, self.platform):
+            return found
+        return wsl_installs(found, windows_profile, self._paths, ctx.fs.read_text, ctx.fs.exists)
 
     def launch(self, install: IdeInstall, folder: str) -> None:
+        if install.kind == REMOTE_KIND:
+            fs = system_discovery(self.platform, self.env).fs
+            remote = remote_wsl_launch(install, folder, self.env, self._paths, fs.read_text, fs.exists)
+            spawn_detached(remote.args, {**launch_environment(self.env), **remote.env}, remote.cwd)
+            return
         comspec = env_value(self.env, "ComSpec", "COMSPEC")
         spawn_ide(ide_launch_command(install, folder, self.platform, comspec), launch_environment(self.env))
 
@@ -129,6 +143,7 @@ class IdeInfo(NamedTuple):
     product: str
     version: str
     projects: list[Project]
+    focused_at: float = 0.0
 
 
 class Started(NamedTuple):
@@ -156,6 +171,13 @@ def projects_of(reply: Mapping[str, Any]) -> list[Project]:
     return projects
 
 
+def focused_at_of(reply: Mapping[str, Any]) -> float:
+    value = reply.get("focusedAt")
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0:
+        return 0.0
+    return float(value)
+
+
 def _copy_present(source: Mapping[str, Any], keys: Sequence[str], into: dict[str, Any]) -> None:
     for key in keys:
         if key in source:
@@ -176,6 +198,10 @@ def _pending_reply(entry: IdeEntry, request: OpenRequest, settings: AgentSetting
             "If it doesn't load by then, the tab opens in the caller's IDE or terminal instead."
         ),
     }
+
+
+def _candidate(info: IdeInfo) -> IdeCandidate:
+    return IdeCandidate(info.endpoint.id, info.endpoint.started_at, info.projects, info.focused_at)
 
 
 def _profile_for(settings: AgentSettings, request: OpenRequest) -> AgentProfile:
@@ -244,6 +270,7 @@ class Service:
             product if isinstance(product, str) else endpoint.product,
             version if isinstance(version, str) else endpoint.version,
             projects_of(reply),
+            focused_at_of(reply),
         )
 
     def _infos(self, endpoints: Sequence[Endpoint]) -> tuple[list[IdeInfo], list[dict[str, str]]]:
@@ -405,7 +432,10 @@ class Service:
         except DRIVER_ERRORS:
             return []
 
-    def open_tab(self, given: Mapping[str, Any], wait: str = "full", on_progress: Progress | None = None) -> dict[str, Any]:
+    # A peer's open passes start_ide=False, so a remote request never starts the IDE that startIde names.
+    def open_tab(
+        self, given: Mapping[str, Any], wait: str = "full", on_progress: Progress | None = None, *, start_ide: bool = True
+    ) -> dict[str, Any]:
         try:
             request = validate_open(dict(given))
         except ValueError as e:
@@ -413,17 +443,19 @@ class Service:
         endpoints = self._registry().endpoints
         settings = self.settings()
         request = request.with_focus(resolve_focus(settings.terminal.focus_new_tabs, request.focus))
+        if request.new_window:
+            return self._open_new_window(request, endpoints, settings, wait, on_progress)
         if request.ide is not None:
             driver = self._driver(request.ide)
             if driver is not None:
                 if not self._driver_available(driver):
-                    raise ToolError(f"terminal {driver.name} is not available on this machine")
+                    raise ToolError(f"terminal {driver.name} is not available on this machine: {unavailable_reason(driver, self.ctx)}")
                 return self._open_in_terminal(driver, request, "named by ide")
             endpoint = next((e for e in endpoints if e.id == request.ide), None)
             if endpoint is not None:
                 return self._open_in_ide(endpoint, request, "named by ide")
             return self._open_named(request.ide, request, endpoints, settings, wait, on_progress)
-        return self._route(request, endpoints, settings)
+        return self._route(request, endpoints, settings, wait, on_progress, start_ide)
 
     def _caller_host(self) -> tuple[str | None, str | None]:
         own = self.deps.env.get(TAB_ID_ENV)
@@ -434,20 +466,31 @@ class Service:
         except (OSError, ValueError, IdeError):
             return own, None
 
-    def _route(self, request: OpenRequest, endpoints: Sequence[Endpoint], settings: AgentSettings) -> dict[str, Any]:
+    def _route(
+        self,
+        request: OpenRequest,
+        endpoints: Sequence[Endpoint],
+        settings: AgentSettings,
+        wait: str = "full",
+        on_progress: Progress | None = None,
+        start_ide: bool = True,
+    ) -> dict[str, Any]:
         own, caller_host = self._caller_host()
         caller_terminal = self._driver(caller_host)
         if settings.terminal.tab_routing == "caller" and caller_terminal is not None and self._driver_available(caller_terminal):
             near = self._stored_tab(own)
             return self._open_in_terminal(caller_terminal, request, "tabRouting is caller; the caller's terminal window", near)
         infos, errors = self._infos(endpoints)
-        candidates = [IdeCandidate(i.endpoint.id, i.endpoint.started_at, i.projects) for i in infos]
+        candidates = [_candidate(i) for i in infos]
         choice = choose_ide(candidates, request.path, self.is_windows, caller_host, settings.terminal.tab_routing)
         if choice is not None:
             endpoint = next(i.endpoint for i in infos if i.endpoint.id == choice.name)
             return self._open_in_ide(endpoint, request, choice.reason)
+        if start_ide and settings.terminal.start_ide is not None:
+            return self._open_named(settings.terminal.start_ide, request, endpoints, settings, wait, on_progress)
         available = [d.name for d in self._available_drivers()]
-        terminal = choose_terminal(settings.terminal.preferred_terminal, default_terminal_name(self.deps.platform, available), available)
+        default = default_terminal_name(terminal_platform(self.deps.platform, self.deps.env), available)
+        terminal = choose_terminal(settings.terminal.preferred_terminal, default, available)
         if isinstance(terminal, ChoiceError):
             detail = f" IDE errors: {'; '.join(e['error'] for e in errors)}" if errors else ""
             raise ToolError(f"{terminal.error}.{detail}")
@@ -472,6 +515,17 @@ class Service:
                 f"no running IDE or terminal with id {name}, and no IDE by that name; pass an IDE name such as vscode, idea or "
                 "android-studio, or an id that the Agent Tabs command line's list-ides prints"
             )
+        return self._start_and_open(entry, request, endpoints, settings, wait, on_progress)
+
+    def _start_and_open(
+        self,
+        entry: IdeEntry,
+        request: OpenRequest,
+        endpoints: Sequence[Endpoint],
+        settings: AgentSettings,
+        wait: str,
+        on_progress: Progress | None,
+    ) -> dict[str, Any]:
         install = next((i for i in self._discover() if i.key == entry.key), None)
         if install is None:
             return self._fallback(request, f"{entry.name} isn't installed")
@@ -490,20 +544,65 @@ class Service:
 
     def _open_in_running(self, entry: IdeEntry | None, matching: Sequence[Endpoint], request: OpenRequest) -> dict[str, Any]:
         infos, _ = self._infos(matching)
-
-        def depth_of(i: IdeInfo) -> int:
-            depths = [project_depth(p.path, request.path, self.is_windows) for p in i.projects]
-            return max([-1, *(d if d is not None else -1 for d in depths)])
-
-        ranked = sorted(((i, depth_of(i)) for i in infos), key=lambda r: (-r[1], -r[0].endpoint.started_at))
-        best = ranked[0] if ranked else None
-        endpoint = best[0].endpoint if best is not None else max(matching, key=lambda e: e.started_at)
+        _, caller = self._caller_host()
+        ranked = rank_windows([_candidate(i) for i in infos], request.path, self.is_windows, caller)
+        endpoint = (
+            next(i.endpoint for i in infos if i.endpoint.id == ranked.candidate.id)
+            if ranked is not None
+            else max(matching, key=lambda e: e.started_at)
+        )
         label = entry.name if entry is not None else endpoint.product
-        if best is not None and best[1] >= 0:
-            reason = f"{label} is running; an open project contains the path"
+        tie = TIE_TEXT.get(ranked.tie) if ranked is not None else None
+        if ranked is not None and ranked.depth >= 0:
+            reason = f"{label} is running; an open project contains the path" + (f"; {tie}" if tie else "")
         else:
-            reason = f"{label} is running; most recently started"
+            reason = f"{label} is running; " + (f"no open project contains the path; {tie}" if tie else "most recently started")
         return self._open_in_ide(endpoint, request, reason)
+
+    def _open_new_window(
+        self,
+        request: OpenRequest,
+        endpoints: Sequence[Endpoint],
+        settings: AgentSettings,
+        wait: str,
+        on_progress: Progress | None,
+    ) -> dict[str, Any]:
+        if request.ide is not None and (self._driver(request.ide) is not None or any(e.id == request.ide for e in endpoints)):
+            raise ToolError(
+                f"newWindow opens an IDE window and needs an IDE name, but ide is {request.ide}, a terminal or an endpoint id; "
+                "pass an IDE name such as vscode or idea, or leave ide out"
+            )
+        _, caller = self._caller_host()
+        entry = self._new_window_ide(request, endpoints, settings, caller)
+        matching = [e for e in endpoints if matches_product(entry, e.product)]
+        infos, _ = self._infos(matching)
+        holders = [i for i in infos if any(same_folder(p.path, request.path, self.is_windows) for p in i.projects)]
+        holder = rank_windows([_candidate(i) for i in holders], request.path, self.is_windows, caller)
+        if holder is None:
+            return self._start_and_open(entry, request, endpoints, settings, wait, on_progress)
+        endpoint = next(i.endpoint for i in holders if i.endpoint.id == holder.candidate.id)
+        opened = self._open_in_ide(endpoint, request, f"newWindow; a {entry.name} window already has the folder open")
+        note = f"A {entry.name} window already has {request.path} open, and editors focus that window instead of opening a second one."
+        return {**opened, "note": note}
+
+    def _new_window_ide(self, request: OpenRequest, endpoints: Sequence[Endpoint], settings: AgentSettings, caller: str | None) -> IdeEntry:
+        if request.ide is not None:
+            named = find_ide_entry(request.ide)
+            if named is None:
+                raise ToolError(f"no IDE by the name {request.ide}; pass an IDE name such as vscode, idea or android-studio")
+            return named
+        own = next((e for e in endpoints if e.id == caller), None)
+        found = entry_for_product(own.product) if own is not None else None
+        if found is None and settings.terminal.start_ide is not None:
+            found = find_ide_entry(settings.terminal.start_ide)
+        if found is None:
+            infos, _ = self._infos(endpoints)
+            products = {i.endpoint.id: i.product for i in infos if entry_for_product(i.product) is not None}
+            best = rank_windows([_candidate(i) for i in infos if i.endpoint.id in products], request.path, self.is_windows)
+            found = entry_for_product(products[best.candidate.id]) if best is not None else None
+        if found is None:
+            raise ToolError("newWindow needs an IDE and none is running or configured; pass ide with an IDE name such as vscode or idea")
+        return found
 
     def _finish_start(self, entry: IdeEntry, request: OpenRequest, s: Started) -> dict[str, Any]:
         if s.endpoint is None:
@@ -610,7 +709,7 @@ class Service:
             near = self._stored_tab(own)
             opened = self._open_in_terminal(driver, request, f"{why}; the caller's terminal", near)
         else:
-            routed = self._route(request, endpoints, settings)
+            routed = self._route(request, endpoints, settings, start_ide=False)
             opened = {**routed, "reason": f"{why}; {routed['reason']}"}
         note = f"{why}, so the tab opened in {js_string(opened.get('product'))} instead."
         return {**opened, "note": note if opened.get("note") is None else f"{note} {opened['note']}"}
@@ -674,7 +773,10 @@ class Service:
         power_shell = self._power_shell(settings.terminal.shell)
         ctx = self.ctx if power_shell is None else self.ctx.with_power_shell(power_shell)
         try:
-            opened = driver.open(ctx, spec, profile.label, OpenOptions(settings.terminal.terminal_window, near, request.focus is True))
+            options = OpenOptions(
+                settings.terminal.terminal_window, near, request.focus is True, settings.terminal.windows_terminal_profile
+            )
+            opened = driver.open(ctx, spec, profile.label, options)
         except Exception as e:
             raise ToolError(f"{driver.label}: {error_text(e)}") from e
         tab = {k: v for k, v in opened.items() if k != "note"}

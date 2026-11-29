@@ -159,6 +159,22 @@ class ConnectionOwnerTest(unittest.TestCase):
         self.assertEqual(self.keepalive_calls(server.port, server.token, {"x-agent-tabs-client": "no-pid"}, 1), [4242])
         self.assertEqual([hints for _, hints in self.asked], [(os.getpid(),), ()], "a new connection looks again")
 
+    def test_a_link_post_sees_the_identity_it_claimed_and_the_owner_of_its_connection(self) -> None:
+        host = OwnerHost(self.home)
+        seen: list[tuple[Identity, int | None]] = []
+
+        def net_link(_payload: object, identity: Identity) -> dict[str, Any]:
+            seen.append((identity, current_connection_pid()))
+            return {"role": None}
+
+        host.net_link = net_link  # type: ignore[attr-defined]
+        server = serve(self, self.home, host, socket_owner=self.owner_of)
+        headers = {"Authorization": f"Bearer {server.token}", "Content-Type": "application/json", **pid_headers(os.getpid(), 9)}
+        self.assertEqual(request(server.port, "/net/link", headers=headers, body='{"op":"status"}').json, {"role": None})
+        ((identity, owner),) = seen
+        self.assertEqual((identity.pid, identity.pid_start, owner), (os.getpid(), 9, 4242))
+        self.assertEqual(self.asked[0][1], (os.getpid(),))
+
     @unittest.skipUnless(sys.platform.startswith("linux") or sys.platform == "win32", "the owner is found on Linux and Windows")
     def test_the_server_finds_the_real_owner_of_a_connection_that_names_no_process(self) -> None:
         server = serve(self, self.home, OwnerHost(self.home))
@@ -357,6 +373,24 @@ class FrontTest(unittest.TestCase):
         self.assertEqual(me, derived_id("client:only-client"))
         self.assertEqual(read_presence(self.home, me)["pid"], os.getpid())  # type: ignore[index]
         self.assertEqual(self.server.hub.end_pid(os.getpid()), 0)
+
+    def test_link_posts_need_the_token_and_reach_the_host_only_when_it_serves_the_link(self) -> None:
+        token = {"Authorization": f"Bearer {self.server.token}", "Content-Type": "application/json"}
+        self.assertEqual(request(self.port, "/net/link", headers=token, body='{"op":"status"}').status, 404)
+        seen: list[object] = []
+
+        def net_link(payload: object, _identity: Identity) -> dict[str, Any]:
+            seen.append(payload)
+            return {"role": None}
+
+        self.host.net_link = net_link  # type: ignore[attr-defined]
+        server = serve(self, self.home, self.host)
+        token = {"Authorization": f"Bearer {server.token}", "Content-Type": "application/json"}
+        self.assertEqual(request(server.port, "/net/link", headers={}, body='{"op":"status"}').status, 403)
+        self.assertEqual(request(server.port, "/net/link", headers=token, body="{nope").status, 400)
+        self.assertEqual(request(server.port, "/net/link", headers=token, body='{"op":"status"}').json, {"role": None})
+        self.assertEqual(seen, [{"op": "status"}])
+        self.assertEqual(request(server.port, "/net/link", "GET", token).status, 404)
 
     def test_end_posts_need_a_pid_and_the_token(self) -> None:
         token = {"Authorization": f"Bearer {self.server.token}", "Content-Type": "application/json"}

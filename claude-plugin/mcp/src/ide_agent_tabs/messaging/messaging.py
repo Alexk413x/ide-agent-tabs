@@ -15,7 +15,6 @@ from ..files import read_text_if_exists, remove_file
 from ..jsjson import trim, utf16_len, utf16_slice
 from ..liveness import pid_alive
 from ..net.origin import Caller
-from ..net.policy import load_network_config
 from ..parallel import Task
 from ..profiles import AGENT_ENV, BUILTIN_PROFILES, TAB_ID_ENV, canonical_agent
 from ..retention import prune_old_files
@@ -635,10 +634,11 @@ class Messaging:
 
     def _remote_rows(self) -> tuple[list[dict[str, Any]], list[str]]:
         try:
+            from ..net.link import load_config
             from ..net.outbound import outbound_warning, remote_session_rows
             from ..net.transport import network_enabled
 
-            if not network_enabled(load_network_config(self.deps.home)[0]):
+            if not network_enabled(load_config(self.deps.home)):
                 return [], []
             caller = self.caller()
             warning = outbound_warning(self.deps.home, caller)

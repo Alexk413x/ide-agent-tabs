@@ -52,6 +52,7 @@ STATUS = {
 }
 MAX_BODY_BYTES = 8 * 1024 * 1024
 MAX_INGRESS_BYTES = 64 * 1024
+MAX_LINK_BYTES = 256 * 1024
 KEEPALIVE_TIMEOUT_S = 60.0
 LISTED = {"ttlMs": 0, "cacheScope": "private"}
 EMPTY_LISTS = {"prompts/list": "prompts", "resources/list": "resources", "resources/templates/list": "resourceTemplates"}
@@ -98,6 +99,7 @@ class FrontDeps(NamedTuple):
     on_shutdown: Callable[[], None]
     net_ingress: Callable[[str, object], dict[str, Any]] | None = None
     ingress_token: Callable[[], str | None] | None = None
+    net_link: Callable[[object, Identity], dict[str, Any]] | None = None
     socket_owner: Callable[[socket.socket, Sequence[int]], int | None] | None = None
 
 
@@ -369,6 +371,9 @@ class Handler(socketserver.StreamRequestHandler):
         if path == "/end" and self.command == "POST":
             self.ended()
             return
+        if path == "/net/link" and self.command == "POST" and deps.net_link is not None:
+            self._link()
+            return
         if path != "/mcp":
             self.refuse(404, "not found")
             return
@@ -438,6 +443,23 @@ class Handler(socketserver.StreamRequestHandler):
         if deps.net_ingress is not None:
             with contextlib.suppress(Exception):
                 reply = deps.net_ingress(peer, request)
+        self.send(200, reply)
+
+    def _link(self) -> None:
+        try:
+            payload = parse(self.body(MAX_LINK_BYTES).decode("utf-8"))
+        except BodyError as e:
+            self.refuse(e.status, "unreadable body")
+            return
+        except (ValueError, RecursionError):
+            self.refuse(400, "not JSON")
+            return
+        deps = self.front.deps
+        reply: dict[str, Any] = {"error": "the link request failed"}
+        if deps.net_link is not None:
+            identity = self.identity()
+            with contextlib.suppress(Exception), connection_owner(lambda: self.connection_pid(identity.pid)):
+                reply = deps.net_link(payload, identity)
         self.send(200, reply)
 
     def _mcp_post(self) -> None:

@@ -9,8 +9,9 @@ from typing import Any
 
 from ..clock import now_ms as current_ms
 from . import wire
-from .client import NetClientError, send_request
-from .policy import NetworkConfig, Policy, PolicyError, load_network_config, load_policy, policy_path
+from .client import NetClientError
+from .link import effective_policy, load_config, send_request
+from .policy import NetworkConfig, Policy, PolicyError, policy_path
 from .store import NetStore
 from .transport import network_enabled
 
@@ -37,6 +38,13 @@ def nudge(home: str, peer: str) -> None:
         poller.nudge(peer)
 
 
+def wake(home: str) -> None:
+    with _running_lock:
+        poller = _running.get(_key(home))
+    if poller is not None:
+        poller.wake()
+
+
 def is_failed(home: str, peer: str) -> bool:
     with _running_lock:
         poller = _running.get(_key(home))
@@ -55,8 +63,8 @@ class Poller:
         fetch: Fetch = send_request,
         now_ms: Callable[[], int] = current_ms,
         clock: Callable[[], float] = time.monotonic,
-        load_config: Callable[[str], tuple[NetworkConfig, list[str]]] = load_network_config,
-        load_trust: Callable[[str], Policy] = load_policy,
+        load_config: Callable[[str], NetworkConfig] = load_config,
+        load_trust: Callable[[str], Policy] = effective_policy,
         open_store: Callable[[str], NetStore] = NetStore,
         log: Callable[[str], None] = lambda _message: None,
         period_s: float = PERIOD_S,
@@ -120,6 +128,12 @@ class Poller:
         if idle:
             self._wake.set()
 
+    def wake(self) -> None:
+        with self._lock:
+            for peer in [p for p in self._last if p not in self._inflight]:
+                del self._last[peer]
+        self._wake.set()
+
     def is_failed(self, peer: str) -> bool:
         with self._lock:
             return peer in self._failed
@@ -164,8 +178,7 @@ class Poller:
                 return
 
     def _peers(self) -> list[str]:
-        config, _ = self._load_config(self.home)
-        if not network_enabled(config):
+        if not network_enabled(self._load_config(self.home)):
             return []
         try:
             return [p.device_id for p in self._load_policy(self.home).peers]

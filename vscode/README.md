@@ -163,7 +163,9 @@ registry, each route, the status codes and the security rules.
   keyboard focus stays in the current editor, though the new tab still shows in the active editor
   group. A tab opened from the button takes focus.
 - `info` reports every workspace folder in the window. Each folder's `focused` value is `true` when the
-  window has focus.
+  window has focus. `focusedAt` is the time in epoch milliseconds when the window last gained focus, or `0`
+  when it never had focus. The server uses it to tell which window the user used last while another
+  application has focus.
 
 Set the `IDE_AGENT_TABS_HOME` environment variable before you start the editor to use a folder other than
 `~/.ide-agent-tabs`.

@@ -28,6 +28,7 @@ class OpenOptions(NamedTuple):
     window: str = "last"
     near: TerminalTab | None = None
     focus: bool | None = None
+    windows_terminal_profile: str | None = None
 
 
 # A terminal driver never passes caller text on a command line: the caller's command, arguments, prompt
@@ -45,6 +46,12 @@ class TerminalDriver:
 
     def available(self, ctx: TerminalContext) -> bool:
         raise NotImplementedError
+
+    def unavailable_reason(self, ctx: TerminalContext) -> str | None:
+        return None if self.available(ctx) else f"{self.label} was not found on this machine"
+
+    def notes(self, ctx: TerminalContext) -> list[str]:
+        return []
 
     def open(self, ctx: TerminalContext, spec: LaunchSpec, title: str, options: OpenOptions | None = None) -> TerminalTab:
         raise NotImplementedError

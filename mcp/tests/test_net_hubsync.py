@@ -287,6 +287,13 @@ class IntroductionTest(HubCase):
         assert added is not None
         self.assertEqual(added.label, "charlie-2")
 
+    def test_a_member_introduced_with_a_wsl_or_windows_label_gets_another_one(self) -> None:
+        self.form_hub("a", "b")
+        self.assertEqual(self.handle("b", "a", self.introduce_body(label="wsl-ubuntu")), {"added": True})
+        added = grant_for(load_policy(self.b), device_of(self.c))
+        assert added is not None
+        self.assertEqual(added.label, "peer-wsl-ubuntu")
+
     def test_a_member_that_is_offline_gets_the_introduction_when_it_returns(self) -> None:
         self.form_hub("a", "b")
         mesh = self.mesh()

@@ -15,7 +15,7 @@ from unittest import mock
 from ide_agent_tabs.net import dialguard, find, listener, pairing
 from ide_agent_tabs.net.beacon import Wire, wire_for
 from ide_agent_tabs.net.beaconsvc import Reconnector
-from ide_agent_tabs.net.client import NetClientError, send_request, verify_pinned
+from ide_agent_tabs.net.client import NetClientError, local_device_id, send_request, verify_pinned
 from ide_agent_tabs.net.discovery import TAILSCALE, source_label
 from ide_agent_tabs.net.find import FindRequest, FindSettings, find_devices, not_found_text
 from ide_agent_tabs.net.hub_cli import PairDeps
@@ -23,6 +23,7 @@ from ide_agent_tabs.net.hubjoin import HubJoiner, local_pair_identity
 from ide_agent_tabs.net.hubstate import HubState, write_hub_state
 from ide_agent_tabs.net.hubsync import HubSync
 from ide_agent_tabs.net.identity import format_digest
+from ide_agent_tabs.net.ingress import read_ingress_token
 from ide_agent_tabs.net.interfaces import InterfaceError, InterfaceInfo
 from ide_agent_tabs.net.listener import Listener, Options, read_listener
 from ide_agent_tabs.net.pairing import JoinProbe, PairIdentity, PairingError, probe_join
@@ -31,7 +32,7 @@ from ide_agent_tabs.net.policy import Hub, NetworkConfig, PeerGrant, Policy, gra
 from ide_agent_tabs.net.tailscale import OwnDevice, TailscaleClient, TailscaleDiscovery, TailscaleError
 from ide_agent_tabs.net.transport import LanTransport, TailscaleTransport, command_transport, transport_for
 from ide_agent_tabs.net.tsmembers import TailscaleMembers
-from net_support import FakeIngress, create_home, device_of, make_root, reset_peers, trust_peer, wait_until
+from net_support import OPENSSL, FakeIngress, create_home, device_of, make_root, reset_peers, trust_peer, wait_until
 from test_net_beacon import HUB_ID, KEY
 from test_net_beaconsvc import Script, address_of, inline, settings
 from test_net_cli import NEEDS, CliTestCase, Harness
@@ -723,6 +724,38 @@ class TailscaleCommandTest(TailscaleCliCase):
         self.assertEqual(harness.confirmed, [])
         self.assertFalse(os.path.exists(os.path.join(self.a, "config.json")))
         self.assertEqual((self.ts_rules, harness.spawned), ([], []))
+
+    @NEEDS
+    def test_on_creates_the_identity_of_a_machine_that_has_none(self) -> None:
+        home = os.path.join(make_root(self), "fresh")
+        os.makedirs(home)
+        Path(home, "config.json").write_text(json.dumps({"network": {"openssl": str(OPENSSL)}}), encoding="utf-8")
+        harness = Harness(self, home, tailscale=self.client, apply_tailscale_firewall=self.tailscale_firewall, interface_for=self.interface)
+        harness.services.is_remote_origin = lambda _home: False
+        self.assertIsNone(local_device_id(home))
+        self.assertEqual(harness.run("tailscale", "on"), 0, harness.errors)
+        self.assertIsNotNone(local_device_id(home))
+        self.assertIsNotNone(read_ingress_token(home))
+        self.assertIn("identity: a new network identity", "\n".join(harness.confirmed[0]))
+        self.assertEqual(load_network_config(home)[0].network, "tailscale")
+
+    @NEEDS
+    def test_on_declined_creates_no_identity(self) -> None:
+        home = os.path.join(make_root(self), "fresh")
+        os.makedirs(home)
+        Path(home, "config.json").write_text(json.dumps({"network": {"openssl": str(OPENSSL)}}), encoding="utf-8")
+        harness = Harness(self, home, tailscale=self.client, interface_for=self.interface, confirm=lambda _lines: False)
+        harness.services.is_remote_origin = lambda _home: False
+        self.assertEqual(harness.run("tailscale", "on"), 1)
+        self.assertIsNone(local_device_id(home))
+
+    def test_on_in_wsl_without_tailscale_points_to_the_windows_side(self) -> None:
+        client, _ = client_for({SELF: status_text(), IP4: TailscaleError("Tailscale isn't installed")})
+        harness = self.harness(tailscale=client)
+        with mock.patch("ide_agent_tabs.net.wsl.is_wsl", lambda *_a, **_k: True):
+            self.assertEqual(harness.run("tailscale", "on"), 1)
+        self.assertIn("Tailscale isn't installed. This is WSL.", harness.errors)
+        self.assertIn("agent-tabs net wsl status", harness.errors)
 
     def test_on_refuses_a_tagged_machine(self) -> None:
         answers = status_answers()

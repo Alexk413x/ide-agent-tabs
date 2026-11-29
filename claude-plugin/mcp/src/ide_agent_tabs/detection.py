@@ -83,6 +83,13 @@ def _available(driver: TerminalDriver, ctx: TerminalContext) -> bool:
         return False
 
 
+def unavailable_reason(driver: TerminalDriver, ctx: TerminalContext) -> str:
+    try:
+        return driver.unavailable_reason(ctx) or f"{driver.label} is not available"
+    except DRIVER_ERRORS:
+        return f"{driver.label} was not found on this machine"
+
+
 def available_drivers(drivers: Sequence[TerminalDriver], ctx: TerminalContext) -> list[TerminalDriver]:
     return [d for d in drivers if _available(d, ctx)]
 
