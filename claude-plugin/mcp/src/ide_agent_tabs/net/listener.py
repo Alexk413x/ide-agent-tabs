@@ -289,9 +289,11 @@ class IngressForwarder:
                 return None
         if health is None:
             return None
-        state = verified_state(self._home, self._port, health)
-        if state is None or not pid_alive(int(state.pid)):
-            self._log(f"the server on port {self._port} matches no live state file; the request is refused")
+        # The ingress token goes only to a server that answers a fresh challenge with its proof.
+        checked = found if health is found.health else probe(self._port)
+        state = verified_state(self._home, self._port, checked)
+        if state is None or not pid_alive(int(state.pid)) or checked.health is None or self._older(checked.health):
+            self._log(f"the server on port {self._port} matches no live state file or gives no proof; the request is refused")
             return None
         try:
             token = ingress.read_ingress_token(self._home)

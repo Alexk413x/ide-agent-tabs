@@ -9,7 +9,7 @@ from http.server import BaseHTTPRequestHandler
 from typing import Any
 
 from ide_agent_tabs import server_cli
-from ide_agent_tabs.shared.state import parse_port, state_path
+from ide_agent_tabs.shared.state import HEADER_CHALLENGE, ensure_token, health_proof, parse_port, state_path
 from jev_support import QuietServer
 from shared_support import free_port
 from support import temp_home
@@ -25,6 +25,8 @@ class FakeServer:
     def __init__(self, health: Any, shutdown_status: int = 200) -> None:
         self.health = health
         self.shutdown_status = shutdown_status
+        # The local token a real server would hold; None answers no challenge.
+        self.prove_with: str | None = None
         self.shutdowns: list[str | None] = []
         fake = self
 
@@ -40,7 +42,14 @@ class FakeServer:
                 self.wfile.write(data)
 
             def do_GET(self) -> None:
-                self.reply(200, fake.health if isinstance(fake.health, str) else json.dumps(fake.health))
+                if isinstance(fake.health, str):
+                    self.reply(200, fake.health)
+                    return
+                health = dict(fake.health)
+                challenge = self.headers.get(HEADER_CHALLENGE)
+                if fake.prove_with is not None and challenge is not None and isinstance(health.get("pid"), int):
+                    health["proof"] = health_proof(fake.prove_with, fake.port, health["pid"], challenge)
+                self.reply(200, json.dumps(health))
 
             def do_POST(self) -> None:
                 fake.shutdowns.append(self.headers.get("authorization"))
@@ -121,14 +130,50 @@ class AgainstFakes(unittest.TestCase):
         no_state = run_cli(["stop", "--port", str(fake.port)], home)
         self.assertEqual(no_state[1]["problem"], f"the server on port {fake.port} matches no state file in {home}")
         write_state(home, fake.port, 4242, "tok")
+        fake.prove_with = ensure_token(home)
+        self.assertNotIn("proof", run_cli(["status", "--port", str(fake.port)], home)[1])
         self.assertEqual(run_cli(["stop", "--port", str(fake.port)], home), (0, {"port": fake.port, "stopped": True, "pid": 4242}))
         self.assertEqual(fake.shutdowns, ["Bearer tok"])
+
+    def test_a_holder_with_the_right_pid_but_no_proof_gets_no_shutdown_token(self) -> None:
+        home = temp_home(self)
+        ensure_token(home)
+        fake = FakeServer({})
+        self.addCleanup(fake.close)
+        fake.health = {"service": "ide-agent-tabs", "version": "9.9.9", "pid": 4242, "port": fake.port}
+        write_state(home, fake.port, 4242, "tok")
+        refused = run_cli(["stop", "--port", str(fake.port)], home)
+        self.assertEqual(refused[1]["problem"], f"the server on port {fake.port} matches no state file in {home}")
+        fake.prove_with = "f" * 64
+        self.assertFalse(run_cli(["stop", "--port", str(fake.port)], home)[1]["stopped"])
+        self.assertEqual(fake.shutdowns, [])
+
+    def test_a_server_older_than_the_proof_is_stopped_by_its_pid_and_port(self) -> None:
+        home = temp_home(self)
+        fake = FakeServer({})
+        self.addCleanup(fake.close)
+        fake.health = {"service": "ide-agent-tabs", "version": "0.14.6", "pid": 4242, "port": fake.port}
+        write_state(home, fake.port, 4242, "tok")
+        self.assertEqual(run_cli(["stop", "--port", str(fake.port)], home), (0, {"port": fake.port, "stopped": True, "pid": 4242}))
+        self.assertEqual(fake.shutdowns, ["Bearer tok"])
+
+    def test_an_older_server_with_a_wrong_proof_gets_no_shutdown_token(self) -> None:
+        home = temp_home(self)
+        ensure_token(home)
+        fake = FakeServer({})
+        self.addCleanup(fake.close)
+        fake.health = {"service": "ide-agent-tabs", "version": "0.14.6", "pid": 4242, "port": fake.port}
+        fake.prove_with = "f" * 64
+        write_state(home, fake.port, 4242, "tok")
+        self.assertFalse(run_cli(["stop", "--port", str(fake.port)], home)[1]["stopped"])
+        self.assertEqual(fake.shutdowns, [])
 
     def test_a_refused_stop(self) -> None:
         home = temp_home(self)
         fake = FakeServer({}, shutdown_status=403)
         self.addCleanup(fake.close)
         fake.health = {"service": "ide-agent-tabs", "version": "1", "pid": 7, "port": fake.port}
+        fake.prove_with = ensure_token(home)
         write_state(home, fake.port, 7)
         self.assertEqual(
             run_cli(["stop", "--port", str(fake.port)], home),

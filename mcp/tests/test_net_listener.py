@@ -425,6 +425,13 @@ class IngressForwarderTest(unittest.TestCase):
         self.assertEqual(fake.seen, [])
         self.assertIn(f"the server on port {fake.port} runs 0.0.1, older than this listener's {PACKAGE_VERSION}; replacing it", self.logs)
 
+    def test_a_server_with_the_right_pid_but_no_proof_gets_nothing(self) -> None:
+        fake = FakeIngress(self.home, prove=False)
+        self.addCleanup(fake.close)
+        self.assertIsNone(self.forwarder(fake.port).forward("PEER", INVENTORY))
+        self.assertEqual(fake.seen, [])
+        self.assertIn(f"the server on port {fake.port} matches no live state file or gives no proof; the request is refused", self.logs)
+
     def test_a_pid_that_differs_from_the_state_file_gets_nothing(self) -> None:
         fake = FakeIngress(self.home, health_pid=os.getpid() + 1000003)
         self.addCleanup(fake.close)

@@ -920,8 +920,20 @@ A tool call that the client drops is cancelled. The front sends no progress noti
   Code's OAuth flow.
 - The token is one per user and outlives each server, because Claude Code sends the headers it got at
   connect to a server that restarted since.
-- The helper and the hook send the token only to a server whose pid and port match the state file, so a
-  program squatting on the port never receives it.
+- The helper and the hook send the token only to a server that proves it can read it. Each `GET /health`
+  carries a fresh random challenge, 32 bytes in hexadecimal, in the `x-agent-tabs-challenge` header. The
+  server adds `proof` to its reply: HMAC-SHA256 keyed by the per-user token over the domain string
+  `agent-tabs health proof 1`, a zero byte, the port, a zero byte, the pid, a zero byte and the challenge.
+  The client checks it with a constant-time compare, and also that the pid and port match the state file.
+  Any local process can bind the port once the server is gone and answer `/health` with the pid in the
+  state file, which the client used to trust; it can't answer the challenge without the token, and the
+  proof reveals nothing of the token, so a program squatting on the port never receives it. The same
+  check guards the ingress credential the listener sends.
+- A server older than 0.14.7 answers no challenge. Such a server gets only its own shutdown token, after
+  its pid and port match the state file, so a newer build can still replace it and `server stop` can stop
+  it. That token stops only the server that wrote the file and is no key to anything, so a squatter that
+  reports an old version gains nothing from it. A holder that reports 0.14.7 or newer without a valid
+  proof gets nothing.
 
 ### Server start
 
@@ -998,10 +1010,11 @@ Calls that list sessions and overlap share one read of the presence files.
 
 ### Build handover, idle exit and control
 
-- `GET /health` returns the service name, version, pid, port and session count.
+- `GET /health` returns the service name, version, pid, port and session count, and the `proof` for a
+  challenge the request carries (see [Server security](#server-security)).
 - A newer build that finds an older one on the port asks it to stop with `POST /shutdown` and the token
-  from the older one's state file, after it checks that the state file names that pid and port, and
-  then takes the port. An older build leaves a newer one running. Claude Code sends the next call to the
+  from the older one's state file, after the older one proves itself or, for a build older than 0.14.7,
+  after it checks that the state file names that pid and port, and then takes the port. An older build leaves a newer one running. Claude Code sends the next call to the
   newer server, with its old headers.
 - A server whose state file is gone or names another pid exits within 5 s.
 - A server exits after 8 hours with no request and no live session. A stopped server isn't restarted
@@ -1244,7 +1257,7 @@ earlier builds, so a newer server takes the port from an older one.
   server. `engine.py` gives each bound session its own `Messaging`, service, Jev and `mcp_tools.Tools`,
   as a stdio server has, with an HTTP wait cap of 240 s; the sessions share one scheduler thread and the
   store's one `data_version` poll.
-- `handover.py` takes the port from an older build after the state-file check. It then waits until the
+- `handover.py` takes the port from an older build after the proof or state-file check. It then waits until the
   old server has removed its state file, because that server reads and removes the file in two steps and
   would otherwise delete the new server's file.
 - `shared/headers.py` and `mcp/launch/headers.py` are the headers helper. `ancestry.py` finds the Claude
@@ -2745,7 +2758,8 @@ A hub is a set of machines that trust each other as equals.
   hand later stays a plain peer. The same step adds the current network to `network.allowedNetworks` when the list is
   empty (the listener adds it once the id can be read, when it can't be read at that moment), and sets
   `network.memberFolders` and `network.outboundFolders`, when empty, to the default folder of each folder the old grants
-  named (the session folder of the command when no grant named one). Each machine's sessions get one notice that lists
+  named (the session folder of the command when no grant named one). A folder with no default, such as the home folder,
+  adds nothing. Each machine's sessions get one notice that lists
   the moved machines and names `net revoke`. The marker records that the notice reached at least one live local
   session, so a notice that no session could receive is retried.
 - **One hub for machines paired with 0.13.0.** The hub id is the first 16 bytes of SHA-256 over the domain string
@@ -3044,9 +3058,18 @@ serves no join, and `net status` says why.
 - **Default.** The command that turns on discoverability or joins sets the list, when empty, to the top-level folder
   that holds the session: the folder one level below the drive root (or below `/`), or one level below the home folder
   when the session is inside home. `C:\Projects\X` gives `C:\Projects`, and `C:\Users\me\code\x` gives
-  `C:\Users\me\code`. The default is never a drive root, `/`, the home folder or a system folder (Windows, Program
-  Files, ProgramData, `/usr`, `/etc` and similar). In those cases it is the session folder itself. The same command
-  sets `network.outboundFolders` when it is empty.
+  `C:\Users\me\code`. The default is never a drive root, `/`, the home folder, a folder that holds home, or a
+  top-level folder that holds the system, programs, every user's home or every mounted drive (Windows, Program Files,
+  ProgramData, Users, `/usr`, `/etc`, `/var`, `/tmp`, `/opt`, `/home`, `/Users`, `/mnt`, `/media`, `/Volumes` and
+  similar). Under one of those it is the session folder itself, and only when that is at least three levels deep, as
+  in `/usr/local/src/x`. Beside home, as in another user's home, it is the session folder when that is deeper than home.
+  When no folder qualifies, a session at the home folder for one, the command sets neither list, says so, and names
+  `net folders add` and `net folders add --outbound`; members can open no tabs here until the user names a folder.
+  The same command sets `network.outboundFolders` when it is empty, to the same folder.
+- **Too wide.** `net folders add` refuses a member folder that is a drive root, `/`, the home folder (as given or as
+  its real path), a folder that holds home, or one of the top-level system folders above. `net folders` warns about
+  any such member folder already in the list, as an older version could set the home folder as the default. An
+  outbound folder may be any of these, since it only lets local sessions send.
 - **Open request.** A member's `open` carries an absolute `path` instead of a folder alias. The receiver normalizes it
   and requires it inside a member folder, then checks that it exists and that no component is a link or reparse point
   (`folder_problem`). A path outside the list gets `refused` with `"reason": "folder-not-allowed"` and the same audit
@@ -3417,8 +3440,8 @@ LAN mode stays the minimal option for one home or office network, with nothing e
   server runs, it starts the shared server, so a remote `open` works on a machine where nothing else
   runs. It uses the server port and home recorded in the `network` section, starts the server from its
   own install by absolute interpreter and script path with `-I -S`, at most once per 10 s, and sends a
-  request and the ingress credential only to a server whose pid and port match that home's state file,
-  as the headers helper does. If another program holds the port, it refuses the request and writes an
+  request and the ingress credential only to a server whose pid and port match that home's state file and
+  that answers a fresh challenge with its proof, as the headers helper does. If another program holds the port, it refuses the request and writes an
   audit line. Peer fields never select the home, port, token or launcher.
 - `net lan on` records the user's standing choice, `network: lan`, and starts the listener.
   `agent-tabs net lan start` only starts the listener: it runs without confirmation, from an agent or
@@ -3618,10 +3641,14 @@ launch plan, and the request can't name a permission mode.
   it (`shared/socket_owner.py`). On Linux the server finds the connection's inode in `/proc/net/tcp` or
   `tcp6` by its two ports, then the process whose `/proc/<pid>/fd` holds `socket:[<inode>]`, reading the
   pid the headers name first. On Windows `GetExtendedTcpTable` with `TCP_TABLE_OWNER_PID_ALL` names the
-  owning pid. A session counts as remote when either the claimed pid or the connection's owner descends
+  owning pid. On macOS the server asks libproc, the pid the headers name first and then every pid from
+  `proc_listallpids`, for each process's socket descriptors (`proc_pidinfo` with `PROC_PIDLISTFDS`) and
+  each one's `socket_fdinfo` (`proc_pidfdinfo` with `PROC_PIDFDSOCKETINFO`), and takes the process
+  whose TCP socket has the client's address and port as its local end and the server's as its foreign
+  end. A session counts as remote when either the claimed pid or the connection's owner descends
   from a tab a peer opened. The owner is looked up only when a tool call asks for the caller's origin,
   once per connection, within 0.5 s, and any failure leaves it unknown. Unknown, and every platform
-  without a lookup, such as macOS, leaves the decision to the headers as before. Claude Code, Codex
+  without a lookup, leaves the decision to the headers as before. Claude Code, Codex
   and Copilot CLI open the connection from the agent process itself, not from the headers helper, so a
   local client's owner descends from no peer-opened tab and keeps its verdict.
 - These are guardrails, not containment. A remote-origin agent can execute code without a new prompt

@@ -48,7 +48,7 @@ class HostServer:
             # As the headers helper does, this replaces a server older than this install and starts one when none runs.
             return ensure_server(server_command(launcher, self.port), self.port, self.home, PACKAGE_VERSION, SERVER_WAIT_MS).token
         found = probe(self.port)
-        return verified_token(self.home, self.port, found.health) if found.kind == "ours" and found.health is not None else None
+        return verified_token(self.home, self.port, found)
 
     def post(self, _path: str, payload: Mapping[str, Any], timeout_ms: float) -> dict[str, Any] | None:
         with self._lock:
