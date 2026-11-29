@@ -401,6 +401,58 @@ class TabsTest(unittest.TestCase):
             time.sleep(0.01)
         self.assertEqual(s.terminal.closed, ["term-1"])
 
+    def test_close_window_on_close_tab_asks_the_ide_and_passes_on_its_answer(self) -> None:
+        s = Setup(self)
+        ide = fake_ide(self, product="Antigravity")
+        ide.tabs = [{"id": "ide-a", "agent": "claude", "path": s.work}, {"id": "ide-b", "agent": "claude", "path": s.work}]
+        ide.handlers["close"] = lambda body: {"ok": True, "id": body["id"], "window": "kept", "tabsLeft": 1}
+        ide.register(s.home, "vscode-1-ab")
+        self.assertEqual(
+            s.service.close_tab("ide-a", close_window=True),
+            {
+                "id": "ide-a",
+                "ide": "vscode-1-ab",
+                "closed": True,
+                "windowClosing": False,
+                "note": "The Antigravity window stays open because it still holds 1 agent tab.",
+            },
+        )
+        self.assertEqual(ide.requests[-1], ("close", {"id": "ide-a", "closeWindow": True}))
+        ide.handlers["close"] = lambda body: {"ok": True, "id": body["id"], "window": "closing"}
+        self.assertEqual(
+            s.service.close_tab("ide-b", close_window=True), {"id": "ide-b", "ide": "vscode-1-ab", "closed": True, "windowClosing": True}
+        )
+
+    def test_close_window_on_close_tab_with_an_old_ide_plugin_keeps_the_window(self) -> None:
+        s = Setup(self)
+        ide = fake_ide(self, product="Antigravity")
+        ide.tabs = [{"id": "ide-a", "agent": "claude", "path": s.work}]
+        ide.register(s.home, "vscode-1-ab")
+        closed = s.service.close_tab("ide-a", close_window=True)
+        self.assertFalse(closed["windowClosing"])
+        self.assertIn("too old to close windows", closed["note"])
+
+    def test_close_tab_without_close_window_sends_only_the_id(self) -> None:
+        s = Setup(self)
+        ide = fake_ide(self)
+        ide.tabs = [{"id": "ide-a", "agent": "claude", "path": s.work}]
+        ide.register(s.home, "jetbrains-1")
+        self.assertEqual(s.service.close_tab("ide-a"), {"id": "ide-a", "ide": "jetbrains-1", "closed": True})
+        self.assertEqual(ide.requests[-1], ("close", {"id": "ide-a"}))
+
+    def test_close_window_on_a_terminal_tab_notes_that_the_terminal_closes_it(self) -> None:
+        s = Setup(self)
+        s.service.open_tab({"path": s.work, "ide": "fake-term"})
+        self.assertEqual(
+            s.service.close_tab("term-1", close_window=True),
+            {
+                "id": "term-1",
+                "ide": "fake-term",
+                "closed": True,
+                "note": "Fake Terminal closes a window by itself once the window's last tab closes.",
+            },
+        )
+
     def test_close_without_an_id_outside_a_tab_is_an_error(self) -> None:
         s = Setup(self)
         with self.assertRaisesRegex(ToolError, "no id given, and IDE_AGENT_TABS_ID is not set"):
@@ -643,3 +695,67 @@ class CliTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class CloseWindowTest(unittest.TestCase):
+    def test_an_empty_window_is_closed_by_the_ide_that_has_the_folder_open(self) -> None:
+        s = Setup(self)
+        holder = fake_ide(self, product="Antigravity", projects=[{"name": "app", "path": s.work, "focused": False}])
+        other = fake_ide(self, product="Visual Studio Code", projects=[{"name": "other", "path": s.other, "focused": True}])
+        holder.register(s.home, "vscode-1-ab")
+        other.register(s.home, "vscode-2-cd")
+        self.assertEqual(
+            s.service.close_window(s.work + os.sep),
+            {"ide": "vscode-1-ab", "product": "Antigravity", "path": s.work, "closing": True},
+        )
+        self.assertEqual(holder.requests[-1], ("close-window", {"path": s.work}))
+        self.assertNotIn("close-window", [r for r, _ in other.requests])
+
+    def test_the_ide_refuses_a_window_that_still_holds_agent_tabs(self) -> None:
+        s = Setup(self)
+        ide = fake_ide(self, projects=[{"name": "app", "path": s.work, "focused": False}])
+        ide.handlers["close-window"] = lambda body: (
+            409,
+            {"ok": False, "error": "the window still holds 2 agent tabs; close them with close_tab first"},
+        )
+        ide.register(s.home, "jetbrains-1")
+        with self.assertRaisesRegex(ToolError, "still holds 2 agent tabs; close them with close_tab first"):
+            s.service.close_window(s.work)
+
+    def test_an_ide_plugin_without_the_route_is_named_as_too_old(self) -> None:
+        s = Setup(self)
+        ide = fake_ide(self, product="Antigravity", projects=[{"name": "app", "path": s.work, "focused": False}])
+        ide.handlers["close-window"] = lambda body: (404, {"ok": False, "error": "no such route"})
+        ide.register(s.home, "vscode-1-ab")
+        with self.assertRaisesRegex(
+            ToolError, "the Agent Tabs plugin in Antigravity is too old to close windows; run /ide-agent-tabs:update"
+        ):
+            s.service.close_window(s.work)
+        ide.raw["close-window"] = (404, b"<html>Not Found</html>", {"Content-Type": "text/html"})
+        with self.assertRaisesRegex(ToolError, "too old to close windows"):
+            s.service.close_window(s.work)
+
+    def test_several_windows_with_the_folder_need_an_ide_to_pick_one(self) -> None:
+        s = Setup(self)
+        a = fake_ide(self, product="Antigravity", projects=[{"name": "app", "path": s.work, "focused": False}])
+        b = fake_ide(self, product="Visual Studio Code", projects=[{"name": "app", "path": s.work, "focused": True}])
+        a.register(s.home, "vscode-1-ab")
+        b.register(s.home, "vscode-2-cd")
+        with self.assertRaisesRegex(ToolError, r"2 IDE windows have .* open: .*pass ide set to one of those ids"):
+            s.service.close_window(s.work)
+        self.assertEqual(s.service.close_window(s.work, "antigravity")["ide"], "vscode-1-ab")
+        self.assertEqual(s.service.close_window(s.work, "vscode-2-cd")["ide"], "vscode-2-cd")
+
+    def test_a_folder_no_window_has_open_a_terminal_or_a_relative_path_is_refused(self) -> None:
+        s = Setup(self)
+        ide = fake_ide(self, projects=[{"name": "app", "path": s.work, "focused": False}])
+        ide.register(s.home, "jetbrains-1")
+        with self.assertRaisesRegex(ToolError, "no IDE window has .* open"):
+            s.service.close_window(os.path.join(s.work, "sub"))
+        with self.assertRaisesRegex(ToolError, "no running IDE matches pycharm"):
+            s.service.close_window(s.work, "pycharm")
+        with self.assertRaisesRegex(ToolError, "Fake Terminal closes a window by itself"):
+            s.service.close_window(s.work, "fake-term")
+        with self.assertRaisesRegex(ToolError, "path must be an absolute folder path"):
+            s.service.close_window("relative")
+        self.assertNotIn("close-window", [r for r, _ in ide.requests])

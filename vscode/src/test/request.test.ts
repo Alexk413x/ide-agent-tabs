@@ -11,10 +11,11 @@ import {
   MAX_INPUT_CHARS,
   MAX_PROMPT_CHARS,
   openRequestOf,
-  parseCloseId,
+  parseClose,
   parseEmpty,
   parseInput,
   parseOpenRequest,
+  sameFolder,
 } from '../request';
 import { onWindows, tempDir } from './support';
 
@@ -156,11 +157,21 @@ test('rejects bad args and env', () => {
   openRequestOf({ path: dir, args: Array(MAX_ENTRIES).fill('x') });
 });
 
-test('close takes a string id', () => {
-  assert.equal(parseCloseId('{"id":"abc"}'), 'abc');
-  for (const bad of ['', '{}', '{"id":""}', '{"id":"  "}', '{"id":7}', '[]', 'nope']) {
-    assert.throws(() => parseCloseId(bad), BadRequest, bad);
+test('close takes a string id and an optional closeWindow', () => {
+  assert.deepEqual(parseClose('{"id":"abc"}'), { id: 'abc', closeWindow: false });
+  assert.deepEqual(parseClose('{"id":"abc","closeWindow":true}'), { id: 'abc', closeWindow: true });
+  assert.deepEqual(parseClose('{"id":"abc","closeWindow":null}'), { id: 'abc', closeWindow: false });
+  for (const bad of ['', '{}', '{"id":""}', '{"id":"  "}', '{"id":7}', '[]', 'nope', '{"id":"abc","closeWindow":"yes"}']) {
+    assert.throws(() => parseClose(bad), BadRequest, bad);
   }
+});
+
+test('same folder ignores a trailing separator, and case only on Windows', () => {
+  assert.equal(sameFolder('/work/repo', '/work/repo/', false), true);
+  assert.equal(sameFolder('/work/repo', '/work/repo/sub', false), false);
+  assert.equal(sameFolder('/work/repo/sub', '/work/repo', false), false);
+  assert.equal(sameFolder('/Work/Repo', '/work/repo', false), false);
+  assert.equal(sameFolder('C:\\Work\\Repo', 'c:\\work\\repo\\', true), true);
 });
 
 test('input takes an id and one line of text', () => {

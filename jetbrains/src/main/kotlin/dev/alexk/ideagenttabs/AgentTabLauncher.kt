@@ -2,11 +2,13 @@ package dev.alexk.ideagenttabs
 
 import com.google.gson.JsonArray
 import com.intellij.openapi.application.ApplicationManager
+import com.intellij.openapi.application.ModalityState
 import com.intellij.openapi.application.PathManager
 import com.intellij.openapi.fileEditor.FileEditorManager
 import com.intellij.openapi.fileEditor.FileEditorManagerKeys
 import com.intellij.openapi.progress.ProcessCanceledException
 import com.intellij.openapi.project.Project
+import com.intellij.openapi.project.ProjectManager
 import com.intellij.openapi.util.Disposer
 import com.intellij.openapi.util.SystemInfo
 import com.intellij.openapi.wm.ToolWindowManager
@@ -139,6 +141,14 @@ object AgentTabLauncher {
     @RequiresEdt
     fun close(entry: AgentTabRegistry.Entry) {
         if (!entry.project.isDisposed) FileEditorManager.getInstance(entry.project).closeFile(entry.file)
+    }
+
+    // Later, so the request that asked is answered before the frame closes; the platform still asks about
+    // unsaved changes or running processes as it does for File | Close Project.
+    fun closeProjectLater(project: Project) {
+        ApplicationManager.getApplication().invokeLater({
+            if (!project.isDisposed) ProjectManager.getInstance().closeAndDispose(project)
+        }, ModalityState.nonModal())
     }
 
     // Codex reads characters that arrive under 8 ms apart as a paste and turns a following Enter into a

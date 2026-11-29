@@ -33,7 +33,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 const val ENDPOINT_BASE = "/ide-agent-tabs"
 const val START_TIMEOUT_SECONDS = 10L
 
-private val ROUTES = setOf("info", "agents", "open", "close", "list", "input", "reveal")
+private val ROUTES = setOf("info", "agents", "open", "close", "close-window", "list", "input", "reveal")
 
 private class Reply(val status: Int, val body: JsonObject)
 
@@ -75,7 +75,8 @@ class AgentTabHttpHandler : HttpRequestHandler() {
                     }
                     onEdt(context) { open(open, profile, launch, shell, id) }
                 }
-                "close" -> parseCloseId(body).let { onEdt(context) { close(it) } }
+                "close" -> parseClose(body).let { onEdt(context) { close(it) } }
+                "close-window" -> parseWindowPath(body).let { onEdt(context) { closeWindow(it) } }
                 "input" -> parseInput(body).let { onEdt(context) { input(it) } }
                 "reveal" -> parseRevealPath(body).let { path ->
                     background(context) {
@@ -185,12 +186,43 @@ class AgentTabHttpHandler : HttpRequestHandler() {
         return Reply(200, ok().apply { addProperty("path", real.toString()) })
     }
 
-    private fun close(id: String): Reply {
+    private fun close(request: CloseRequest): Reply {
+        val id = request.id
         val entry = AgentTabRegistry.getInstance().remove(id)
             ?: return Reply(404, error("no open agent tab with id $id; only tabs this plugin opened can be closed"))
         AgentTabLauncher.close(entry)
-        return Reply(200, ok().apply { addProperty("id", id) })
+        return Reply(200, ok().apply {
+            addProperty("id", id)
+            if (request.closeWindow) {
+                val left = tabsIn(entry.project)
+                if (left > 0) {
+                    addProperty("window", "kept")
+                    addProperty("tabsLeft", left)
+                } else {
+                    AgentTabLauncher.closeProjectLater(entry.project)
+                    addProperty("window", "closing")
+                }
+            }
+        })
     }
+
+    // A project's frame is its window. The check and the close both run on the EDT, so no tab opens in between.
+    private fun closeWindow(path: Path): Reply {
+        val project = openProjects().firstOrNull { p -> p.basePath?.let { sameFolder(Path.of(it), path) } == true }
+            ?: return Reply(404, error("this IDE has no project at $path open"))
+        val left = tabsIn(project)
+        if (left > 0) {
+            val tabs = if (left == 1) "1 agent tab" else "$left agent tabs"
+            return Reply(409, error("the window still holds $tabs; close them with close_tab first"))
+        }
+        AgentTabLauncher.closeProjectLater(project)
+        return Reply(200, ok().apply {
+            addProperty("path", path.toString())
+            addProperty("closing", true)
+        })
+    }
+
+    private fun tabsIn(project: Project): Int = AgentTabRegistry.getInstance().live().count { it.project == project }
 
     private fun input(request: InputRequest): Reply {
         val entry = AgentTabRegistry.getInstance().find(request.id)

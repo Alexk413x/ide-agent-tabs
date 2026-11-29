@@ -79,7 +79,8 @@ The server refuses non-loopback addresses and any request with an `Origin` or `R
 | `info` | `{}` | `ide`, `product`, `version`, `pid`, optional `focusedAt` (epoch milliseconds when this window last gained focus, `0` when it never had), and `projects`: `name`, `path`, `focused` for each open project or folder |
 | `agents` | `{}` | `default`, and `agents`: `name`, `label`, `command`, `installed` for each profile |
 | `open` | `path`, and optional `agent`, `prompt`, `args`, `env`, `model`, `via`, `focus` | `id`, `agent`, `project`, `path`, `via` |
-| `close` | `id` | `id` |
+| `close` | `id`, and optional `closeWindow` | `id`, and with `closeWindow`: `window` (`closing` or `kept`) and, when kept, `tabsLeft` |
+| `close-window` | `path` | `path`, `closing: true` |
 | `list` | `{}` | `tabs`: `id`, `agent`, `project`, `path` for each open tab this IDE opened |
 | `input` | `id`, `text` | `id` |
 | `reveal` | `path` | `path`, as resolved |
@@ -122,6 +123,18 @@ since the OS opens a bundle by launching it; anything else is a 400. VS Code run
 it, which opens the parent folder with the folder selected; it doesn't use `env.openExternal`, which
 can launch what it is given. JetBrains runs `RevealFileAction.openDirectory` on the EDT.
 
+`close` with `closeWindow: true` closes the tab, then, in the same step, closes the window it was in
+when no agent tab this IDE opened is left there. A VS Code window is the window that serves the
+request, and it closes with `workbench.action.closeWindow` a moment after the reply goes out. A
+JetBrains IDE closes the tab's project with `ProjectManager.closeAndDispose` on the EDT, outside any
+modal dialog. `window: "kept"` with `tabsLeft` says the window stays open because it still holds agent
+tabs.
+
+`close-window` closes the window whose open folder or project is `path`, and only when it holds no
+agent tab this IDE opened; with one or more, it answers 409 and closes nothing. It counts agent tabs
+only, so the user's own terminals and editors don't keep the window open, and the IDE may still ask
+to save changed files. A VS Code window with no folder open can't be named this way.
+
 `input` types `text` into the tab's terminal and presses Enter, as if the user typed it. `text` is one
 line of up to 500 characters with no control characters. The MCP server uses it only to wake an idle
 session for a new message.
@@ -132,9 +145,9 @@ session for a new message.
 | 400 | Bad body, relative path, missing folder, missing `id`, unknown `agent`, a bad `model` or `via`, a `model` for a profile without `modelFlag`, `via: "ori"` or an `ori:` agent that Ori can't launch, an `ori:` agent with `via: "direct"`, or `input` `text` that is empty, over 500 characters or holds a control character. |
 | 401 | Missing or wrong token. |
 | 403 | Non-loopback address, or an `Origin` or `Referer` header. |
-| 404 | `close`, `input`: no open tab with that id. An IDE build without `reveal` answers 404 for it. |
+| 404 | `close`, `input`: no open tab with that id. `close-window`: no window has that folder open. An IDE build without `reveal` or `close-window` answers 404 for it. |
 | 405 | Not a `POST`. |
-| 409 | `open`: no project or folder is open. |
+| 409 | `open`: no project or folder is open. `close-window`: the window still holds agent tabs. |
 | 413 | The body is over 16 MB (VS Code extension). |
 | 415 | `Content-Type` isn't `application/json`. |
 | 503 | The IDE didn't act within 10 seconds, usually because a dialog is open. Nothing happens later. |
@@ -615,7 +628,8 @@ reads the registry and calls the HTTP API. Claude Code sessions reach it through
 | `list_agents` | Lists profiles, which are installed, which take a model (`model`), which Ori can launch (`ori`), and the `launchVia` setting. With `showOriAgents` on, it adds an `ori:<name>` row after each agent Ori can launch. It lists `codex-lmstudio` and `codex-ollama` under Codex only with `showLmStudioAgents` or `showOllamaAgents` on. |
 | `list_tabs` | Lists tabs across all IDEs, or in one. |
 | `open_tab` | Opens a tab. Takes `path`, and optional `agent`, `prompt`, `args`, `env`, `ide`, `model`, `via`, `focus`. Returns `via: "ori"` for a tab started through Ori. |
-| `close_tab` | Closes a tab by `id`. With no `id`, closes the caller's own tab through `IDE_AGENT_TABS_ID`. Refuses the old tab of a handoff until the handoff is confirmed (see [Handoff](#handoff)). |
+| `close_tab` | Closes a tab by `id`. With no `id`, closes the caller's own tab through `IDE_AGENT_TABS_ID`. With `closeWindow: true`, an IDE also closes the tab's window when no agent tab is left in it; the reply's `windowClosing` says whether it does. Refuses the old tab of a handoff until the handoff is confirmed (see [Handoff](#handoff)). |
+| `close_window` | Closes an IDE window that holds no agent tab, named by the `path` of its open folder or project, with optional `ide`. The IDE checks that the window is empty first. |
 | `handoff` | Hands the caller's work to a new tab (see [Handoff](#handoff)). |
 | `closed_sessions` | Lists the sessions that ended in the last 7 days, newest first, grouped by folder (see [Resume](#resume)). |
 | `resume_tab` | Reopens a closed session with the agent's resume option, behind a cost guard (see [Resume](#resume)). |
@@ -1343,7 +1357,10 @@ Standalone terminal apps need no extension. The MCP server drives them directly 
 through a launch spec file (see [How a tab starts the agent](#how-a-tab-starts-the-agent)).
 
 What each terminal allows differs. `list-ides` reports each terminal's capabilities, and `list_tabs` and
-`close_tab` answer only for terminals that can list or close tabs.
+`close_tab` answer only for terminals that can list or close tabs. A terminal closes its own window
+when the window's last tab closes, and a terminal window with no agent tab holds only the user's own
+shells, so `close_window` doesn't close terminal windows and `close_tab`'s `closeWindow` only adds a
+note for a terminal tab.
 
 | Terminal | OS | Open | List | Close | How |
 |---|---|---|---|---|---|

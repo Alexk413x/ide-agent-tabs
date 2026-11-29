@@ -5,7 +5,7 @@ bundled IDE versions when they change. Tags are `ide-agent-tabs--v<version>`.
 
 ## 0.14.7
 
-Plugin and MCP server 0.14.7, with VS Code 0.1.39. JetBrains is unchanged (0.4.20).
+Plugin and MCP server 0.14.7, with VS Code 0.1.39 and JetBrains 0.4.21.
 
 ### Added
 
@@ -53,6 +53,11 @@ Plugin and MCP server 0.14.7, with VS Code 0.1.39. JetBrains is unchanged (0.4.2
   that IDE already has exactly that folder open, the tab opens there and `note` says so, because editors focus
   that window instead of opening a second one. A remote open with `host` refuses `newWindow`. Without
   `newWindow`, `open_tab` never starts a second window of an IDE that runs.
+- `close_window` closes the VS Code or JetBrains window that has a folder open, only when no agent tab is
+  left in it; a window that still holds agent tabs stays open and the error says how many. `close_tab` takes
+  `closeWindow: true` to close the tab's window as well once its last agent tab is gone. A terminal window
+  closes by itself with its last tab, so `close_window` leaves terminals alone. An IDE plugin from 0.14.6 or
+  earlier keeps the window open and the reply says to update it. Only local sessions can call `close_window`.
 
 ### Fixed
 
