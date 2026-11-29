@@ -283,6 +283,24 @@ class FrontTest(unittest.TestCase):
         self.assertEqual(read_presence(self.home, me)["pid"], os.getpid())  # type: ignore[index]
         self.assertEqual(self.server.hub.end_pid(os.getpid()), 0)
 
+    def test_link_posts_need_the_token_and_reach_the_host_only_when_it_serves_the_link(self) -> None:
+        token = {"Authorization": f"Bearer {self.server.token}", "Content-Type": "application/json"}
+        self.assertEqual(request(self.port, "/net/link", headers=token, body='{"op":"status"}').status, 404)
+        seen: list[object] = []
+
+        def net_link(payload: object) -> dict[str, Any]:
+            seen.append(payload)
+            return {"role": None}
+
+        self.host.net_link = net_link  # type: ignore[attr-defined]
+        server = serve(self, self.home, self.host)
+        token = {"Authorization": f"Bearer {server.token}", "Content-Type": "application/json"}
+        self.assertEqual(request(server.port, "/net/link", headers={}, body='{"op":"status"}').status, 403)
+        self.assertEqual(request(server.port, "/net/link", headers=token, body="{nope").status, 400)
+        self.assertEqual(request(server.port, "/net/link", headers=token, body='{"op":"status"}').json, {"role": None})
+        self.assertEqual(seen, [{"op": "status"}])
+        self.assertEqual(request(server.port, "/net/link", "GET", token).status, 404)
+
     def test_end_posts_need_a_pid_and_the_token(self) -> None:
         token = {"Authorization": f"Bearer {self.server.token}", "Content-Type": "application/json"}
         self.assertEqual(request(self.port, "/end", headers=token, body='{"pid":"x"}').status, 400)

@@ -359,7 +359,8 @@ agrees. `"allowResume": false` in `config.json` makes `resume_tab` refuse every 
 
 Every session that runs this server can message every other one on the machine, whichever agent CLI it
 is. Claude Code sessions can also use Claude Code's own `SendMessage`, which doesn't reach other CLIs or
-cross between WSL and Windows.
+cross between WSL and Windows. Agent Tabs messages do cross, through the WSL link, once the Windows side
+has the network on (see [WSL link](../docs/design.md#wsl-link)).
 
 1. Call `list_sessions` to find the other session's `id`.
 2. Call `send_message` with `to` and `text`. The text goes to that session's mailbox.

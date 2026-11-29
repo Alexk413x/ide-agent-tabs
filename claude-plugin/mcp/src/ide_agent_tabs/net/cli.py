@@ -33,7 +33,7 @@ from ..shared.client import ensure_server, probe, server_command, verified_state
 from ..shared.state import DEFAULT_PORT as SERVER_DEFAULT_PORT
 from ..shared.state import PORT_OPTION_ENV, SERVER_LAUNCHER, parse_port
 from ..version import PACKAGE_VERSION, compare_versions
-from . import elevation, firewall, hubsync, ingress, login_task, selfupdate, tls
+from . import elevation, firewall, hubsync, ingress, link, login_task, selfupdate, tls, wsl
 from .certgen import CertgenError, Identity, generate_identity
 from .client import identity_dir, local_device_id, peer_cert_path, send_request
 from .confirm import ConfirmError, confirm
@@ -90,7 +90,7 @@ if TYPE_CHECKING:
     from .find import FindRequest, FindResult
     from .hub_cli import PairDeps
 
-USAGE = "net <id|status|off|trust|grant|revoke|rename|lan|hub|folders|discoverable|auto-update|networks|find>"
+USAGE = "net <id|status|off|trust|grant|revoke|rename|lan|hub|folders|discoverable|auto-update|networks|find|wsl>"
 _GRAMMAR = (
     "agent-tabs net id | status | off | revoke <label> | rename <label> <new label>"
     " | trust <cert file> --id <device id> --address <IP> --label <name>"
@@ -104,6 +104,7 @@ _GRAMMAR = (
     " | auto-update [on | off | status]"
     " | networks | networks add | networks remove <network id>"
     " | find [--json] [--bind <address>]"
+    " | wsl [on | off | status]"
 )
 LABEL = re.compile(r"[a-z0-9-]{1,32}")
 _MAX_CERT_BYTES = 65536
@@ -583,6 +584,8 @@ def _cmd_status(svc: Services, args: Sequence[str]) -> int:
             gate = gate_state(config.allowed_networks, _read_network_id(svc, config.bind))
             svc.out(f"current network: {gate.network_id or 'unreadable'}")
             svc.out(f"network gate: {'open' if gate.allowed else gate.reason}")
+    for line in wsl_lines(svc, config):
+        svc.out(line)
     try:
         policy = load_policy(svc.home)
     except PolicyError as error:
@@ -721,14 +724,24 @@ def _cmd_tailscale_on(svc: Services, args: Sequence[str]) -> int:
     problem = tls.runtime_problem()
     if problem is not None:
         raise CliError(problem)
-    if local_device_id(svc.home) is None or ingress.read_ingress_token(svc.home) is None:
-        raise CliError("run agent-tabs net lan setup --openssl <absolute path of openssl> first")
     client = svc.tailscale or TailscaleClient()
     try:
         own_user_id(client.self_status())
         bind = client.ip4()
     except TailscaleError as error:
-        raise CliError(f"Tailscale mode needs Tailscale installed, running and logged in on this machine: {error}") from error
+        raise CliError(
+            f"Tailscale mode needs Tailscale installed, running and logged in on this machine: {error}{_wsl_hint(svc)}"
+        ) from error
+    openssl: str | None = None
+    if local_device_id(svc.home) is None:
+        from .hub_cli import find_openssl
+
+        openssl = find_openssl(load_network_config(svc.home)[0].openssl, svc.env)
+        if openssl is None:
+            raise CliError(
+                "No openssl program was found. Install Git for Windows (or openssl elsewhere), "
+                "or run agent-tabs net lan setup --openssl <absolute path of openssl>, then run the command again."
+            )
     TailscaleTransport(client, (), svc.interface_for).require_ready(bind, True)
     if not svc.bind_available(bind):
         raise CliError(f"{bind} is not assigned to a local interface")
@@ -740,6 +753,7 @@ def _cmd_tailscale_on(svc: Services, args: Sequence[str]) -> int:
             f"  listener address: {bind} port {config.port} (this machine's Tailscale address)",
             f"  config.json network: tailscale (it is {config.network} now)",
             "  The listener accepts connections only from your own Tailscale devices, and only from peers you trust.",
+            *([f"  identity: a new network identity for this machine, made with openssl at {openssl}"] if openssl is not None else []),
             *(
                 [
                     f"  Windows firewall: one rule for ports 47829 and 47830 from {TAILSCALE_SCOPE} on the Tailscale interface only.",
@@ -760,6 +774,9 @@ def _cmd_tailscale_on(svc: Services, args: Sequence[str]) -> int:
             ),
         ],
     )
+    if openssl is not None:
+        create_identity(svc, openssl)
+    ingress.ensure_ingress_token(svc.home)
     return 0 if enable_lan(svc, bind, config.port, options.at_login, "tailscale") else 1
 
 
@@ -1420,6 +1437,78 @@ def _cmd_auto_update(svc: Services, args: Sequence[str]) -> int:
     return 0
 
 
+def _wsl_hint(svc: Services) -> str:
+    if not wsl.is_wsl(svc.env):
+        return ""
+    return (
+        ". This is WSL. Its sessions use the Windows host's network through the WSL link, so run this command in a "
+        "Windows shell instead. `agent-tabs net wsl status` shows the link."
+    )
+
+
+def _server_link_status(svc: Services) -> dict[str, Any] | None:
+    try:
+        return link.local_status(svc.home)
+    except link.LinkError:
+        return None
+
+
+def wsl_lines(svc: Services, config: NetworkConfig) -> list[str]:
+    if wsl.is_wsl(svc.env):
+        if config.network != "off":
+            return ["wsl link: not used, because this distribution has its own network turned on"]
+        if not config.wsl_link:
+            return ["wsl link: off (`agent-tabs net wsl on` turns it on)"]
+        if not wsl.interop_enabled():
+            return ["wsl link: not available, because Windows interop is off in this distribution"]
+        host = wsl.find_host(svc.env)
+        if host is None:
+            return ["wsl link: no Windows host found with Agent Tabs installed and its server run once"]
+        if host.network == "off":
+            return [f"wsl link: waiting, because the network is off on the Windows host ({host.home_windows})"]
+        if not host.link:
+            return ["wsl link: off on the Windows host (`agent-tabs net wsl on` there turns it on)"]
+        status = _server_link_status(svc)
+        label = wsl.guest_label(svc.env)
+        if status is None or status.get("role") != "guest":
+            return [f"wsl link: not linked yet; the link starts with the next agent session here (host network: {host.network})"]
+        if status.get("connected") is True:
+            return [
+                f"wsl link: linked to the Windows host as {label} (host network: {host.network}, host version {status.get('hostVersion')})"
+            ]
+        return [f"wsl link: not linked: {status.get('problem')}"]
+    if not _on_windows():
+        return []
+    if not config.wsl_link:
+        return ["wsl link: off (`agent-tabs net wsl on` turns it on)"]
+    if not network_enabled(config):
+        return []
+    status = _server_link_status(svc)
+    guests = status.get("guests") if status is not None else None
+    return [f"wsl guests: {', '.join(guests) if isinstance(guests, list) and guests else 'none linked'}"]
+
+
+def _cmd_wsl(svc: Services, args: Sequence[str]) -> int:
+    parser = make_parser("wsl")
+    parser.add_argument("action", nargs="?", choices=("on", "off", "status"), default="status")
+    options = parser.parse_args(args)
+    if options.action != "status":
+        refuse_remote_origin(svc)
+        set_network(svc.home, {"wslLink": options.action == "on"})
+        svc.record("wsl-link", state=options.action)
+        svc.out(
+            "The WSL link is on. WSL sessions on this machine use the Windows host's network and hub."
+            if options.action == "on"
+            else "The WSL link is off. It ends within a minute, and WSL and Windows sessions no longer see each other."
+        )
+        return 0
+    config, _ = load_network_config(svc.home)
+    lines = wsl_lines(svc, config)
+    for line in lines or ["wsl link: not used on this platform"]:
+        svc.out(line)
+    return 0
+
+
 def _cmd_networks(svc: Services, args: Sequence[str]) -> int:
     from . import hub_cli
 
@@ -1468,6 +1557,7 @@ def main(argv: Sequence[str], services: Services | None = None) -> int:
         "auto-update": _cmd_auto_update,
         "networks": _cmd_networks,
         "find": _cmd_find,
+        "wsl": _cmd_wsl,
     }
     try:
         if not argv or argv[0] not in handlers:

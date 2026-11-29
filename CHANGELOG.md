@@ -3,6 +3,34 @@
 Each entry names the Claude Code plugin version (`claude-plugin/.claude-plugin/plugin.json`) and the
 bundled IDE versions when they change. Tags are `ide-agent-tabs--v<version>`.
 
+## 0.15.0
+
+Plugin and MCP server 0.15.0. The bundled IDE packages are unchanged (VS Code 0.1.38, JetBrains 0.4.20).
+
+### Added
+
+- The WSL link. The Agent Tabs server in a WSL distribution links to the server on its Windows host, so WSL
+  sessions use the host's hub with no setup inside WSL. WSL and Windows sessions on one machine list and
+  message each other, WSL sessions list and message sessions on the other hub members, and the other
+  members list WSL sessions as sessions of that machine and can open tabs in WSL folders. The link is one
+  Windows process that stays open and talks over standard input and output, so it needs no port and works
+  in every WSL networking mode. It runs while the host's network is `lan` or `tailscale`, the
+  distribution's own network is `off`, and both sides run 0.15.0 or later.
+- `agent-tabs net wsl [on | off | status]`, the `network.wslLink` setting, and `wsl link:` and
+  `wsl guests:` lines in `net status`.
+- `send_message` takes the name that `list_sessions` shows for a session on another machine, such as
+  `worker-1 [3fa9c1]@laptop`, as well as its id.
+
+### Fixed
+
+- `net tailscale on` creates the machine's network identity when it has none. Before, it stopped and asked
+  for `net lan setup --openssl`. In WSL without Tailscale, the error says to run the command on the Windows
+  side.
+- The notice on received messages says that they come from this machine or a connected one. Before, it
+  said "on this machine" for a message from another machine.
+- A command that looks for the shared server finds it by the state files in the home, so a server on a
+  port other than the one last recorded in `mcp/port.json` is found.
+
 ## 0.14.6
 
 Plugin and MCP server 0.14.6, with VS Code 0.1.38. JetBrains is unchanged (0.4.20).

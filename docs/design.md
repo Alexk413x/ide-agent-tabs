@@ -1311,7 +1311,7 @@ window.
 
 Claude Code sessions message each other with Claude Code's native `ListAgents` and `SendMessage`. They
 work across tabs and IDEs on the same machine, but not between WSL and native Windows, and not with
-other agent CLIs. For that, every session that runs the MCP server can message every other one.
+other agent CLIs. For that, every session that runs the MCP server can message every other one. Between WSL and the Windows side of one machine, the WSL link carries the messages (see [WSL link](#wsl-link)).
 
 ### Sessions
 
@@ -3119,6 +3119,102 @@ implements neither yet.
 - The beacon service (`net/beaconsvc.py`) calls the LAN implementation directly, because it runs only in LAN mode. The login
   task, the self-update and the outbound restart run `net lan start`, which starts the listener in whichever mode is on.
 
+### WSL link
+
+A WSL 2 distribution has no LAN or Tailscale address of its own under the default NAT networking, and its Agent Tabs
+home is separate from the Windows one. The WSL link connects the Agent Tabs server inside a distribution (the guest) to
+the server on its Windows host, so WSL sessions use the host's hub. It runs in the code. The reviewers haven't reviewed
+it, and one Windows 11 host with one Ubuntu distribution, in Tailscale mode, is the only setup it has run on.
+
+What the user gets:
+
+- Sessions on the Windows side list WSL sessions under `wsl-<distribution> (remote)`, and WSL sessions list Windows
+  sessions under `windows (remote)`. They message each other with `send_message`.
+- WSL sessions list and message the sessions on every hub member, and hub members list WSL sessions as sessions of the
+  host machine, addressed `<session id>@<host label>`. A member can't tell a WSL session from a Windows one except by
+  its folders.
+- A hub member opens a tab in WSL with `open_tab`, `host` set to the host's label and `path` set to a POSIX path such
+  as `/home/me/project`.
+- Joining a hub on the Windows side is the only setup. Nothing is installed, joined or turned on inside WSL.
+
+When the link runs:
+
+- The guest's own `network` is `off`. A distribution that runs its own listener, for example with Tailscale installed
+  inside it, is a device of its own and doesn't link.
+- The host's `network` is `lan` or `tailscale`, and `network.wslLink` isn't `false` on either side. `agent-tabs net wsl
+  on` and `off` set it, under the origin guard. `agent-tabs net wsl status` and `net status` report the link.
+- The guest home is the user's default home, `~/.ide-agent-tabs`. Another home links only when
+  `IDE_AGENT_TABS_WSL_HOST_HOME` names the host home, so a test home never links by accident.
+- Windows interop is on in the distribution, and the host's install is 0.15.0 or later.
+
+How it connects:
+
+- **Discovery.** The guest reads the Windows profile folder once with `cmd.exe`, converts paths with `wslpath`, and reads
+  the host home's `config.json`, `mcp/python.json`, `net/launcher.py` and `mcp/py/current.json`. Of the installs those
+  files name, it uses the one with the highest version. The guest's shared server checks every 60 s whether to link.
+- **Relay.** The guest's shared server starts one Windows process through interop: the host's Python with `-I -S`, the
+  host's `agent_tabs.py` and `net wsl relay --home <host home> --guest <label>`. The relay stays up for as long as the
+  guest's server runs. The guest and the relay exchange one JSON object per line over the relay's standard input and
+  output. No socket, port or firewall rule is involved, so the link works in every WSL networking mode. A round trip
+  over the open pipe takes about 1 ms; starting a process across the boundary takes about 220 ms and happens once.
+- **Host endpoint.** The relay posts to `POST /net/link` on the host's shared server, on `127.0.0.1`, with that server's
+  bearer token, which it reads from the host home as the Windows user. Like the headers helper, it starts the host's
+  server when none runs and replaces one that is older than its own install. It finds the server's port from the
+  state files in the host home. Requests for the guest wait in the host's server, and the relay collects them with a
+  25 s long poll.
+- **One link for each distribution.** The guest's label is `wsl-` and the distribution's name in `a-z0-9-`. The host
+  refuses a label that a hub member already has. When two servers run for one home, the first keeps the link, and the
+  other takes it after the first says goodbye or stops polling for 45 s.
+- **Restart.** When the relay ends, the guest starts another after 5 s, doubling to 60 s. When the host's server
+  restarts, the relay sends its hello again.
+
+How requests travel. The link reuses the peer protocol (`open`, `close`, `send` and `inventory`) and the dispatcher.
+Each side sees the other as a peer with the member role:
+
+| From | To | Path |
+|---|---|---|
+| WSL session | Windows session | The guest sends the request for the peer `link:host`. The host's dispatcher handles it as a request from `link:<label>`. |
+| Windows session | WSL session | The host queues the request for the guest, and the guest's dispatcher handles it as a request from `link:host`. |
+| WSL session | Session on a hub member | The host sends the request to that member over pinned mutual TLS, with its own identity. It forwards only `open`, `close`, `send` and `inventory`. |
+| Session on a hub member | WSL session | The host's dispatcher finds no local session with that id, and hands the request to the guest with the member's device id. The guest delivers it from `<id>@<member label>`. |
+
+- **Peers on the guest.** The guest holds no `policy.json`. It asks the host for the member list every 15 s and builds its
+  peers from it: each hub member with the host's label and limits, plus the host as `windows` (`windows-host` when a
+  member has that label). Hand-trusted peers aren't passed to a guest.
+- **Folders on the guest.** The guest's outbound and member folders are its own `network.outboundFolders` and
+  `network.memberFolders`, plus the host's folders converted with `wslpath` (`C:\Users\me\Projects` becomes
+  `/mnt/c/Users/me/Projects`). To allow a folder inside the distribution, run `agent-tabs net folders add <path>` there,
+  with `--outbound` for the outbound list.
+- **Inventory.** The host's poller asks each linked guest for its inventory every 60 s, as it asks a member. The
+  inventory the host returns to a hub member holds its own sessions, the sessions of each guest whose inventory is at
+  most 150 s old, and the guests' member folders.
+- **Opening and closing tabs.** On a Windows host, an `open` whose path starts with one slash goes to the guest whose
+  member folders hold it, or to the only guest. The guest applies its own member folders, limits, launch plan and
+  remote-origin record. A `close` for a tab the host didn't open goes to each guest until one closes it. The tab opens in an IDE
+  or a Linux terminal that the server in the distribution can drive; Windows Terminal isn't one of them.
+- **Hub changes.** `introduce`, `remove` and `rekey` never cross the link. The host refuses them from a guest, and a
+  guest refuses them from anyone, because the hub key and the members live on the host.
+
+Trust:
+
+- The link joins two environments of one Windows user on one machine. A WSL process can already start any Windows
+  program as that user and read the host home, and a Windows process can run anything in the distribution. The link
+  adds no privilege on either side. It adds a path for other hub members to reach WSL sessions, which the equal member
+  role already allows on the host.
+- A session that a hub member opened in WSL is remote-origin there, with the same limits as on any machine.
+- The receiving side still decides: each dispatcher checks its own folders, limits and audit log. A request that crosses
+  the link is audited on both sides.
+
+Limits:
+
+- Two distributions on one host don't list each other's sessions. Each one lists the host and the hub members.
+- A hand-trusted peer's reply grants aren't recorded for WSL sessions, so the link serves hub members only.
+- WSL 1, a distribution with interop turned off, and a host home that `IDE_AGENT_TABS_HOME` moved on the Windows side
+  aren't supported. For the last one, set `IDE_AGENT_TABS_WSL_HOST_HOME` in the distribution.
+- A stdio server in WSL reaches the link through the shared server in that distribution, so the link needs a Claude
+  Code session, or another client of the shared server, to have started that server.
+- `IDE_AGENT_TABS_WSL_HOST_LAUNCHER` names the host's `agent_tabs.py` for development. Nothing sets it otherwise.
+
 ### LAN mode limits
 
 LAN mode stays the minimal option for one home or office network, with nothing else to install:
@@ -3503,7 +3599,7 @@ Interfaces:
   resumes a peer. The one exception is `net lan start`, which starts the listener only within the
   standing choice (see Listener).
 - **Origin guard.** `net folders add|remove`, `net networks add|remove`, `net discoverable on|off`,
-  `net auto-update on|off`, `net hub create|join|leave`, `net revoke` and `net grant` refuse to run when the calling process descends from a
+  `net auto-update on|off`, `net wsl on|off`, `net hub create|join|leave`, `net revoke` and `net grant` refuse to run when the calling process descends from a
   session that another machine opened, found by the remote-origin ancestry check (see Trust boundary). The refusal
   reads "refused: a session opened by another machine can't change this machine's network settings". `net off`,
   `net lan stop`, `net rename` and the read-only commands don't check. `net lan on` and `net trust` still need a
@@ -3531,6 +3627,7 @@ Per machine, in the `network` section of `config.json`:
 | `allowedNetworks` | empty | Network ids where this machine announces, listens and joins. `net networks` changes it. |
 | `discoverable` | `false` | Serve joins and send join announcements. `net discoverable on` or `off` changes it. |
 | `autoUpdate` | `true` | Update this machine's plugin when a join comes from a machine on a newer version (see Updating during a join). `net auto-update on` or `off` changes it. A value other than `true` turns it off. |
+| `wslLink` | `true` | Link the WSL distributions on this machine to the Windows host's hub (see WSL link). `net wsl on` or `off` changes it, on the host or in a distribution. |
 
 Version 1 adds no option to publish remote tabs through Remote Control. That belongs to the separate
 Remote Control review, which must define account and device access, prompt approval, opt-in scope and
@@ -3655,6 +3752,7 @@ Expected on macOS and Linux, from research only and not yet tested (2026-11-15):
 | iTerm2 | Unit tests with a stand-in `osascript`: open, list, close, input, quoting, argv passing, and the permission and not-installed errors | A live run |
 | Agent profiles | `claude`, `codex` and `agy` flags checked against each CLI's help | `copilot`; `agy -i` in a tab; `grok`, `pi`, `hermes`, `opencode`, `qwen`, `goose`, `codex-lmstudio` and `codex-ollama`, none of which is installed on the development machine |
 | Registration of the added agents | Unit tests against temporary homes: the config files and hooks of Grok Build, Pi, Hermes, Qwen Code and Goose are written, left unchanged by a second run and removed, and other entries stay | A live run of any of these CLIs: whether it reads the entry and runs the hooks, `--register` against a real home, Goose's `sh -c` hook on Windows with Git Bash, Hermes' allowlist, and the local Codex profiles with LM Studio or Ollama |
+| WSL link | Windows 11 with one WSL 2 Ubuntu distribution (NAT networking) and a second Windows machine, in Tailscale mode: messages between a WSL session and a Windows session, between a WSL session and a session on the other machine, and the other machine listing the WSL sessions. A remote `open_tab` into WSL reached the guest and was admitted there | LAN mode, mirrored networking, two distributions, WSL 1, and a tab that opens from a remote `open_tab` into WSL: on the test machine the launch failed because the WSL home names Windows Terminal, which a server in WSL can't drive |
 | Messaging | Two servers over stdio on Windows 11; the tmux wake-up with a stand-in agent in WSL Ubuntu; `--register codex` against Codex 0.157.1 in a temporary `CODEX_HOME`; the Codex tab arguments with headless `codex exec` 0.158.0 on Windows 11 in a temporary `CODEX_HOME`: the server starts, the `UserPromptSubmit`, `PostToolUse` and `Stop` hooks run trusted, a waiting message is read and answered, a `Stop` block, and the rename to `codex-<threadId>`; interactive Codex 0.158.0 tabs in Antigravity on Windows 11: a message read mid-task through the hooks, and an idle tab woken by the typed line through the `input` route, each answered; Antigravity CLI 1.2.16 headless (`agy -p`) on Windows 11 with a workspace `.agents/` config: `IDE_AGENT_TABS_ID` reaches the server and the hook commands, the MCP client name is `antigravity-client`, `PreInvocation` context reaches the model, `Stop` with `decision: "continue"` keeps the turn going, and `Stop` fires once per turn; Copilot CLI 1.0.95 headless (`copilot -p`) on Windows 11 in a temporary `COPILOT_HOME`, with the `--additional-mcp-config` option a tab gets and a stdio entry registered under the same name: only the shared server's HTTP entry starts, the first request is `server/discover`, `list_sessions` lists the tab's id with agent `copilot` and the tab's folder, the `sessionStart` hook records the Copilot process, and the session ends after Copilot exits | The `PermissionRequest` hook; the hook keys on macOS and Linux; wake-up in WezTerm, kitty, Ghostty and the IDEs; the other Copilot CLI hooks in an interactive session, and a Copilot tab opened from an IDE; Antigravity CLI: whether `Stop` fires after Esc, whether the typed wake line submits in its interactive TUI, and `--register agy` against the real `~/.gemini` files |
 
 Open, list and close through the MCP server pass for tmux, kitty and WezTerm. No part is tested on a real

@@ -378,13 +378,13 @@
     {
       "name": "send_message",
       "title": "Send a message to another session",
-      "description": "Send text to another live agent session's mailbox, to hand it work or ask it something while it keeps its own context. If that session is idle in a tab that takes input, a fixed line is typed there to tell it to read. To start a new session on a task, call open_tab with a prompt instead. Returns the message id and delivery: woken or queued. Limits: 32,000 characters, 20 messages a minute, 50 unread messages per mailbox. A session on a trusted peer machine takes <session id>@<peer label> as to and returns delivery remote; it needs the network on and this session's folder allowed to send to peers, and limits it to 10 requests a minute.",
+      "description": "Send text to another live agent session's mailbox, to hand it work or ask it something while it keeps its own context. If that session is idle in a tab that takes input, a fixed line is typed there to tell it to read. To start a new session on a task, call open_tab with a prompt instead. Returns the message id and delivery: woken or queued. Limits: 32,000 characters, 20 messages a minute, 50 unread messages per mailbox. A session on a trusted peer machine takes <session id>@<peer label>, or the name its row shows, as to and returns delivery remote; it needs the network on and this session's folder allowed to send to peers, and limits it to 10 requests a minute.",
       "inputSchema": {
         "type": "object",
         "properties": {
           "to": {
             "type": "string",
-            "description": "A session id from list_sessions. Its name from list_sessions, or its older legacyName, also works. For a session on another machine, the id of a remote row, written <session id>@<peer label>."
+            "description": "A session id from list_sessions. Its name from list_sessions, or its older legacyName, also works. For a session on another machine, the id of a remote row, written <session id>@<peer label>, or that row's name."
           },
           "text": {
             "type": "string",

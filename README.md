@@ -111,7 +111,9 @@ certificates, and the listener starts at each login. A hub member has no per-pee
 you choose the folders a member may open tabs in. LAN mode works on Private networks only. Tailscale mode
 (`agent-tabs net tailscale on`, back with `net lan on --bind <address>`) runs the same hub over your own Tailscale
 devices, on any network. Two Windows machines on Tailscale 1.104.7 are the only tested setup, and the reviewers
-haven't reviewed it. See the `network` skill or [Network](docs/design.md#network). Version 1 needs Python with TLS 1.3 and
+haven't reviewed it. WSL needs no setup of its own: once the Windows side is in a hub, the sessions in a WSL
+distribution on that machine use it through the WSL link, and the other machines list them as that machine's
+sessions. See the `network` skill or [Network](docs/design.md#network). Version 1 needs Python with TLS 1.3 and
 `openssl`, and has been tested on Windows only.
 
 ## Design
@@ -176,6 +178,9 @@ the VS Code extension and the JetBrains plugin makes these network requests, and
   your local network. After `agent-tabs net tailscale on` the listener binds the machine's Tailscale address
   instead, and the server connects to your own Tailscale devices only. Nothing announces in that mode, and the
   agent-tabs code runs `tailscale` (by its installed path) to read the addresses and owners of your devices.
+- **WSL link.** Only while the network is on on the Windows side, the server in a WSL distribution starts one
+  Windows process and exchanges messages with the Windows server through that process's standard input and
+  output. Nothing leaves the machine on this path, and it opens no port.
 
 Everything else stays on your machine. The MCP server and the IDE endpoints listen on `127.0.0.1`
 only, and the message store, handoff briefs, Jev ledger and settings are files under `~/.ide-agent-tabs`.

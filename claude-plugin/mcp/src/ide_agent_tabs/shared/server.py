@@ -145,6 +145,7 @@ class SharedServer:
             on_request=self.touch,
             on_shutdown=lambda: self.stop_soon("asked to stop"),
             net_ingress=getattr(self.host, "net_ingress", None),
+            net_link=getattr(self.host, "net_link", None),
             ingress_token=lambda: ingress_token(self.home),
         )
 
@@ -171,10 +172,16 @@ class SharedServer:
         return False
 
     def sync_net(self) -> bool:
-        from ..net.policy import load_network_config
+        from ..net.link import load_config
         from ..net.transport import network_enabled
 
-        lan = network_enabled(load_network_config(self.home)[0])
+        with self._poller_lock:
+            if self._net_closed:
+                return False
+        sync_link = getattr(self.host, "sync_link", None)
+        if sync_link is not None:
+            sync_link()
+        lan = network_enabled(load_config(self.home))
         with self._poller_lock:
             if self._net_closed:
                 return False
@@ -239,6 +246,9 @@ class SharedServer:
             poller, self._poller = self._poller, None
         if poller is not None:
             self._quietly("stopping the network poller", poller.stop)
+        close_link = getattr(self.host, "close_link", None)
+        if close_link is not None:
+            self._quietly("closing the WSL link", close_link)
         if self.front is not None:
             # socketserver's shutdown() waits for serve_forever() to return, so it would hang before serve() runs.
             if serving:

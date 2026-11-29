@@ -227,7 +227,7 @@ class Tools:
         if deps.net is not None and isinstance(to, str) and "@" in to:
             from .net.outbound import parse_remote_target
 
-            if parse_remote_target(to) is not None:
+            if parse_remote_target(to) is not None or deps.net.names_peer(to):
                 return deps.net.send(given)
         return deps.messaging.send(given)
 

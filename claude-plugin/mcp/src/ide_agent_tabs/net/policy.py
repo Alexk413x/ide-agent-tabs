@@ -46,6 +46,7 @@ _CONFIG_KEYS = frozenset(
         "allowedNetworks",
         "discoverable",
         "autoUpdate",
+        "wslLink",
     }
 )
 _PEER_KEYS = frozenset(
@@ -75,6 +76,7 @@ class NetworkConfig:
     member_folders: tuple[str, ...] = ()
     allowed_networks: tuple[str, ...] = ()
     discoverable: bool = False
+    wsl_link: bool = True
 
 
 @dataclass(frozen=True)
@@ -233,6 +235,15 @@ def _discoverable(value: Any, invalid: list[str]) -> bool:
     return False
 
 
+def _wsl_link(value: Any, invalid: list[str]) -> bool:
+    if value is None:
+        return True
+    if isinstance(value, bool):
+        return value
+    invalid.append("network.wslLink must be true or false")
+    return True
+
+
 def _max_remote_tabs(value: Any, invalid: list[str]) -> int:
     if value is None:
         return DEFAULT_MAX_REMOTE_TABS
@@ -274,6 +285,7 @@ def load_network_config(home: str) -> tuple[NetworkConfig, list[str]]:
         member_folders=_member_folders(section.get("memberFolders"), invalid),
         allowed_networks=_allowed_networks(section.get("allowedNetworks"), invalid),
         discoverable=_discoverable(section.get("discoverable"), invalid),
+        wsl_link=_wsl_link(section.get("wslLink"), invalid),
     )
     if invalid:
         warnings.extend(f"Ignoring network in {CONFIG_FILE}, so the network is off: {reason}" for reason in invalid)

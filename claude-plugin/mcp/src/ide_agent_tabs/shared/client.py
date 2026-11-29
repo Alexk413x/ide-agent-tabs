@@ -166,6 +166,27 @@ def verified_state(home: str, port: int, health: dict[str, Any]) -> ServerState 
     return state
 
 
+def running_servers(home: str, first: Sequence[int] = ()) -> list[tuple[int, str]]:
+    from .state import server_dir
+
+    ports = [port for port in first if port]
+    try:
+        names = sorted(os.listdir(server_dir(home)))
+    except OSError:
+        names = []
+    for name in names:
+        digits = name[len("state-") : -len(".json")] if name.startswith("state-") and name.endswith(".json") else ""
+        if digits.isdigit() and int(digits) not in ports:
+            ports.append(int(digits))
+    found: list[tuple[int, str]] = []
+    for port in dict.fromkeys(ports):
+        probed = probe(port)
+        token = verified_token(home, port, probed.health) if probed.kind == "ours" and probed.health is not None else None
+        if token is not None:
+            found.append((port, token))
+    return found
+
+
 def stop_server(home: str, port: int, wait_ms: float = STOP_WAIT_MS) -> dict[str, Any]:
     found = probe(port)
     if found.kind == "free":

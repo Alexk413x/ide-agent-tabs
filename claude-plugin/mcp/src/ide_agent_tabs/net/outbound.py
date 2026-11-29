@@ -16,9 +16,9 @@ from ..liveness import pid_alive
 from ..messaging.db import MailError
 from ..messaging.sessions import read_presence
 from ..messaging.store import MAX_TEXT_CHARS, check_message_id, log_native
-from . import wire
+from . import link, wire
 from .origin import REMOTE_ORIGIN_REFUSAL, Caller, OriginChecker
-from .policy import ALIAS, DEFAULT_PORT, NetworkConfig, PeerGrant, PolicyError, load_network_config, load_policy
+from .policy import ALIAS, DEFAULT_PORT, NetworkConfig, PeerGrant, PolicyError, load_network_config
 from .store import NetStore, NetStoreError
 from .transport import network_enabled
 
@@ -47,6 +47,8 @@ PEER_REPLY_INVALID = "the peer's reply was not valid, so the outcome is unknown"
 OPEN_REFUSED_FIELDS = ("args", "env", "ide", "via", "focus")
 
 _TARGET = re.compile(r"([A-Za-z0-9][A-Za-z0-9._-]{0,127})@([a-z0-9-]{1,32})")
+_NAMED_TARGET = re.compile(r"(.{1,160})@([a-z0-9-]{1,32})", re.DOTALL)
+_REMOTE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
 _LABEL = re.compile(r"[a-z0-9-]{1,32}")
 _MESSAGE_ID = re.compile(r"m-[0-9a-f]{16}")
 _TAB_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
@@ -59,6 +61,11 @@ class OutboundError(Exception):
 
 def parse_remote_target(to: object) -> tuple[str, str] | None:
     found = _TARGET.fullmatch(to) if isinstance(to, str) else None
+    return None if found is None else (found.group(1), found.group(2))
+
+
+def parse_remote_name(to: object) -> tuple[str, str] | None:
+    found = _NAMED_TARGET.fullmatch(to) if isinstance(to, str) else None
     return None if found is None else (found.group(1), found.group(2))
 
 
@@ -130,7 +137,7 @@ class Outbound:
             raise OutboundError(REMOTE_ORIGIN_REFUSAL)
 
     def _admit(self, caller: Caller) -> NetworkConfig:
-        config, _ = load_network_config(self.home)
+        config = link.load_config(self.home)
         if not network_enabled(config):
             raise OutboundError(NETWORK_OFF)
         self.require_local_origin(caller)
@@ -140,13 +147,41 @@ class Outbound:
 
     def _peer(self, label: str) -> PeerGrant:
         try:
-            peers = load_policy(self.home).peers
+            peers = link.effective_policy(self.home).peers
         except PolicyError:
             raise OutboundError("the peer policy can't be read") from None
         found = next((p for p in peers if p.label == label), None)
         if found is None:
             raise OutboundError(f"no trusted peer is labeled {label}")
         return found
+
+    def names_peer(self, to: object) -> bool:
+        target = parse_remote_name(to)
+        if target is None:
+            return False
+        try:
+            return any(peer.label == target[1] for peer in link.effective_policy(self.home).peers)
+        except PolicyError:
+            return False
+
+    def _remote_id(self, peer: PeerGrant, named: str) -> str:
+        sessions: list[wire.RemoteSession] = []
+        cached = self._db().get_inventory(peer.device_id)
+        if cached is not None:
+            try:
+                sessions = wire.parse_inventory(json.loads(cached[0]))
+            except (ValueError, wire.WireError):
+                sessions = []
+        if any(session.id == named for session in sessions):
+            return named
+        matches = [session.id for session in sessions if named in (session.name, wire.escape_display(session.name))]
+        if len(matches) == 1:
+            return matches[0]
+        if len(matches) > 1:
+            raise OutboundError(f"{len(matches)} sessions on {peer.label} are named {named}; use an id from list_sessions")
+        if _REMOTE_ID.fullmatch(named) is None:
+            raise OutboundError(f"no session on {peer.label} is named {named}; use a name or an id from list_sessions")
+        return named
 
     def _take_slot(self, session: str) -> None:
         now = self._now()
@@ -174,10 +209,10 @@ class Outbound:
         return {"id": session} if name is None else {"id": session, "name": wire.clean_name(name)}
 
     def _reply(self, peer: PeerGrant, op: str, body: Mapping[str, Any], timeout: float) -> dict[str, Any]:
-        from .client import NetClientError, send_request
+        from .client import NetClientError
 
         try:
-            return (self._request or send_request)(self.home, peer.device_id, op, body, timeout=timeout, port=DEFAULT_PORT)
+            return (self._request or link.send_request)(self.home, peer.device_id, op, body, timeout=timeout, port=DEFAULT_PORT)
         except NetClientError as e:
             raise OutboundError(str(e)) from e
 
@@ -198,7 +233,7 @@ class Outbound:
     def send(self, caller: Caller, given: Mapping[str, Any]) -> dict[str, Any]:
         from .dispatch import session_generation
 
-        target = parse_remote_target(given.get("to"))
+        target = parse_remote_target(given.get("to")) or parse_remote_name(given.get("to"))
         text = given.get("text")
         reply_to = given.get("replyTo")
         if target is None:
@@ -212,9 +247,10 @@ class Outbound:
                 check_message_id(reply_to, "replyTo")
             except MailError as e:
                 raise OutboundError(str(e)) from e
-        remote, label = target
+        named, label = target
         self._admit(caller)
         peer = self._peer(label)
+        remote = self._remote_id(peer, named)
         self._take_slot(caller.session)
         body: dict[str, Any] = {"to": remote, "text": text}
         if reply_to is not None:
@@ -307,11 +343,11 @@ class Outbound:
         return {"started": True, "status": " ".join(lines)}
 
     def outbound_warning(self, caller: Caller) -> str | None:
-        config, _ = load_network_config(self.home)
+        config = link.load_config(self.home)
         if not network_enabled(config) or any(is_inside(caller.path, folder) for folder in config.outbound_folders):
             return None
         try:
-            has_members = any(peer.member for peer in load_policy(self.home).peers)
+            has_members = any(peer.member for peer in link.effective_policy(self.home).peers)
         except PolicyError:
             return None
         if not has_members or self._origin.is_remote(caller):
@@ -319,13 +355,13 @@ class Outbound:
         return OUTSIDE_OUTBOUND.format(path=caller.path) if shell_safe_folder(caller.path) else OUTSIDE_OUTBOUND_PLAIN
 
     def remote_rows(self, caller: Caller, now_ms: int | None = None) -> list[dict[str, Any]]:
-        config, _ = load_network_config(self.home)
+        config = link.load_config(self.home)
         if not network_enabled(config) or not any(is_inside(caller.path, folder) for folder in config.outbound_folders):
             return []
         if self._origin.is_remote(caller):
             return []
         try:
-            peers = sorted(load_policy(self.home).peers, key=lambda p: p.label)
+            peers = sorted(link.effective_policy(self.home).peers, key=lambda p: p.label)
         except PolicyError:
             return []
         from . import poller
@@ -417,6 +453,9 @@ class SessionNet:
 
     def refuse_remote_origin(self) -> None:
         self.outbound.require_local_origin(self._caller())
+
+    def names_peer(self, to: object) -> bool:
+        return self.outbound.names_peer(to)
 
     def send(self, given: Mapping[str, Any]) -> dict[str, Any]:
         return self.outbound.send(self._caller(), given)

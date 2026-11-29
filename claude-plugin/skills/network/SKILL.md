@@ -195,6 +195,30 @@ machines connect on any network. Ask the user before you switch modes. Every mac
 Two real Windows machines on Tailscale 1.104.7 are the only tested setup, and the reviewers haven't reviewed Tailscale
 mode. Tell the user that when they turn it on.
 
+## WSL
+
+A WSL distribution needs no network setup. Its sessions use the hub of the Windows side of the same machine through
+the WSL link, which starts by itself.
+
+- **Run the network commands on the Windows side.** `net discoverable on`, `net hub join`, `net hub create` and
+  `net tailscale on` belong in a Windows shell, with the Windows launcher. From a WSL session, run them through
+  `powershell.exe`, or ask the user to open a session on the Windows side. Don't install Tailscale inside WSL for this.
+- **Check the link.** In WSL, run `agent-tabs net wsl status`. Expect `wsl link: linked to the Windows host as
+  wsl-<distribution>`. On the Windows side, `agent-tabs net status` prints `wsl guests:`.
+- **What `list_sessions` shows.** In WSL: Windows sessions under `windows (remote)`, and each hub member under its own
+  label. On the Windows side: WSL sessions under `wsl-<distribution> (remote)`. On another machine: the WSL sessions
+  appear among that machine's sessions, with the machine's label.
+- **Not linked.** The status line gives the reason. The link needs the network on on the Windows side, 0.15.0 or later
+  on both sides, the distribution's own network `off`, and Windows interop. After a plugin update on the Windows side,
+  the link comes up within a minute of the next agent session in WSL.
+- **Folders.** A WSL session sees other machines when its folder is inside the Windows side's outbound folders, read
+  through `/mnt/c/...`, or inside the distribution's own list. For a folder such as `/home/me/project`, ask the user,
+  then run `agent-tabs net folders add --outbound "<path>"` in WSL. `agent-tabs net folders add "<path>"` in WSL lets
+  hub members open tabs there.
+- **Open a tab in WSL from another machine.** Call `open_tab` with `host` set to the machine's label and `path` set to
+  the POSIX path inside the distribution.
+- **Turn it off.** `agent-tabs net wsl off`, on the Windows side or in the distribution. `net wsl on` turns it back on.
+
 ## Folders, networks and members
 
 - `agent-tabs net folders` lists `network.memberFolders`: the folders where members can open tabs on this

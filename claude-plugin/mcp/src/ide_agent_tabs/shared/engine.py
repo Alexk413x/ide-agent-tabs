@@ -160,6 +160,21 @@ class Engine:
     def net_ingress(self, peer: str, request: object) -> dict[str, Any]:
         return self.net_dispatcher().handle(peer, request)
 
+    def net_link(self, payload: object) -> dict[str, Any]:
+        from ..net import link
+
+        return link.handle_local(self.home, payload, self.net_ingress, self.log)
+
+    def sync_link(self) -> None:
+        from ..net import link
+
+        link.sync(self.home, self.net_ingress, self.log)
+
+    def close_link(self) -> None:
+        from ..net import link
+
+        link.close(self.home)
+
     def _detect(self) -> None:
         with contextlib.suppress(Exception):
             self.service(self.env).refresh_detection()

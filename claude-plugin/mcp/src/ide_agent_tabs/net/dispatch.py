@@ -7,6 +7,7 @@ import os
 import re
 import sqlite3
 import stat
+import sys
 import threading
 from collections import OrderedDict, deque
 from collections.abc import Mapping
@@ -17,9 +18,10 @@ from ..liveness import pid_alive
 from ..messaging.db import MailError
 from ..messaging.sessions import SESSIONS_DIR, Presence, is_session_id, live_session
 from ..messaging.store import send_message
-from . import wire
+from . import link, wire
 from .audit import ADMITTED, REFUSED, Audit, AuditError, AuditRecord
 from .hubsync import HubRefusal, HubSync
+from .link_host import LinkError, guest_peer_id, is_link_peer
 from .outbound import is_inside, shell_safe_folder
 from .policy import (
     FolderGrant,
@@ -29,8 +31,6 @@ from .policy import (
     PolicyError,
     folder_grant,
     grant_for,
-    load_network_config,
-    load_policy,
     model_ok,
 )
 from .remote_launch import RemoteLaunchError, claude_help_text, plan_remote_open
@@ -39,6 +39,9 @@ from .transport import network_enabled
 
 REPARSE_POINT = 0x400
 REMEMBERED_REQUESTS = 256
+GUEST_SEND_TIMEOUT_S = 25.0
+GUEST_OPEN_TIMEOUT_S = 55.0
+GUEST_INVENTORY_MAX_AGE_MS = 150_000
 MINUTE_MS = 60_000
 HOUR_MS = 3_600_000
 MAX_NOTICES = 256
@@ -116,6 +119,10 @@ def folder_problem(folder: FolderGrant) -> str | None:
     if any(_unsafe_component(part) for part in _ancestry(path)):
         return "link"
     return None
+
+
+def _on_windows() -> bool:
+    return sys.platform == "win32"
 
 
 def _digest(request: object) -> str:
@@ -227,11 +234,11 @@ class NetDispatcher:
         return store.remote_tab_peer(tab) or store.opened_by(tab)
 
     def _process(self, trace: _Trace, request: object) -> dict[str, Any]:
-        config, _ = load_network_config(self.home)
+        config = link.load_config(self.home)
         if not network_enabled(config):
             raise _Refusal("network-off")
         try:
-            policy = load_policy(self.home)
+            policy = link.effective_policy(self.home)
         except PolicyError:
             raise _Refusal("policy-invalid") from None
         trace.generation = policy.generation
@@ -245,6 +252,9 @@ class NetDispatcher:
         trace.op = parsed.op
         body = parsed.body
         if isinstance(body, (wire.IntroduceBody, wire.RemoveBody, wire.RekeyBody)):
+            # Hub membership lives on the Windows host: a WSL guest holds no hub key, and a link peer is no member device.
+            if is_link_peer(trace.peer) or link.is_guest(self.home):
+                raise _Refusal("not-a-hub-device")
             return self._hub(trace, grant, body)
         if isinstance(body, wire.OpenBody):
             return self._open(trace, policy, grant, parsed.id, request, body, config)
@@ -253,6 +263,64 @@ class NetDispatcher:
         if isinstance(body, wire.SendBody):
             return self._send(trace, grant, parsed.id, request, body)
         return self._inventory(trace, grant, config.member_folders)
+
+    def _guests(self, trace: _Trace, grant: PeerGrant) -> list[str]:
+        if not grant.member or is_link_peer(trace.peer) or link.hub_for(self.home) is None:
+            return []
+        return link.connected_guests(self.home)
+
+    def _guest_inventory(self, store: NetStore, label: str) -> tuple[list[wire.RemoteSession], list[str]]:
+        cached = store.get_inventory(guest_peer_id(label))
+        if cached is None or self._now_ms() - cached[1] > GUEST_INVENTORY_MAX_AGE_MS:
+            return [], []
+        try:
+            inventory = json.loads(cached[0])
+            return wire.parse_inventory(inventory), wire.parse_inventory_folders(inventory) or []
+        except (ValueError, wire.WireError):
+            return [], []
+
+    def _ask_guest(self, label: str, trace: _Trace, request: object, timeout_s: float) -> dict[str, Any] | None:
+        hub = link.hub_for(self.home)
+        if hub is None:
+            return None
+        try:
+            reply = hub.call_guest(label, trace.peer, request, timeout_s)
+        except LinkError:
+            return None
+        body = reply.get("body")
+        return body if reply.get("ok") is True and isinstance(body, dict) else None  # pyright: ignore[reportUnknownVariableType]
+
+    def _send_to_guest(self, trace: _Trace, grant: PeerGrant, store: NetStore, request: object, to: str) -> dict[str, Any] | None:
+        guests = self._guests(trace, grant)
+        listed = [label for label in guests if any(s.id == to for s in self._guest_inventory(store, label)[0])]
+        for label in listed + [label for label in guests if label not in listed]:
+            found = self._ask_guest(label, trace, request, GUEST_SEND_TIMEOUT_S)
+            if found is not None:
+                return found
+        return None
+
+    def _open_in_guest(self, trace: _Trace, grant: PeerGrant, request: object, body: wire.OpenBody) -> dict[str, Any] | None:
+        # A path that starts with one slash names a folder inside a WSL distribution, never one on the Windows host.
+        if not _on_windows() or body.path is None or not body.path.startswith("/"):
+            return None
+        guests = self._guests(trace, grant)
+        if not guests:
+            return None
+        store = self._open_store()
+        path = body.path.rstrip("/") + "/"
+        holding = [label for label in guests if any(path.startswith(f.rstrip("/") + "/") for f in self._guest_inventory(store, label)[1])]
+        hub = link.hub_for(self.home)
+        for label in holding or guests[:1]:
+            try:
+                reply = hub.call_guest(label, trace.peer, request, GUEST_OPEN_TIMEOUT_S) if hub is not None else {}
+            except LinkError:
+                continue
+            opened = reply.get("body")
+            if reply.get("ok") is True and isinstance(opened, dict):
+                return opened  # pyright: ignore[reportUnknownVariableType]
+            # The guest already told its own sessions about a folder it refused, so only that reason passes through.
+            raise _Refusal("folder-not-allowed" if reply.get("reason") == "folder-not-allowed" else "guest-refused")
+        raise _Refusal("guest-unreachable")
 
     def _granted_folder(self, grant: PeerGrant, body: wire.OpenBody) -> FolderGrant:
         if body.folder is None:
@@ -359,6 +427,13 @@ class NetDispatcher:
         max_global = config.max_remote_tabs
         if grant.member:
             self._check_refused_open_budget(grant)
+            opened_in_guest = self._open_in_guest(trace, grant, request, body)
+            if opened_in_guest is not None:
+                trace.admitted = True
+                trace.effect = True
+                tab_in_guest = opened_in_guest.get("tab")
+                trace.tab = tab_in_guest if isinstance(tab_in_guest, str) else None
+                return opened_in_guest
             try:
                 folder = self._member_folder(grant, body, config.member_folders)
             except _Refusal:
@@ -396,15 +471,14 @@ class NetDispatcher:
 
         def still_granted() -> bool:
             try:
-                current = load_policy(self.home)
+                current = link.effective_policy(self.home)
             except PolicyError:
                 return False
             now = grant_for(current, peer)
             if now is None or current.generation != policy.generation or now.member != grant.member or folder_problem(folder) is not None:
                 return False
             if now.member:
-                latest, _ = load_network_config(self.home)
-                return any(is_inside(folder.path, f) for f in latest.member_folders)
+                return any(is_inside(folder.path, f) for f in link.load_config(self.home).member_folders)
             return (
                 body.folder is not None
                 and body.agent in now.agents
@@ -477,6 +551,13 @@ class NetDispatcher:
         peer = trace.peer
         store = self._open_store()
         if self._owner(store, body.tab) != peer:
+            for label in self._guests(trace, grant):
+                closed = self._ask_guest(label, trace, request, GUEST_SEND_TIMEOUT_S)
+                if closed is not None:
+                    trace.admitted = True
+                    trace.effect = True
+                    trace.tab = body.tab
+                    return closed
             raise _Refusal("not-opened-by-peer")
         generation = store.generation()
         try:
@@ -490,7 +571,7 @@ class NetDispatcher:
 
         def still_granted() -> bool:
             try:
-                current = load_policy(self.home)
+                current = link.effective_policy(self.home)
             except PolicyError:
                 return False
             return grant_for(current, peer) is not None and current.generation == policy.generation
@@ -554,7 +635,17 @@ class NetDispatcher:
         if not allowed:
             raise _Refusal("target-not-granted")
         if presence is None and not owned:
-            raise _Refusal("no-session")
+            if not self._guests(trace, grant):
+                raise _Refusal("no-session")
+            if not self._rate_allows(peer, grant.messages_per_minute):
+                raise _Refusal("rate-limit")
+            delivered = self._send_to_guest(trace, grant, store, request, body.to)
+            if delivered is None:
+                raise _Refusal("no-session")
+            trace.admitted = True
+            trace.effect = True
+            self._remember(peer, request_id, digest, delivered)
+            return delivered
         if not self._rate_allows(peer, grant.messages_per_minute):
             raise _Refusal("rate-limit")
         trace.admitted = True
@@ -585,7 +676,16 @@ class NetDispatcher:
                 continue
             if p["agent"] in wire.SESSION_AGENTS and p["state"] in wire.STATUSES:
                 rows.append(wire.RemoteSession(p["id"], wire.clean_name(names[p["id"]]), p["agent"], p["state"]))
-        folders = [f for f in member_folders if wire.valid_path(f)][: wire.MAX_FOLDERS] if grant.member else None
+        folders = [f for f in member_folders if wire.valid_path(f)] if grant.member else None
+        known = {row.id for row in rows}
+        for label in self._guests(trace, grant):
+            sessions, guest_folders = self._guest_inventory(store, label)
+            rows.extend(s for s in sessions if s.id not in known)
+            known.update(s.id for s in sessions)
+            if folders is not None:
+                folders.extend(f for f in guest_folders if f not in folders)
+        if folders is not None:
+            folders = folders[: wire.MAX_FOLDERS]
         try:
             return wire.inventory_body(rows[: wire.MAX_SESSIONS], folders)
         except wire.WireError:
