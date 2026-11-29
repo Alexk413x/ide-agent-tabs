@@ -153,7 +153,7 @@ Each VS Code window runs its own server on `127.0.0.1` and writes a registry fil
 `~/.ide-agent-tabs/endpoints/vscode-<pid>-<window>.json`. The file holds the server URL and a token. The
 window deletes its file when it closes.
 
-The routes are `info`, `agents`, `open`, `close`, `list` and `input`. The
+The routes are `info`, `agents`, `open`, `close`, `close-window`, `list`, `input` and `reveal`. The
 [design document](https://github.com/Alexk413x/ide-agent-tabs/blob/main/docs/design.md) describes the
 registry, each route, the status codes and the security rules.
 
@@ -166,6 +166,9 @@ registry, each route, the status codes and the security rules.
   window has focus. `focusedAt` is the time in epoch milliseconds when the window last gained focus, or `0`
   when it never had focus. The server uses it to tell which window the user used last while another
   application has focus.
+- `close` with `"closeWindow": true` also closes the window once no agent tab is left in it, and
+  `close-window` closes the window whose folder is `path` only when it holds no agent tab (409
+  otherwise). Both count agent tabs only, and VS Code may still ask to save changed files.
 
 Set the `IDE_AGENT_TABS_HOME` environment variable before you start the editor to use a folder other than
 `~/.ide-agent-tabs`.

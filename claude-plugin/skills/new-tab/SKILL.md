@@ -9,7 +9,8 @@ Open, list or close agent tabs through the `ide-agent-tabs` MCP server. The tab 
 (JetBrains IDEs, VS Code and VS Code-based editors) or in a terminal app. The tools are
 `mcp__plugin_ide-agent-tabs_ide-agent-tabs__list_agents`,
 `mcp__plugin_ide-agent-tabs_ide-agent-tabs__open_tab`, `mcp__plugin_ide-agent-tabs_ide-agent-tabs__list_tabs`,
-`mcp__plugin_ide-agent-tabs_ide-agent-tabs__close_tab`, `mcp__plugin_ide-agent-tabs_ide-agent-tabs__closed_sessions` and
+`mcp__plugin_ide-agent-tabs_ide-agent-tabs__close_tab`, `mcp__plugin_ide-agent-tabs_ide-agent-tabs__close_window`,
+`mcp__plugin_ide-agent-tabs_ide-agent-tabs__closed_sessions` and
 `mcp__plugin_ide-agent-tabs_ide-agent-tabs__resume_tab`; below they go by their short names.
 
 Arguments: `$ARGUMENTS`
@@ -90,6 +91,11 @@ To move this session's own work to a new tab and stop here, use the `handoff` sk
 - "Which tabs are open": call `list_tabs` and show agent, folder and where each tab is.
 - "Close that tab": call `close_tab` with its id. With no id, `close_tab` closes this session's own tab,
   so only omit it when the user means this tab.
+- "Close that tab and its window": call `close_tab` with its id and `closeWindow: true`. The IDE closes
+  the window only when no agent tab is left in it; tell the user the `note` when it stays open.
+- "Close the empty window": call `close_window` with the folder the window has open. It refuses a window
+  that still holds agent tabs. Terminal windows close by themselves with their last tab, so it doesn't
+  close those.
 
 ## Resume a closed session
 

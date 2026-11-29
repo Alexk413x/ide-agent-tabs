@@ -122,8 +122,14 @@ function requireId(obj: JsonObject): string {
   return id;
 }
 
-export function parseCloseId(body: string): string {
-  return requireId(parseObject(body));
+export interface CloseRequest {
+  id: string;
+  closeWindow: boolean;
+}
+
+export function parseClose(body: string): CloseRequest {
+  const obj = parseObject(body);
+  return { id: requireId(obj), closeWindow: optBoolean(obj, 'closeWindow') ?? false };
 }
 
 const BUNDLE_SEGMENT = /\.(app|bundle|framework|pkg|plugin|prefPane)$/i;
@@ -141,6 +147,8 @@ export function parseRevealPath(body: string): string {
   if (!path.isAbsolute(target)) throw new BadRequest(`path must be absolute: ${target}`);
   return target;
 }
+
+export const parseWindowPath = parseRevealPath;
 
 // Only a folder this window already shows (a workspace folder or an agent tab's folder) is revealed, and
 // never a macOS bundle: the OS opens a bundle by launching it.
@@ -277,4 +285,8 @@ export function closestBase(target: string, bases: readonly string[], windows = 
     }
   });
   return best;
+}
+
+export function sameFolder(a: string, b: string, windows = process.platform === 'win32'): boolean {
+  return closestBase(a, [b], windows) !== undefined && closestBase(b, [a], windows) !== undefined;
 }

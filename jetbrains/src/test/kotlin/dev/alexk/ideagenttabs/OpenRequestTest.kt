@@ -175,11 +175,28 @@ class OpenRequestTest {
     }
 
     @Test
-    fun `close takes a string id`() {
-        assertEquals("abc", parseCloseId("""{"id":"abc"}"""))
-        for (bad in listOf("", "{}", """{"id":""}""", """{"id":"  "}""", """{"id":7}""", "[]", "nope")) {
-            assertThrows(bad, IllegalArgumentException::class.java) { parseCloseId(bad) }
+    fun `close takes a string id and an optional closeWindow`() {
+        assertEquals(CloseRequest("abc"), parseClose("""{"id":"abc"}"""))
+        assertEquals(CloseRequest("abc", true), parseClose("""{"id":"abc","closeWindow":true}"""))
+        assertEquals(CloseRequest("abc"), parseClose("""{"id":"abc","closeWindow":null}"""))
+        for (bad in listOf("", "{}", """{"id":""}""", """{"id":"  "}""", """{"id":7}""", "[]", "nope", """{"id":"abc","closeWindow":"yes"}""")) {
+            assertThrows(bad, IllegalArgumentException::class.java) { parseClose(bad) }
         }
+    }
+
+    @Test
+    fun `close-window takes an absolute folder path`() {
+        assertEquals(dir, parseWindowPath(body(dir.toString())))
+        for (bad in listOf("{}", """{"path":"relative"}""", """{"path":7}""")) {
+            assertThrows(bad, IllegalArgumentException::class.java) { parseWindowPath(bad) }
+        }
+    }
+
+    @Test
+    fun `same folder ignores a trailing separator and dot segments`() {
+        assertTrue(sameFolder(dir, dir.resolve("sub").resolve("..")))
+        assertTrue(sameFolder(dir, Path.of(dir.toString() + java.io.File.separator)))
+        assertFalse(sameFolder(dir, dir.resolve("sub")))
     }
 
     @Test
