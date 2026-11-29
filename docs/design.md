@@ -3559,11 +3559,13 @@ is in the Claude Duet connector design doc. `agent-tabs connector serve --public
 on the hub machine, and nothing starts it yet.
 
 - It is off until the person turns it on, because once Funnel publishes it the whole internet can reach it.
-  `agent-tabs connector enable` shows what that means and needs `yes` typed at a real console, so no agent
-  can answer it; a session a peer started is refused outright. It writes `connector/enabled.json`. `serve`
+  `agent-tabs connector enable` shows what that means and needs `yes` typed at a console; a session a peer
+  started is refused outright. That stops an agent that runs commands the usual way, but it is a speed bump,
+  not a lock: a program running as the same user can fake a console or write the switch file itself. It writes `connector/enabled.json`. `serve`
   and `pair` refuse to run while it is off, and the running server reads the switch on every request and
   answers 503 once it is gone, so `agent-tabs connector disable` closes a running connector at once. Disable
-  also revokes every token and takes the workspace back out of `network.outboundFolders`. `connector
+  also revokes every token, drops any pairing code not used yet, and takes the workspace back out of
+  `network.outboundFolders`, or says how to when it can't. `connector
   status` shows the switch, whether Duet reaches other machines, and the send log's path. Funnel itself is
   Tailscale's command, which Agent Tabs never runs; turned on with the switch off, it forwards to nothing.
 - `pair` prints a code only at a real console, since a code printed to an agent could be sent anywhere.
@@ -3607,13 +3609,21 @@ on the hub machine, and nothing starts it yet.
   Tabs home. That client has a stable session id and mailbox, so its sends carry `from` and replies come
   back to it. Recipients see the `duet` agent and that folder, not a Claude Code session in the home folder.
   The shared server token is sent only after the port answers as this user's verified server.
-- `connector serve` adds the workspace folder to `network.outboundFolders`, where `net folders` shows it,
-  and says so when it starts. The outbound checks don't know about the connector: it reaches the sessions on
+- `connector enable` adds the workspace folder to `network.outboundFolders`, where `net folders` shows it,
+  and says so. It does that once, with the person's yes; `serve` only reports whether Duet reaches other
+  machines, so removing the folder sticks. The outbound checks don't know about the connector: it reaches the sessions on
   every machine of the hub the way any outbound folder does, and `net folders remove <folder> --outbound`
   keeps it to this machine. A machine that never runs the connector gets no new reach. A session a peer
   started is still refused by its origin, and the network must be on.
-- Every `send_message` is written to `connector/sends.jsonl` (0600) with its time, recipient, text, reply id
-  and message id or error, so the person can see what Duet told their agents. The file rotates at 1 MB.
+- Every `send_message` is written to `connector/sends.jsonl` (0600) with its time, recipient, whole text,
+  reply id and message id or error, so the person can see what Duet told their agents. An unexpected failure
+  is logged as a failure. The file rotates at 4 MB and the nine older files are kept.
+- Registration checks its body before it spends from the 5 a minute bucket, so junk can't hold it. A refresh
+  that races a reused refresh token gets no tokens.
+- Known gap until the shared server stops trusting a caller's own word for its process: a session a peer
+  started on the hub can send the connector's headers and pose as Duet, which reaches every machine. A key
+  file would not stop it, since a program running as the same user can read it. The shared-server fix that
+  finds the real process behind each connection closes it.
 - A message from the connector reaches an agent that may act on it, so the server's instructions tell
   Duet to send only what the person asked for in their own words.
 - Not in phase 1: opening and closing tabs, reading output, a machine list, a login task, and any change

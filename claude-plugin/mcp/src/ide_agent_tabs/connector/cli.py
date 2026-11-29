@@ -64,20 +64,35 @@ def reach_peers(home: str) -> tuple[str | None, str | None]:
     return workspace, None
 
 
-def drop_peers(home: str) -> bool:
-    """Take the connector's folder back out of network.outboundFolders. True when it was there."""
+def reaches_peers(home: str) -> bool:
+    from ..net.outbound import is_inside
+    from ..net.policy import load_network_config
+
+    config, _ = load_network_config(home)
+    workspace = connector_workspace(home)
+    return any(is_inside(workspace, folder) for folder in config.outbound_folders)
+
+
+def drop_peers(home: str) -> tuple[bool, str | None]:
+    """Take the connector's folder back out of network.outboundFolders.
+
+    Returns whether it was taken out, and a warning when it is still there and the person has to remove it.
+    """
     from ..net.policy import PolicyError, load_network_config, update_network_section
 
     workspace = connector_workspace(home)
     config, warnings = load_network_config(home)
     kept = [folder for folder in config.outbound_folders if os.path.normcase(os.path.normpath(folder)) != os.path.normcase(workspace)]
-    if warnings or len(kept) == len(config.outbound_folders):
-        return False
+    if len(kept) == len(config.outbound_folders):
+        return False, None
+    manual = f"agent-tabs net folders remove {workspace} --outbound"
+    if warnings:
+        return False, f"the network settings have problems, so Duet's folder is still an outbound folder; fix them, then run {manual}"
     try:
         update_network_section(home, {"outboundFolders": kept})
-    except (PolicyError, ValueError, OSError):
-        return False
-    return True
+    except (PolicyError, ValueError, OSError) as error:
+        return False, f"could not take Duet's folder out of outboundFolders ({error}); run {manual}"
+    return True, None
 
 
 def _caller_is_remote(home: str) -> bool:
@@ -129,27 +144,33 @@ def main(
         if not agreed:
             return fail("not turned on; nothing changed")
         switch.enable(home)
-        out(
-            stringify({"enabled": True, "next": "agent-tabs connector serve --public-url https://<this machine>.<tailnet>.ts.net"}, 2)
-            + "\n"
-        )
+        # Reach is granted here, once, with the person's yes, so `serve` never undoes a later opt-out.
+        added, warning = reach_peers(home)
+        enabled: dict[str, object] = {
+            "enabled": True,
+            "next": "agent-tabs connector serve --public-url https://<this machine>.<tailnet>.ts.net",
+        }
+        if added is not None:
+            enabled["outboundFolderAdded"] = added
+            enabled["note"] = f"Duet can reach your other machines. agent-tabs net folders remove {added} --outbound keeps it to this one."
+        if warning is not None:
+            enabled["warning"] = warning
+        out(stringify(enabled, 2) + "\n")
         return 0
     if action == "disable" and not rest:
         was = switch.disable(home)
         dropped = AuthServer(home, "https://localhost").revoke_all()
-        folder = drop_peers(home)
-        out(stringify({"enabled": False, "wasEnabled": was, "revoked": dropped, "outboundFolderRemoved": folder}, 2) + "\n")
-        return 0
+        folder, warning = drop_peers(home)
+        result: dict[str, object] = {"enabled": False, "wasEnabled": was, "revoked": dropped, "outboundFolderRemoved": folder}
+        if warning is not None:
+            result["warning"] = warning
+        out(stringify(result, 2) + "\n")
+        return 0 if warning is None else 1
     if action == "status" and not rest:
-        from ..net.outbound import is_inside
-        from ..net.policy import load_network_config
-
-        config, _ = load_network_config(home)
-        workspace = connector_workspace(home)
         status = {
             "enabled": switch.is_enabled(home),
-            "reachesOtherMachines": any(is_inside(workspace, folder) for folder in config.outbound_folders),
-            "sendLog": os.path.join(os.path.dirname(workspace), "sends.jsonl"),
+            "reachesOtherMachines": reaches_peers(home),
+            "sendLog": os.path.join(os.path.dirname(connector_workspace(home)), "sends.jsonl"),
         }
         out(stringify(status, 2) + "\n")
         return 0
@@ -195,18 +216,13 @@ def main(
         sys.stderr.flush()
 
     server = ConnectorServer(port, AuthServer(home, public_url), Upstream(home, server_port), log, allowed_sources=sources)
-    added, warning = reach_peers(home)
     listening: dict[str, object] = {
         "listening": f"http://127.0.0.1:{port}",
         "publicUrl": f"{public_url}/mcp",
         "serverPort": server_port,
         "allowFrom": [str(network) for network in sources],
+        "reachesOtherMachines": reaches_peers(home),
     }
-    if added is not None:
-        listening["outboundFolderAdded"] = added
-        listening["note"] = "Duet now reaches your other machines. agent-tabs connector disable turns the connector off and stops that."
-    if warning is not None:
-        listening["warning"] = warning
     out(stringify(listening, 2) + "\n")
     try:
         server.serve_forever()

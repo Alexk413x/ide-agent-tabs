@@ -1,8 +1,9 @@
 """The connector's on switch. It is off until the person turns it on, in their own terminal, with a typed yes.
 
 The connector is reachable from the public internet once Funnel publishes it, so it never runs by default.
-`connector enable` writes connector/enabled.json after the person types yes at a real console; nothing an agent
-runs can answer that prompt. `connector serve` refuses to start while the switch is off, and the running server
+`connector enable` writes connector/enabled.json after the person types yes at a console. That stops an agent that
+runs commands the usual way, but it is a speed bump, not a lock: a program running as the same user can fake a
+console or write the file itself. `connector serve` refuses to start while the switch is off, and the running server
 reads the switch on every request, so `connector disable` closes it at once.
 """
 
@@ -23,6 +24,7 @@ WARNING = (
     "a pairing code from this machine to connect. A connected Claude can list and message the agent sessions on",
     "this machine and on every machine of your hub, and those agents can run commands.",
     "",
+    "Type yes only if you are the one at this keyboard and you asked for this.",
     "Turn it off any time with: agent-tabs connector disable",
 )
 

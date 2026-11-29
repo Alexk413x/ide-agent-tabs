@@ -170,14 +170,14 @@ class AuthServer:
                 data = None
         if not isinstance(data, dict):
             data = {}
-        for key in ("clients", "access", "refresh", "used"):
+        for key in ("clients", "access", "refresh", "used", "dropped"):
             if not isinstance(data.get(key), dict):
                 data[key] = {}
         return data
 
     def _save(self, data: dict[str, Any]) -> None:
         now = self._now()
-        for key in ("access", "refresh", "used"):
+        for key in ("access", "refresh", "used", "dropped"):
             data[key] = {k: v for k, v in data[key].items() if isinstance(v, dict) and _number(v.get("expires")) > now}
         data["clients"] = {k: v for k, v in data["clients"].items() if isinstance(v, dict) and self._client_kept(v, now)}
         write_atomically(self._state_path(), stringify(data))
@@ -193,7 +193,8 @@ class AuthServer:
 
     # Registration (RFC 7591)
 
-    def register(self, metadata: Any) -> dict[str, Any]:
+    def check_registration(self, metadata: Any) -> list[str]:
+        """Validate a registration without storing anything, so a bad one costs nothing. Returns its redirect URIs."""
         if not isinstance(metadata, dict):
             raise AuthError("invalid_client_metadata", "send a JSON object")
         uris = metadata.get("redirect_uris")
@@ -204,6 +205,10 @@ class AuthServer:
         method = metadata.get("token_endpoint_auth_method", "none")
         if method != "none":
             raise AuthError("invalid_client_metadata", "token_endpoint_auth_method must be none")
+        return [str(u) for u in uris]
+
+    def register(self, metadata: Any) -> dict[str, Any]:
+        uris = self.check_registration(metadata)
         name = metadata.get("client_name")
         name = name[:MAX_NAME_CHARS] if isinstance(name, str) else "client"
         with self._locked():
@@ -398,6 +403,8 @@ class AuthServer:
             return
         for key in ("access", "refresh"):
             data[key] = {k: v for k, v in data[key].items() if v.get("family") != family}
+        # A refresh of the same grant that is racing this one must not write fresh tokens after it ends.
+        data["dropped"][family] = {"expires": self._now() + REFRESH_TTL_S}
 
     def _issue(self, client_id: str, family: str) -> dict[str, Any]:
         access = secrets.token_urlsafe(32)
@@ -408,6 +415,8 @@ class AuthServer:
             if not isinstance(client, dict) or client.get("paired") is not True:
                 # The client was revoked after its code was issued, possibly by `revoke` in another process.
                 raise AuthError("invalid_grant", "this client is no longer connected")
+            if family in data["dropped"]:
+                raise AuthError("invalid_grant", "the refresh token was already used; the connection was revoked")
             now = self._now()
             data["access"][_digest(access)] = {"client": client_id, "family": family, "expires": now + ACCESS_TTL_S}
             data["refresh"][_digest(refresh)] = {"client": client_id, "family": family, "expires": now + REFRESH_TTL_S}
@@ -433,6 +442,8 @@ class AuthServer:
             data["clients"] = {}
             self._codes = {}
             self._save(data)
+        # A pairing code shown before the revoke must not connect anyone after it.
+        remove_file(os.path.join(connector_dir(self.home), PAIRING_FILE))
         return count
 
 

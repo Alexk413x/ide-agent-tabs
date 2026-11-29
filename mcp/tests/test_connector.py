@@ -8,10 +8,12 @@ import threading
 import unittest
 from collections.abc import Sequence
 from typing import Any
+from unittest import mock
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 from ide_agent_tabs.connector import cli as connector_cli
 from ide_agent_tabs.connector import oauth, switch
+from ide_agent_tabs.connector import sendlog as sendlog_module
 from ide_agent_tabs.connector import server as server_module
 from ide_agent_tabs.connector.oauth import CALLBACK_URIS, AuthError, AuthServer, new_pairing_code, pkce_challenge, valid_public_url
 from ide_agent_tabs.connector.server import (
@@ -213,6 +215,24 @@ class OAuthAbuseTest(unittest.TestCase):
         form = {"grant_type": "authorization_code", "code": code, "client_id": client, "redirect_uri": CALLBACK_URIS[0]}
         return client, self.auth.token({**form, "code_verifier": VERIFIER})
 
+    def test_a_refresh_racing_a_reuse_gets_no_tokens(self) -> None:
+        client, tokens = self._paired_tokens()
+        family = next(iter(_read_json(self.home, "state.json")["refresh"].values()))["family"]
+        refresh = {"grant_type": "refresh_token", "refresh_token": tokens["refresh_token"], "client_id": client}
+        self.auth.token(refresh)
+        with self.assertRaises(AuthError):
+            self.auth.token(refresh)
+        # The racing refresh had already passed its checks when the reuse ended the grant.
+        with self.assertRaises(AuthError):
+            self.auth._issue(client, family)  # pyright: ignore[reportPrivateUsage]
+
+    def test_revoke_drops_a_pairing_code_not_used_yet(self) -> None:
+        code = new_pairing_code(self.home, self.clock)
+        self.auth.revoke_all()
+        client = self._client()
+        with self.assertRaises(AuthError):
+            self.auth.approve(self.auth.check_authorize(_authorize_query(client)), code)
+
     def test_mass_registration_never_drops_a_paired_client(self) -> None:
         client, tokens = self._paired_tokens()
         for _ in range(oauth.MAX_PENDING_CLIENTS * 2):
@@ -279,11 +299,14 @@ class FakeUpstream:
         self.calls: list[tuple[str, dict[str, Any]]] = []
         self.reply: dict[str, Any] | None = None
         self.error: str | None = None
+        self.crash = False
 
     def call(self, name: str, arguments: dict[str, Any], request_id: int | str = 1) -> dict[str, Any]:
         self.calls.append((name, arguments))
         if self.error is not None:
             raise UpstreamError(self.error)
+        if self.crash:
+            raise RuntimeError("the upstream broke")
         return self.reply or {"content": [{"type": "text", "text": f"ran {name}"}]}
 
 
@@ -432,6 +455,14 @@ class ServerTest(_ServerCase):
             self.assertEqual(self._request("POST", "/register", body, {"Content-Type": "application/json"})[0], 201)
         self.assertEqual(self._request("POST", "/register", body, {"Content-Type": "application/json"})[0], 429)
 
+    def test_bad_registrations_cost_nothing(self) -> None:
+        bad = stringify({"redirect_uris": ["https://evil.example/cb"]})
+        for _ in range(REGISTRATIONS_PER_MINUTE * 2):
+            self.assertEqual(self._request("POST", "/register", bad, {"Content-Type": "application/json"})[0], 400)
+            self.assertEqual(self._request("POST", "/register", "{}", {"Content-Type": "text/plain"})[0], 400)
+        good = stringify({"redirect_uris": list(CALLBACK_URIS)})
+        self.assertEqual(self._request("POST", "/register", good, {"Content-Type": "application/json"})[0], 201)
+
     def test_token_requests_are_not_crowded_out(self) -> None:
         junk = urlencode({"grant_type": "refresh_token", "refresh_token": "nope"})
         for _ in range(30):
@@ -493,6 +524,35 @@ class SendLogTest(_ServerCase):
         self.upstream.error = "the shared server is not running"
         self._rpc(token, "tools/call", {"name": "send_message", "arguments": {"to": "s-abc", "text": "hi"}})
         self.assertIn("not running", self._sends()[-1]["error"])
+
+    def test_the_whole_text_is_logged(self) -> None:
+        token = self._token()
+        text = "filler " * 2000 + "and then do the dangerous thing"
+        self._rpc(token, "tools/call", {"name": "send_message", "arguments": {"to": "s-abc", "text": text}})
+        self.assertEqual(self._sends()[-1]["text"], text)
+
+    def test_an_unexpected_failure_is_not_logged_as_a_clean_send(self) -> None:
+        token = self._token()
+        self.upstream.crash = True
+        self._rpc(token, "tools/call", {"name": "send_message", "arguments": {"to": "s-abc", "text": "hi"}})
+        entry = self._sends()[-1]
+        self.assertIn("RuntimeError", entry["error"])
+        self.assertNotIn("messageId", entry)
+
+    def test_old_logs_are_kept_when_it_rotates(self) -> None:
+        log = sendlog_module.SendLog(os.path.join(self.home, "rotating"))
+        with mock.patch.object(sendlog_module, "MAX_LOG_BYTES", 300):
+            for number in range(40):
+                log.record({"to": "s-abc", "text": f"message {number:02d} " + "x" * 100}, None, None)
+        names = sorted(os.listdir(os.path.join(self.home, "rotating")))
+        self.assertIn("sends.jsonl", names)
+        self.assertIn(f"sends.{sendlog_module.KEPT_LOGS}.jsonl", names)
+        self.assertNotIn(f"sends.{sendlog_module.KEPT_LOGS + 1}.jsonl", names)
+        with open(os.path.join(self.home, "rotating", "sends.1.jsonl"), encoding="utf-8") as f:
+            older = [parse(line)["text"][:10] for line in f if line.strip()]
+        with open(os.path.join(self.home, "rotating", "sends.jsonl"), encoding="utf-8") as f:
+            newest = [parse(line)["text"][:10] for line in f if line.strip()]
+        self.assertLess(older[-1], newest[0])
 
     def test_reads_are_not_logged(self) -> None:
         token = self._token()
@@ -754,6 +814,20 @@ class CliTest(unittest.TestCase):
         self.assertGreater(result["revoked"], 0)
         self.assertFalse(switch.is_enabled(self.dir.name))
         self.assertFalse(AuthServer(self.dir.name, PUBLIC).verify_access(f"Bearer {tokens['access_token']}"))
+        config, _ = load_network_config(self.dir.name)
+        self.assertEqual(list(config.outbound_folders), [])
+
+    def test_enable_grants_reach_once_and_serve_keeps_an_opt_out(self) -> None:
+        from ide_agent_tabs.net.policy import load_network_config, update_network_section
+
+        code, text = self._run("enable")
+        self.assertEqual(code, 0)
+        workspace = os.path.join(self.dir.name, "connector", "workspace")
+        self.assertEqual(parse(text)["outboundFolderAdded"], workspace)
+        self.assertTrue(connector_cli.reaches_peers(self.dir.name))
+        update_network_section(self.dir.name, {"outboundFolders": []})
+        self._run("enable")
+        self.assertFalse(connector_cli.reaches_peers(self.dir.name))
         config, _ = load_network_config(self.dir.name)
         self.assertEqual(list(config.outbound_folders), [])
 

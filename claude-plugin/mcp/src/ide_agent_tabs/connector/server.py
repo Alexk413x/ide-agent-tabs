@@ -345,8 +345,10 @@ class _Handler(BaseHTTPRequestHandler):
     # OAuth
 
     def _register(self) -> None:
-        if not self.app.register_window.allow():
-            self._json(429, {"error": "slow_down"})
+        # Only a registration that would succeed spends from the bucket, so junk can't keep the person from connecting.
+        content_type = (self.headers.get("content-type") or "").split(";", 1)[0].strip().lower()
+        if content_type != "application/json":
+            self._json(400, {"error": "invalid_client_metadata", "error_description": "send application/json"})
             return
         body = self._body(MAX_FORM_BYTES)
         if body is None:
@@ -357,6 +359,10 @@ class _Handler(BaseHTTPRequestHandler):
             self._json(400, {"error": "invalid_client_metadata", "error_description": "not JSON"})
             return
         try:
+            self.app.auth.check_registration(metadata)
+            if not self.app.register_window.allow():
+                self._json(429, {"error": "slow_down"})
+                return
             self._json(201, self.app.auth.register(metadata))
         except AuthError as e:
             self._auth_error(e)
@@ -489,6 +495,10 @@ class _Handler(BaseHTTPRequestHandler):
             except UpstreamError as e:
                 failure = str(e)
                 return _tool_error(failure)
+            except Exception as e:  # noqa: BLE001 - an unexpected failure answers the call and reaches the send log as one
+                failure = f"{type(e).__name__}: {e}"
+                self.app.log(f"connector: {name} failed: {failure}")
+                return _tool_error("the connector hit an unexpected error; the call did not go through")
             finally:
                 if waiting:
                     self.app.waits.release()
