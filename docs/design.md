@@ -3641,7 +3641,11 @@ launch plan, and the request can't name a permission mode.
   it (`shared/socket_owner.py`). On Linux the server finds the connection's inode in `/proc/net/tcp` or
   `tcp6` by its two ports, then the process whose `/proc/<pid>/fd` holds `socket:[<inode>]`, reading the
   pid the headers name first. On Windows `GetExtendedTcpTable` with `TCP_TABLE_OWNER_PID_ALL` names the
-  owning pid. On macOS the server asks libproc, the pid the headers name first and then every pid from
+  owning pid. The server reads the table of the client's address family first and the other only on a miss,
+  and compares each row's raw fields without building a row. Lookups that wait while one table is read
+  share the next read: a lookup uses only a read that began after the lookup did, because its connection
+  was open by then, and a connection missing from a shared read is checked against a read of its own. With
+  40 lookups at once, 1,000 lookups took 0.73 s against 4.75 s before. On macOS the server asks libproc, the pid the headers name first and then every pid from
   `proc_listallpids`, for each process's socket descriptors (`proc_pidinfo` with `PROC_PIDLISTFDS`) and
   each one's `socket_fdinfo` (`proc_pidfdinfo` with `PROC_PIDFDSOCKETINFO`), and takes the process
   whose TCP socket has the client's address and port as its local end and the server's as its foreign
