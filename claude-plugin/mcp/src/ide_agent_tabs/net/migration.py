@@ -83,7 +83,9 @@ def default_folders(peers: Sequence[PeerGrant], user_home: str, session_folder: 
         local = _local_folder(os.path.abspath(source))
         if local is None:
             continue
-        chosen = _local_folder(default_member_folder(local, user_home))
+        # A grant or session at the home folder or a root gives no default, since sharing it would be far too wide.
+        default = default_member_folder(local, user_home)
+        chosen = None if default is None else _local_folder(default)
         if chosen is not None and not any(os.path.normcase(chosen) == os.path.normcase(seen) for seen in found):
             found.append(chosen)
     return found

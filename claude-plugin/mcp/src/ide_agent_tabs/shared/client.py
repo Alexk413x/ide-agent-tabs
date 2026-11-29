@@ -11,7 +11,7 @@ from typing import Any, NamedTuple
 
 from ..jsjson import is_number, js_ordered, parse, stringify
 from ..version import compare_versions
-from .state import SERVICE, ServerState, read_state, read_token
+from .state import HEADER_CHALLENGE, PROOF_SINCE, SERVICE, ServerState, new_token, proof_matches, read_state, read_token
 
 HEALTH_TIMEOUT_MS = 1_000
 POLL_S = 0.05
@@ -27,9 +27,12 @@ class Reply(NamedTuple):
     body: str
 
 
+# challenge is the random value this probe sent, and proof the server's answer to it, kept out of health.
 class Probe(NamedTuple):
     kind: str
     health: dict[str, Any] | None = None
+    challenge: str = ""
+    proof: str = ""
 
 
 @functools.cache
@@ -112,13 +115,20 @@ def _read_reply(sock: socket.socket) -> Reply:
 # http.client pulls in the email package and ssl, which doubles the headers helper's start-up; these requests
 # go only to loopback servers that answer with a Content-Length.
 def request(
-    port: int, method: str, route: str, token: str | None = None, timeout_ms: float = HEALTH_TIMEOUT_MS, payload: str = ""
+    port: int,
+    method: str,
+    route: str,
+    token: str | None = None,
+    timeout_ms: float = HEALTH_TIMEOUT_MS,
+    payload: str = "",
+    headers: Mapping[str, str] | None = None,
 ) -> Reply | None:
     timeout_s = timeout_ms / 1000
     body = payload.encode("utf-8")
     lines = [f"{method} {route} HTTP/1.1", f"Host: 127.0.0.1:{port}", f"Content-Length: {len(body)}", "Connection: close"]
     if token:
         lines.append(f"Authorization: Bearer {token}")
+    lines.extend(f"{name}: {value}" for name, value in (headers or {}).items())
     if payload != "":
         lines.append("Content-Type: application/json")
     try:
@@ -137,7 +147,8 @@ def request(
 
 
 def probe(port: int, timeout_ms: float = HEALTH_TIMEOUT_MS) -> Probe:
-    reply = request(port, "GET", "/health", None, timeout_ms)
+    challenge = new_token()
+    reply = request(port, "GET", "/health", None, timeout_ms, headers={HEADER_CHALLENGE: challenge})
     if reply is None:
         return Probe("free")
     try:
@@ -151,7 +162,8 @@ def probe(port: int, timeout_ms: float = HEALTH_TIMEOUT_MS) -> Probe:
         and is_number(health.get("pid"))
         and isinstance(health.get("version"), str)
     ):
-        return Probe("ours", js_ordered(health))
+        proof = health.pop("proof", "")
+        return Probe("ours", js_ordered(health), challenge, proof if isinstance(proof, str) else "")
     return Probe("other")
 
 
@@ -159,11 +171,36 @@ def answers_health(port: int, timeout_ms: float = HEALTH_TIMEOUT_MS) -> bool:
     return probe(port, timeout_ms).kind == "ours"
 
 
-def verified_state(home: str, port: int, health: dict[str, Any]) -> ServerState | None:
+def _matching_state(home: str, port: int, health: dict[str, Any]) -> ServerState | None:
     state = read_state(home, port)
     if state is None or state.pid != health.get("pid") or health.get("port") != port or isinstance(health.get("port"), bool):
         return None
     return state
+
+
+# Any local process can bind the port once the server is gone and answer /health with the pid in the state file,
+# so a holder counts as this user's server only when it also answers this probe's challenge with the proof that
+# needs the token. Only such a server gets the token.
+def verified_state(home: str, port: int, found: Probe) -> ServerState | None:
+    if found.kind != "ours" or found.health is None:
+        return None
+    state = _matching_state(home, port, found.health)
+    token = read_token(home)
+    if state is None or token is None or state.pid != int(state.pid):
+        return None
+    return state if proof_matches(token, port, int(state.pid), found.challenge, found.proof) else None
+
+
+# A server older than the proof answers no challenge, so to replace or stop one after an update its pid and port
+# matching the state file must do. It gets only that file's shutdown token, which stops only the server that wrote
+# the file and is no key to anything else, so a program squatting on the port gains nothing from it.
+def stoppable_state(home: str, port: int, found: Probe) -> ServerState | None:
+    proven = verified_state(home, port, found)
+    if proven is not None or found.kind != "ours" or found.health is None or found.proof:
+        return proven
+    if compare_versions(str(found.health.get("version")), PROOF_SINCE) >= 0:
+        return None
+    return _matching_state(home, port, found.health)
 
 
 def stop_server(home: str, port: int, wait_ms: float = STOP_WAIT_MS) -> dict[str, Any]:
@@ -172,7 +209,7 @@ def stop_server(home: str, port: int, wait_ms: float = STOP_WAIT_MS) -> dict[str
         return {"stopped": False, "problem": f"nothing listens on port {port}"}
     if found.kind == "other" or found.health is None:
         return {"stopped": False, "problem": f"port {port} belongs to another program"}
-    state = verified_state(home, port, found.health)
+    state = stoppable_state(home, port, found)
     if state is None:
         return {"stopped": False, "pid": found.health.get("pid"), "problem": f"the server on port {port} matches no state file in {home}"}
     reply = request(port, "POST", "/shutdown", state.shutdown_token)
@@ -187,8 +224,8 @@ def stop_server(home: str, port: int, wait_ms: float = STOP_WAIT_MS) -> dict[str
     return {"stopped": False, "pid": state.pid, "problem": f"the server still listens on port {port} after {wait_ms / 1000:g} s"}
 
 
-def verified_token(home: str, port: int, health: dict[str, Any]) -> str | None:
-    return None if verified_state(home, port, health) is None else read_token(home)
+def verified_token(home: str, port: int, found: Probe) -> str | None:
+    return None if verified_state(home, port, found) is None else read_token(home)
 
 
 def server_command(launcher: str, port: int, python: str | None = None) -> list[str]:
@@ -243,7 +280,7 @@ def ensure_server(
         health = None if other else found.health
         stale = health is not None and compare_versions(str(health.get("version")), version) < 0
         if health is not None and not stale:
-            token = verified_token(home, port, health)
+            token = verified_token(home, port, found)
             if token is not None:
                 return Ensured(started, health, token)
         if not started and (found.kind == "free" or stale):
@@ -251,13 +288,16 @@ def ensure_server(
             started = True
         if time.monotonic() >= deadline:
             if health is not None:
-                token = verified_token(home, port, health)
+                token = verified_token(home, port, found)
                 if token is not None:
                     return Ensured(started, health, token)
                 return Ensured(
                     started,
                     health,
-                    problem=f"the Agent Tabs server on port {port} (pid {health.get('pid')}) matches no state file in {home}",
+                    problem=(
+                        f"the Agent Tabs server on port {port} (pid {health.get('pid')}) matches no state file in {home} "
+                        "or gives no proof that it is this user's server"
+                    ),
                 )
             return Ensured(started, problem=f"the Agent Tabs server did not start on port {port} within {wait_ms / 1000:g} s")
         time.sleep(POLL_S)
@@ -272,7 +312,7 @@ def notify_end(home: str, port: int, pid: int) -> bool:
     found = probe(port)
     if found.kind != "ours" or found.health is None:
         return False
-    token = verified_token(home, port, found.health)
+    token = verified_token(home, port, found)
     if token is None:
         return False
     reply = request(port, "POST", "/end", token, HEALTH_TIMEOUT_MS, stringify({"pid": pid}))

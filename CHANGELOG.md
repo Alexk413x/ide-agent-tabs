@@ -14,6 +14,18 @@ These changes ship with the next plugin version.
   opened. Before, a session a peer started could read the local token, call the server without a pid
   header, claim any folder, and be treated as local, which let it call other machines. Other platforms
   keep the header-based check.
+- The headers helper, the `SessionStart` hook and the listener send the local token or the ingress
+  credential only to a shared server that proves it can read this user's token file: `/health`
+  answers a random challenge with an HMAC of the challenge, port and pid keyed by the token. Before,
+  any local process that bound the port after the server stopped could answer `/health` with the pid
+  in the state file and receive either one. A server from 0.14.6 or earlier answers no challenge; a
+  newer build and `server stop` still replace or stop it with only its own shutdown token.
+- The default member folder is never the home folder, a folder that holds it, a drive root, `/`, or a
+  top-level system, users or mount folder such as `/usr`, `/tmp` or `/mnt`. When no narrower folder
+  fits, as for a session at the home folder, `net discoverable on`, `net hub join`, `net hub create`
+  and the 0.13.0 migration set no member or outbound folder and say how to add one. Before, a session
+  at the home folder or a root shared that whole folder with every hub member. `net folders add`
+  refuses such a member folder, and `net folders` warns about one already listed.
 
 ## 0.14.6
 

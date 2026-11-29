@@ -170,6 +170,20 @@ class SingleMachineTest(MigrationCase):
         self.migrator().start(self.a, self.folder)
         self.assertEqual(load_network_config(self.a)[0].member_folders, (os.path.join(self.user_home, "code"),))
 
+    def test_a_grant_or_session_at_the_home_folder_sets_no_folder(self) -> None:
+        pin(self.a, self.b, "bravo", folder=self.user_home)
+        write_config(self.a, network="lan", bind="192.168.1.10")
+        self.migrator().start(self.a)
+        config, _ = load_network_config(self.a)
+        self.assertEqual((config.member_folders, config.outbound_folders), ((), ()))
+
+    def test_a_session_at_the_home_folder_is_no_fallback(self) -> None:
+        pin(self.a, self.b, "bravo")
+        write_config(self.a, network="lan", bind="192.168.1.10")
+        self.migrator().start(self.a, self.user_home)
+        config, _ = load_network_config(self.a)
+        self.assertEqual((config.member_folders, config.outbound_folders), ((), ()))
+
     def test_no_default_is_invented_without_a_folder_source(self) -> None:
         pin(self.a, self.b, "bravo")
         write_config(self.a, network="lan", bind="192.168.1.10")

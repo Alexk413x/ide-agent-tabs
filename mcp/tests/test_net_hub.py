@@ -9,7 +9,7 @@ from typing import Any
 from ide_agent_tabs.clock import now_ms
 from ide_agent_tabs.net import cli
 from ide_agent_tabs.net.client import peer_cert_path, peers_dir
-from ide_agent_tabs.net.hub import default_member_folder
+from ide_agent_tabs.net.hub import default_member_folder, wide_folder_problem
 from ide_agent_tabs.net.listener import log_file
 from ide_agent_tabs.net.outbound import OFFLINE_AFTER_MS
 from ide_agent_tabs.net.policy import Hub, PeerGrant, Policy, load_network_config, load_policy, policy_path, save_policy
@@ -26,7 +26,7 @@ DEVICE_C = "CCCCCCC-DDDDDDD-EEEEEEE-FFFFFFF-GGGGGGG-HHHHHHH-AAAAAAA-BBBBBBB"
 
 
 class DefaultMemberFolderTest(unittest.TestCase):
-    def check(self, session: str, home: str, expected: str) -> None:
+    def check(self, session: str, home: str, expected: str | None) -> None:
         self.assertEqual(default_member_folder(session, home), expected, f"{session} with home {home}")
 
     def test_windows_paths_give_the_folder_below_the_drive_root(self) -> None:
@@ -42,42 +42,87 @@ class DefaultMemberFolderTest(unittest.TestCase):
         self.check("C:\\Users\\me\\code\\x\\y\\z", "C:\\Users\\me", "C:\\Users\\me\\code")
         self.check("/home/me/dev/x", "/home/me", "/home/me/dev")
         self.check("/Users/me/Documents/x", "/Users/me", "/Users/me/Documents")
+        self.check("/root/x/y", "/root", "/root/x")
 
     def test_posix_paths_give_the_folder_below_the_root(self) -> None:
         self.check("/srv/work/x", "/home/me", "/srv")
         self.check("/work/a/b", "/home/me", "/work")
         self.check("/work", "/home/me", "/work")
-        self.check("/mnt/data/projects/x", "/root", "/mnt")
 
-    def test_the_home_folder_itself_gives_the_session_folder(self) -> None:
-        self.check("C:\\Users\\me", "C:\\Users\\me", "C:\\Users\\me")
-        self.check("/home/me", "/home/me", "/home/me")
-        self.check("/root", "/root", "/root")
+    def test_the_home_folder_itself_gives_no_default(self) -> None:
+        self.check("C:\\Users\\me", "C:\\Users\\me", None)
+        self.check("c:\\users\\ME\\", "C:\\Users\\me", None)
+        self.check("/home/me", "/home/me", None)
+        self.check("/home/me/", "/home/me", None)
+        self.check("/root", "/root", None)
 
-    def test_a_drive_root_or_slash_gives_the_session_folder(self) -> None:
-        self.check("C:\\", "C:\\Users\\me", "C:\\")
-        self.check("c:/", "C:\\Users\\me", "c:\\")
-        self.check("/", "/home/me", "/")
+    def test_a_drive_root_or_slash_gives_no_default(self) -> None:
+        for session, home in (("C:\\", "C:\\Users\\me"), ("c:/", "C:\\Users\\me"), ("D:\\", "C:\\Users\\me"), ("/", "/home/me"), ("/", "")):
+            with self.subTest(session):
+                self.check(session, home, None)
 
-    def test_a_folder_that_contains_the_home_folder_gives_the_session_folder(self) -> None:
+    def test_a_folder_that_holds_the_home_folder_gives_no_default(self) -> None:
+        self.check("C:\\Users", "C:\\Users\\me", None)
+        self.check("/home", "/home/me", None)
+        self.check("/Users", "/Users/me", None)
+        self.check("/data", "/data/people/me", None)
+        self.check("/data/people", "/data/people/me", None)
+
+    def test_a_folder_beside_the_home_folder_gives_only_a_deeper_session_folder(self) -> None:
         self.check("C:\\Users\\other\\x", "C:\\Users\\me", "C:\\Users\\other\\x")
-        self.check("C:\\Users", "C:\\Users\\me", "C:\\Users")
         self.check("/home/other/x", "/home/me", "/home/other/x")
-        self.check("/home", "/home/me", "/home")
+        self.check("C:\\Users\\Public", "C:\\Users\\me", None)
+        self.check("/home/other", "/home/me", None)
+        self.check("/Users/Shared", "/Users/me", None)
 
-    def test_system_folders_give_the_session_folder(self) -> None:
+    def test_deep_system_folders_give_the_session_folder(self) -> None:
         for session in (
             "C:\\Windows\\System32\\x",
             "C:\\Program Files\\App\\x",
-            "C:\\Program Files (x86)\\App",
             "C:\\ProgramData\\x\\y",
-            "c:\\WINDOWS\\Temp",
+            "c:\\WINDOWS\\Temp\\x",
         ):
             with self.subTest(session):
                 self.check(session, "C:\\Users\\me", session)
-        for session in ("/usr/local/src/x", "/etc/x", "/bin/x", "/sbin/x", "/var/lib/x", "/System/Library/x", "/Library/x/y", "/opt/x/y"):
+        for session in (
+            "/usr/local/src/x",
+            "/etc/x/y",
+            "/var/lib/x",
+            "/System/Library/x",
+            "/Library/x/y",
+            "/opt/x/y",
+            "/mnt/data/projects",
+            "/tmp/a/b",
+        ):
             with self.subTest(session):
                 self.check(session, "/home/me", session)
+
+    def test_system_folders_and_folders_just_below_them_give_no_default(self) -> None:
+        for session in ("C:\\Windows", "C:\\Windows\\System32", "C:\\Program Files (x86)\\App", "C:\\ProgramData", "c:\\WINDOWS\\Temp"):
+            with self.subTest(session):
+                self.check(session, "C:\\Users\\me", None)
+        for session in (
+            "/usr",
+            "/usr/local",
+            "/etc/x",
+            "/bin/x",
+            "/sbin",
+            "/var/lib",
+            "/tmp",
+            "/tmp/x",
+            "/opt/x",
+            "/mnt/data",
+            "/Volumes/Disk",
+            "/media/usb",
+        ):
+            with self.subTest(session):
+                self.check(session, "/home/me", None)
+
+    def test_a_folder_that_holds_every_users_home_gives_no_default_without_a_home(self) -> None:
+        self.check("C:\\Users\\bob", "", None)
+        self.check("/home/bob", "", None)
+        self.check("C:\\Users\\bob\\code", "", "C:\\Users\\bob\\code")
+        self.check("/home/bob/code", "", "/home/bob/code")
 
     def test_system_names_only_count_for_their_own_style_of_path(self) -> None:
         self.check("C:\\opt\\x", "C:\\Users\\me", "C:\\opt")
@@ -95,13 +140,65 @@ class DefaultMemberFolderTest(unittest.TestCase):
         self.check("C:\\Projects\\a\\..\\X\\", "C:\\Users\\me", "C:\\Projects")
         self.check("C:/Projects/X", "C:\\Users\\me", "C:\\Projects")
         self.check("/srv//work/./x/", "/home/me", "/srv")
+        self.check("/home/me/code/..", "/home/me", None)
 
     def test_an_empty_home_is_ignored(self) -> None:
         self.check("C:\\Projects\\X", "", "C:\\Projects")
         self.check("/srv/x", "", "/srv")
 
     def test_a_home_on_another_drive_is_ignored(self) -> None:
-        self.check("D:\\Users\\me\\x", "C:\\Users\\me", "D:\\Users")
+        self.check("D:\\Data\\me\\x", "C:\\Data\\me", "D:\\Data")
+        self.check("D:\\Users\\me\\x", "C:\\Users\\me", "D:\\Users\\me\\x")
+
+    def test_no_default_is_ever_too_wide(self) -> None:
+        cases = [
+            ("C:\\Users\\me\\a\\b", "C:\\Users\\me"),
+            ("C:\\Windows\\a\\b", "C:\\Users\\me"),
+            ("C:\\Users\\x\\y", "C:\\Users\\me"),
+            ("/home/me/a/b", "/home/me"),
+            ("/usr/a/b", "/home/me"),
+            ("/srv/a/b", "/srv/me"),
+        ]
+        for session, home in cases:
+            with self.subTest(session):
+                found = default_member_folder(session, home)
+                self.assertIsNotNone(found)
+                self.assertIsNone(wide_folder_problem(found or "", home))
+
+
+class WideFolderProblemTest(unittest.TestCase):
+    def test_roots_home_folders_that_hold_home_and_system_folders_are_too_wide(self) -> None:
+        cases = [
+            ("C:\\", "C:\\Users\\me", "it is a drive root or /"),
+            ("d:/", "C:\\Users\\me", "it is a drive root or /"),
+            ("/", "/home/me", "it is a drive root or /"),
+            ("C:\\Users\\ME", "C:\\Users\\me", "it is the home folder"),
+            ("/home/me/", "/home/me", "it is the home folder"),
+            ("C:\\Users", "C:\\Users\\me", "it holds the home folder"),
+            ("/home", "/home/me", "it holds the home folder"),
+            ("/data", "/data/me", "it holds the home folder"),
+            ("C:\\Program Files", "C:\\Users\\me", "it is a system folder"),
+            ("/usr", "/home/me", "it is a system folder"),
+            ("/tmp", "/home/me", "it is a system folder"),
+        ]
+        for folder, home, problem in cases:
+            with self.subTest(folder):
+                self.assertEqual(wide_folder_problem(folder, home), problem)
+
+    def test_narrow_folders_pass(self) -> None:
+        cases = [
+            ("C:\\Users\\me\\code", "C:\\Users\\me"),
+            ("C:\\Projects", "C:\\Users\\me"),
+            ("D:\\Data", "C:\\Users\\me"),
+            ("/home/me/code", "/home/me"),
+            ("/home/ME", "/home/me"),
+            ("/srv", "/home/me"),
+            ("/usr/local/src", "/home/me"),
+            ("/home/other", "/home/me"),
+        ]
+        for folder, home in cases:
+            with self.subTest(folder):
+                self.assertIsNone(wide_folder_problem(folder, home))
 
 
 class HubCase(unittest.TestCase):
@@ -214,11 +311,28 @@ class HubCreateTest(HubCase):
         config, _ = load_network_config(self.home)
         self.assertEqual(config.member_folders, (os.path.join(self.user_home, "work"),))
 
-    def test_a_session_at_the_home_folder_gets_the_home_folder_itself(self) -> None:
+    def test_a_session_at_the_home_folder_sets_no_folder_and_says_how_to_name_one(self) -> None:
         self.session_cwd = self.user_home
         self.assertEqual(self.h.run("hub", "create"), 0, self.h.errors)
         config, _ = load_network_config(self.home)
-        self.assertEqual(config.member_folders, (self.user_home,))
+        self.assertEqual((config.member_folders, config.outbound_folders), ((), ()))
+        self.assertIn("no default member folder was set", self.h.errors)
+        self.assertIn("it is the home folder", self.h.errors)
+        self.assertIn('agent-tabs net folders add "<folder>"', self.h.errors)
+        self.assertIn("member folders: none", self.h.out)
+        self.assertIsNotNone(load_policy(self.home).hub)
+
+    def test_a_session_folder_that_holds_the_home_folder_sets_no_folder(self) -> None:
+        self.assertEqual(self.h.run("hub", "create", "--folder", os.path.dirname(self.user_home)), 0, self.h.errors)
+        config, _ = load_network_config(self.home)
+        self.assertEqual((config.member_folders, config.outbound_folders), ((), ()))
+        self.assertIn("it holds the home folder", self.h.errors)
+
+    def test_a_session_at_the_root_sets_no_folder(self) -> None:
+        self.assertEqual(self.h.run("hub", "create", "--folder", os.path.abspath(os.sep)), 0, self.h.errors)
+        config, _ = load_network_config(self.home)
+        self.assertEqual((config.member_folders, config.outbound_folders), ((), ()))
+        self.assertIn("it is a drive root or /", self.h.errors)
 
     def test_a_missing_folder_or_a_file_is_refused_and_nothing_changes(self) -> None:
         self.assertEqual(self.h.run("hub", "create", "--folder", os.path.join(self.root, "missing")), 1)
@@ -374,6 +488,38 @@ class FoldersTest(HubCase):
         self.h.out.clear()
         self.assertEqual(self.h.run("folders", "--outbound"), 0)
         self.assertEqual(self.h.out, [f"outbound folders: {self.session}"])
+
+    def test_add_refuses_the_home_folder_a_folder_that_holds_it_and_the_root(self) -> None:
+        cases = (
+            (self.user_home, "it is the home folder"),
+            (os.path.dirname(self.user_home), "it holds the home folder"),
+            (os.path.abspath(os.sep), "it is a drive root or /"),
+        )
+        for path, problem in cases:
+            with self.subTest(path):
+                self.assertEqual(self.h.run("folders", "add", path), 1)
+                self.assertIn(f"{os.path.realpath(path)} is too wide to share with the hub ({problem})", self.h.errors)
+        self.assertFalse(os.path.exists(os.path.join(self.home, "config.json")))
+
+    def test_add_checks_the_real_path_of_the_home_folder(self) -> None:
+        link = os.path.join(self.root, "home-link")
+        try:
+            os.symlink(self.user_home, link, target_is_directory=True)
+        except (OSError, NotImplementedError):
+            self.skipTest("symbolic links are not available")
+        linked = self.harness(user_home=link)
+        self.assertEqual(linked.run("folders", "add", os.path.realpath(self.user_home)), 1)
+        self.assertIn("it is the home folder", linked.errors)
+
+    def test_an_outbound_folder_may_be_the_home_folder(self) -> None:
+        self.assertEqual(self.h.run("folders", "add", self.user_home, "--outbound"), 0, self.h.errors)
+        self.assertEqual(load_network_config(self.home)[0].outbound_folders, (os.path.realpath(self.user_home),))
+
+    def test_the_view_warns_about_a_member_folder_that_is_too_wide(self) -> None:
+        self.write_config(memberFolders=[self.user_home, self.code])
+        self.assertEqual(self.h.run("folders"), 0)
+        self.assertIn(f"the member folder {self.user_home} is too wide to share with the hub (it is the home folder)", self.h.errors)
+        self.assertNotIn(f"the member folder {self.code} ", self.h.errors)
 
     def test_outbound_add_and_remove_change_only_the_outbound_folders(self) -> None:
         first, second = self.make("a"), self.make("b")
