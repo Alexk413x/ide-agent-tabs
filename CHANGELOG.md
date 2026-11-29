@@ -34,10 +34,12 @@ Bundled VS Code package 0.1.38. These changes ship with the next plugin version.
 
 ### Added
 
-- `agent-tabs connector serve|pair|revoke`, phase 1 of a Claude Duet connector. It is a remote MCP
-  server with built-in OAuth and a pairing code that lists and messages sessions through the local
-  shared server. It answers only Anthropic's published outbound addresses, apart from the pairing page.
-  Nothing starts it yet. See "Claude Duet connector" in `docs/design.md`.
+- `agent-tabs connector enable|disable|status|serve|pair|revoke`, phase 1 of a Claude Duet connector. It
+  is a remote MCP server with built-in OAuth and a pairing code that lists and messages sessions through
+  the local shared server. It is off until you run `connector enable` in your own terminal and type yes,
+  and `connector disable` closes it at once. It answers only Anthropic's published outbound addresses,
+  apart from the pairing page, and logs every message it sends to `connector/sends.jsonl`. Nothing
+  starts it yet. See "Claude Duet connector" in `docs/design.md`.
 
 ## 0.14.5
 

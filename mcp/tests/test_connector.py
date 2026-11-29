@@ -6,11 +6,12 @@ import socket
 import tempfile
 import threading
 import unittest
+from collections.abc import Sequence
 from typing import Any
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 from ide_agent_tabs.connector import cli as connector_cli
-from ide_agent_tabs.connector import oauth
+from ide_agent_tabs.connector import oauth, switch
 from ide_agent_tabs.connector import server as server_module
 from ide_agent_tabs.connector.oauth import CALLBACK_URIS, AuthError, AuthServer, new_pairing_code, pkce_challenge, valid_public_url
 from ide_agent_tabs.connector.server import (
@@ -24,6 +25,7 @@ from ide_agent_tabs.connector.server import (
 )
 from ide_agent_tabs.connector.upstream import CONNECTOR_AGENT, CONNECTOR_CLIENT, WAIT_CAP_S, Upstream, UpstreamError
 from ide_agent_tabs.jsjson import parse, stringify
+from ide_agent_tabs.net.confirm import ConfirmError
 
 PUBLIC = "https://marbles-pc.example.ts.net"
 CLAUDE_IP = "160.79.104.10"
@@ -165,10 +167,28 @@ class OAuthTest(unittest.TestCase):
 
     def test_public_url(self) -> None:
         self.assertEqual(valid_public_url("https://Marbles-PC.example.ts.net/"), "https://marbles-pc.example.ts.net")
-        self.assertEqual(valid_public_url("https://a.ts.net:8443"), "https://a.ts.net:8443")
-        for bad in ("http://a.ts.net", "https://a.ts.net/mcp", "https://a.ts.net:9000", "https://u:p@a.ts.net", "https://a.ts.net?x=1"):
+        self.assertEqual(valid_public_url("https://a.ts.net:443"), "https://a.ts.net")
+        # claude.ai calls connectors on 443 only, so Funnel's other ports would never be reached.
+        for bad in (
+            "http://a.ts.net",
+            "https://a.ts.net/mcp",
+            "https://a.ts.net:8443",
+            "https://a.ts.net:10000",
+            "https://a.ts.net:9000",
+            "https://u:p@a.ts.net",
+            "https://a.ts.net?x=1",
+        ):
             with self.subTest(bad=bad):
                 self.assertIsNone(valid_public_url(bad))
+
+    def test_resource_is_compared_in_canonical_form(self) -> None:
+        client = self.auth.register({"redirect_uris": list(CALLBACK_URIS)})["client_id"]
+        for given in (f"{PUBLIC}/mcp", "HTTPS://Marbles-PC.Example.ts.net/mcp/", f"{PUBLIC}:443/mcp"):
+            with self.subTest(given=given):
+                self.auth.check_authorize(_authorize_query(client, resource=given))
+        for given in (f"{PUBLIC}/other", "https://evil.example/mcp", f"{PUBLIC}/mcp?x=1", f"http://{PUBLIC[8:]}/mcp", f"{PUBLIC}:8443/mcp"):
+            with self.subTest(given=given), self.assertRaises(AuthError):
+                self.auth.check_authorize(_authorize_query(client, resource=given))
 
 
 class OAuthAbuseTest(unittest.TestCase):
@@ -257,16 +277,21 @@ class OAuthAbuseTest(unittest.TestCase):
 class FakeUpstream:
     def __init__(self) -> None:
         self.calls: list[tuple[str, dict[str, Any]]] = []
+        self.reply: dict[str, Any] | None = None
+        self.error: str | None = None
 
     def call(self, name: str, arguments: dict[str, Any], request_id: int | str = 1) -> dict[str, Any]:
         self.calls.append((name, arguments))
-        return {"content": [{"type": "text", "text": f"ran {name}"}]}
+        if self.error is not None:
+            raise UpstreamError(self.error)
+        return self.reply or {"content": [{"type": "text", "text": f"ran {name}"}]}
 
 
 class _ServerCase(unittest.TestCase):
     def setUp(self) -> None:
         self.dir = tempfile.TemporaryDirectory()
         self.home = self.dir.name
+        switch.enable(self.home)
         self.auth = AuthServer(self.home, PUBLIC)
         self.upstream = FakeUpstream()
         self.server = ConnectorServer(0, self.auth, self.upstream)
@@ -443,6 +468,55 @@ class ServerTest(_ServerCase):
         self.assertEqual(reply["error"]["code"], -32022)
 
 
+class SendLogTest(_ServerCase):
+    """Every send through the connector is written down, so the person can see what Duet told their agents."""
+
+    def _sends(self) -> list[dict[str, Any]]:
+        with open(os.path.join(self.home, "connector", "sends.jsonl"), encoding="utf-8") as f:
+            return [parse(line) for line in f if line.strip()]
+
+    def test_a_send_is_logged_with_its_recipient_and_text(self) -> None:
+        token = self._token()
+        self.upstream.reply = {"content": [{"type": "text", "text": '{"id": "m-0123456789abcdef"}'}]}
+        arguments = {"to": "s-abc@xps", "text": "run the tests", "replyTo": "m-fedcba9876543210"}
+        self._rpc(token, "tools/call", {"name": "send_message", "arguments": arguments})
+        entry = self._sends()[-1]
+        self.assertEqual(entry["to"], "s-abc@xps")
+        self.assertEqual(entry["text"], "run the tests")
+        self.assertEqual(entry["replyTo"], "m-fedcba9876543210")
+        self.assertEqual(entry["messageId"], "m-0123456789abcdef")
+        if os.name != "nt":
+            self.assertEqual(os.stat(os.path.join(self.home, "connector", "sends.jsonl")).st_mode & 0o777, 0o600)
+
+    def test_a_failed_send_is_logged_too(self) -> None:
+        token = self._token()
+        self.upstream.error = "the shared server is not running"
+        self._rpc(token, "tools/call", {"name": "send_message", "arguments": {"to": "s-abc", "text": "hi"}})
+        self.assertIn("not running", self._sends()[-1]["error"])
+
+    def test_reads_are_not_logged(self) -> None:
+        token = self._token()
+        self._rpc(token, "tools/call", {"name": "list_sessions", "arguments": {}})
+        self.assertFalse(os.path.exists(os.path.join(self.home, "connector", "sends.jsonl")))
+
+
+class SwitchTest(_ServerCase):
+    def test_a_running_connector_closes_when_turned_off(self) -> None:
+        status, _, _ = self._request("GET", "/.well-known/oauth-authorization-server")
+        self.assertEqual(status, 200)
+        switch.disable(self.home)
+        for method, path in (
+            ("GET", "/.well-known/oauth-authorization-server"),
+            ("GET", "/authorize"),
+            ("POST", "/mcp"),
+            ("POST", "/token"),
+        ):
+            with self.subTest(path=path):
+                status, _, body = self._request(method, path)
+                self.assertEqual(status, 503)
+                self.assertIn("turned off", body)
+
+
 class SourceTest(_ServerCase):
     """Only Anthropic's outbound ranges get past Funnel, except the page the person's own browser opens."""
 
@@ -601,12 +675,99 @@ class CliTest(unittest.TestCase):
     def tearDown(self) -> None:
         self.dir.cleanup()
 
-    def _run(self, *args: str) -> tuple[int, str]:
+    def _run(self, *args: str, answer: bool | None = True, console: bool = True, remote: bool = False) -> tuple[int, str]:
         printed: list[str] = []
-        code = connector_cli.main(list(args), self.env, printed.append)
+        self.asked: list[str] = []
+
+        def confirm(lines: Sequence[str]) -> bool:
+            self.asked.extend(lines)
+            if answer is None:
+                raise ConfirmError("not interactive")
+            return answer
+
+        code = connector_cli.main(
+            list(args), self.env, printed.append, confirm=confirm, console=lambda: console, is_remote=lambda _home: remote
+        )
         return code, "".join(printed)
 
+    def test_the_connector_is_off_until_enabled(self) -> None:
+        self.assertFalse(switch.is_enabled(self.dir.name))
+        for args in (("serve", "--public-url", PUBLIC), ("pair",)):
+            with self.subTest(args=args):
+                code, text = self._run(*args)
+                self.assertEqual(code, 1)
+                self.assertIn("connector enable", parse(text)["error"])
+
+    def test_enable_shows_the_warning_and_needs_a_typed_yes(self) -> None:
+        code, _ = self._run("enable", answer=False)
+        self.assertEqual(code, 1)
+        self.assertFalse(switch.is_enabled(self.dir.name))
+        self.assertIn("public web server", " ".join(self.asked))
+        code, text = self._run("enable")
+        self.assertEqual(code, 0)
+        self.assertTrue(parse(text)["enabled"])
+        self.assertTrue(switch.is_enabled(self.dir.name))
+
+    def test_an_agent_cannot_enable_it(self) -> None:
+        code, text = self._run("enable", answer=None)
+        self.assertEqual(code, 1)
+        self.assertIn("your own terminal", parse(text)["error"])
+        self.assertFalse(switch.is_enabled(self.dir.name))
+
+    def test_a_peer_started_session_cannot_enable_or_pair(self) -> None:
+        for args in (("enable",), ("pair",)):
+            with self.subTest(args=args):
+                code, text = self._run(*args, remote=True)
+                self.assertEqual(code, 1)
+                self.assertIn("another machine", parse(text)["error"])
+                self.assertEqual(self.asked, [])
+        self.assertFalse(switch.is_enabled(self.dir.name))
+
+    def test_pair_needs_a_console(self) -> None:
+        switch.enable(self.dir.name)
+        code, text = self._run("pair", console=False)
+        self.assertEqual(code, 1)
+        self.assertIn("your own terminal", parse(text)["error"])
+
+    def test_disable_turns_it_off_revokes_and_drops_the_folder(self) -> None:
+        from ide_agent_tabs.net.policy import load_network_config
+
+        switch.enable(self.dir.name)
+        connector_cli.reach_peers(self.dir.name)
+        auth = AuthServer(self.dir.name, PUBLIC)
+        client = auth.register({"redirect_uris": list(CALLBACK_URIS)})["client_id"]
+        location = auth.approve(auth.check_authorize(_authorize_query(client)), new_pairing_code(self.dir.name))
+        grant = parse_qs(urlsplit(location).query)["code"][0]
+        tokens = auth.token(
+            {
+                "grant_type": "authorization_code",
+                "code": grant,
+                "client_id": client,
+                "redirect_uri": CALLBACK_URIS[0],
+                "code_verifier": VERIFIER,
+            }
+        )
+        code, text = self._run("disable")
+        self.assertEqual(code, 0)
+        result = parse(text)
+        self.assertEqual((result["enabled"], result["wasEnabled"], result["outboundFolderRemoved"]), (False, True, True))
+        self.assertGreater(result["revoked"], 0)
+        self.assertFalse(switch.is_enabled(self.dir.name))
+        self.assertFalse(AuthServer(self.dir.name, PUBLIC).verify_access(f"Bearer {tokens['access_token']}"))
+        config, _ = load_network_config(self.dir.name)
+        self.assertEqual(list(config.outbound_folders), [])
+
+    def test_status_reports_the_switch(self) -> None:
+        code, text = self._run("status")
+        self.assertEqual(code, 0)
+        self.assertEqual((parse(text)["enabled"], parse(text)["reachesOtherMachines"]), (False, False))
+        switch.enable(self.dir.name)
+        connector_cli.reach_peers(self.dir.name)
+        _, text = self._run("status")
+        self.assertEqual((parse(text)["enabled"], parse(text)["reachesOtherMachines"]), (True, True))
+
     def test_pair_prints_a_code_that_approves(self) -> None:
+        switch.enable(self.dir.name)
         code, text = self._run("pair")
         self.assertEqual(code, 0)
         pairing = parse(text)["code"]
@@ -620,6 +781,25 @@ class CliTest(unittest.TestCase):
                 code, text = self._run(*args)
                 self.assertEqual(code, 2)
                 self.assertIn("connector serve --public-url", parse(text)["error"])
+
+    def test_serve_adds_its_folder_to_the_outbound_folders_once(self) -> None:
+        from ide_agent_tabs.net.policy import load_network_config
+
+        workspace = os.path.join(self.dir.name, "connector", "workspace")
+        self.assertEqual(connector_cli.reach_peers(self.dir.name), (workspace, None))
+        self.assertEqual(connector_cli.reach_peers(self.dir.name), (None, None))
+        config, _ = load_network_config(self.dir.name)
+        self.assertEqual(list(config.outbound_folders), [workspace])
+
+    def test_serve_keeps_the_outbound_folders_already_set(self) -> None:
+        from ide_agent_tabs.net.policy import load_network_config, update_network_section
+
+        mine = os.path.join(self.dir.name, "code")
+        os.makedirs(mine)
+        update_network_section(self.dir.name, {"outboundFolders": [mine]})
+        connector_cli.reach_peers(self.dir.name)
+        config, _ = load_network_config(self.dir.name)
+        self.assertEqual(list(config.outbound_folders), [mine, os.path.join(self.dir.name, "connector", "workspace")])
 
     def test_serve_refuses_an_allow_from_that_lets_everyone_in(self) -> None:
         for ranges in ("0.0.0.0/0", "160.79.104.0/21,10.0.0.0/8", "nonsense"):

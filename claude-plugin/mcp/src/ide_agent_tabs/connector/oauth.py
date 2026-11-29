@@ -78,7 +78,7 @@ def connector_dir(home: str) -> str:
 
 
 def connector_workspace(home: str) -> str:
-    """The folder the connector's session works in. It counts as an outbound folder, so Duet reaches hub members."""
+    """The folder the connector's session works in. `connector serve` adds it to network.outboundFolders."""
     return os.path.join(connector_dir(home), WORKSPACE_DIR)
 
 
@@ -231,6 +231,23 @@ class AuthServer:
 
     # Authorization
 
+    def _is_this_resource(self, given: str) -> bool:
+        # claude.ai sends the canonical form of the URL the person entered: lowercase scheme and host, no trailing
+        # slash. Compare canonical forms rather than bytes, so a typed capital or slash doesn't fail the sign-in.
+        try:
+            parts = urlsplit(given.strip())
+        except ValueError:
+            return False
+        if parts.query or parts.fragment or parts.username or parts.password:
+            return False
+        try:
+            port = parts.port
+        except ValueError:
+            return False
+        if parts.scheme.lower() != "https" or not parts.hostname or port not in (None, 443):
+            return False
+        return f"https://{parts.hostname.lower()}{parts.path.rstrip('/')}" == self.resource
+
     def check_authorize(self, given: dict[str, Any]) -> AuthRequest:
         """Validate an /authorize request. A failure before the redirect URI is known to be good is never redirected."""
         client_id = _text(given, "client_id", 64)
@@ -250,7 +267,7 @@ class AuthServer:
         if given.get("code_challenge_method") != "S256":
             raise AuthError("invalid_request", "code_challenge_method must be S256")
         resource = _text(given, "resource", 512)
-        if resource is not None and resource != self.resource:
+        if resource is not None and not self._is_this_resource(resource):
             raise AuthError("invalid_target", "resource is not this server")
         return AuthRequest(client_id, redirect_uri, challenge, _text(given, "state", MAX_STATE_CHARS), resource)
 
@@ -347,7 +364,7 @@ class AuthServer:
         if not valid_verifier(verifier) or not hmac.compare_digest(pkce_challenge(verifier), request.code_challenge):
             raise AuthError("invalid_grant", "the PKCE code_verifier does not match")
         resource = form.get("resource")
-        if resource is not None and resource != self.resource:
+        if resource is not None and not self._is_this_resource(resource):
             raise AuthError("invalid_target", "resource is not this server")
         return self._issue(request.client_id, secrets.token_hex(8))
 
@@ -426,7 +443,10 @@ def _number(value: Any) -> float:
 
 
 def valid_public_url(text: str) -> str | None:
-    """The connector's public base URL: https, a host name, no port other than 443, no path, query or fragment."""
+    """The connector's public base URL: https, a host name, port 443, no path, query or fragment.
+
+    claude.ai calls connectors on port 443 only, so a Funnel on 8443 or 10000 could never be reached.
+    """
     try:
         parts = urlsplit(text.strip())
     except ValueError:
@@ -439,7 +459,6 @@ def valid_public_url(text: str) -> str | None:
         port = parts.port
     except ValueError:
         return None
-    if port not in (None, 443, 8443, 10000):
+    if port not in (None, 443):
         return None
-    host = parts.hostname.lower()
-    return f"https://{host}" if port in (None, 443) else f"https://{host}:{port}"
+    return f"https://{parts.hostname.lower()}"

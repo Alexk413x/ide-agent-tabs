@@ -3558,8 +3558,19 @@ Phase 1 of a remote MCP server that Claude Duet can add as a claude.ai custom co
 is in the Claude Duet connector design doc. `agent-tabs connector serve --public-url <https url>` runs it
 on the hub machine, and nothing starts it yet.
 
-- It listens on `127.0.0.1:47832` only. Tailscale Funnel (or another HTTPS proxy) publishes it on 443,
-  8443 or 10000. `--public-url` must be that `https://` origin with no path.
+- It is off until the person turns it on, because once Funnel publishes it the whole internet can reach it.
+  `agent-tabs connector enable` shows what that means and needs `yes` typed at a real console, so no agent
+  can answer it; a session a peer started is refused outright. It writes `connector/enabled.json`. `serve`
+  and `pair` refuse to run while it is off, and the running server reads the switch on every request and
+  answers 503 once it is gone, so `agent-tabs connector disable` closes a running connector at once. Disable
+  also revokes every token and takes the workspace back out of `network.outboundFolders`. `connector
+  status` shows the switch, whether Duet reaches other machines, and the send log's path. Funnel itself is
+  Tailscale's command, which Agent Tabs never runs; turned on with the switch off, it forwards to nothing.
+- `pair` prints a code only at a real console, since a code printed to an agent could be sent anywhere.
+
+- It listens on `127.0.0.1:47832` only. Tailscale Funnel (or another HTTPS proxy) publishes it on 443, the
+  only port claude.ai calls. `--public-url` must be that `https://` origin with no path or port. Funnel must
+  run as an HTTPS proxy (`tailscale funnel 47832`), not as a TCP forward, so it sets the caller's address.
 - It is an OAuth 2.1 authorization server and protected resource in one: RFC 9728 and RFC 8414
   metadata, dynamic client registration, PKCE with S256 only, form-encoded token requests, and refresh
   tokens that rotate. Registration takes only the claude.ai callback. CIMD is not offered, because it
@@ -3590,15 +3601,19 @@ on the hub machine, and nothing starts it yet.
   claude.ai expects. The shared server keeps its 403. Host must be the public host or loopback.
 - It answers `initialize`, `ping` and `tools/list` itself and forwards `tools/call` for
   `list_sessions`, `send_message`, `read_messages` and `wait_for_message` only. Every other tool is
-  refused. `wait_for_message` is capped at 240 seconds, under claude.ai's 300 second call limit.
+  refused. `wait_for_message` is capped at 200 seconds, under claude.ai's 240 second call limit.
 - It forwards to the local shared server as one classic client, `x-agent-tabs-client:
   claude-duet-connector`, with `x-agent-tabs-agent: duet`, working in `connector/workspace` under the Agent
   Tabs home. That client has a stable session id and mailbox, so its sends carry `from` and replies come
   back to it. Recipients see the `duet` agent and that folder, not a Claude Code session in the home folder.
   The shared server token is sent only after the port answers as this user's verified server.
-- The outbound checks count the workspace folder as an outbound folder, so the connector sees and
-  messages the sessions on every machine of the hub without a setting. A session a peer started is still
-  refused by its origin, and the network must be on.
+- `connector serve` adds the workspace folder to `network.outboundFolders`, where `net folders` shows it,
+  and says so when it starts. The outbound checks don't know about the connector: it reaches the sessions on
+  every machine of the hub the way any outbound folder does, and `net folders remove <folder> --outbound`
+  keeps it to this machine. A machine that never runs the connector gets no new reach. A session a peer
+  started is still refused by its origin, and the network must be on.
+- Every `send_message` is written to `connector/sends.jsonl` (0600) with its time, recipient, text, reply id
+  and message id or error, so the person can see what Duet told their agents. The file rotates at 1 MB.
 - A message from the connector reaches an agent that may act on it, so the server's instructions tell
   Duet to send only what the person asked for in their own words.
 - Not in phase 1: opening and closing tabs, reading output, a machine list, a login task, and any change

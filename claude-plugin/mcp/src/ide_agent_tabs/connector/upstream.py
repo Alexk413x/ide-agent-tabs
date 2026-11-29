@@ -26,7 +26,8 @@ CONNECTOR_AGENT = "duet"
 # Not "claude": the shared server takes an agent from the User-Agent product, and this caller is no Claude Code session.
 USER_AGENT = "duet-connector/1"
 CLASSIC_PROTOCOL = "2025-11-25"
-WAIT_CAP_S = 240
+# claude.ai gives a tool call 240 s, so a wait ends well before that and its answer still arrives.
+WAIT_CAP_S = 200
 CALL_TIMEOUT_S = WAIT_CAP_S + 30
 
 

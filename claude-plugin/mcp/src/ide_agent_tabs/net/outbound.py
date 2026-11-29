@@ -11,7 +11,6 @@ from typing import Any
 
 from ..clock import iso
 from ..clock import now_ms as current_ms
-from ..connector.oauth import connector_workspace
 from ..jsjson import trim, utf16_len
 from ..liveness import pid_alive
 from ..messaging.db import MailError
@@ -130,19 +129,12 @@ class Outbound:
         if self._origin.is_remote(caller):
             raise OutboundError(REMOTE_ORIGIN_REFUSAL)
 
-    def _may_reach_peers(self, config: NetworkConfig, caller: Caller) -> bool:
-        # The Claude Duet connector's own folder counts as an outbound folder, so the person's connector reaches
-        # every machine on the hub without a setting. A peer-started session is still refused by its origin.
-        return is_inside(caller.path, connector_workspace(self.home)) or any(
-            is_inside(caller.path, folder) for folder in config.outbound_folders
-        )
-
     def _admit(self, caller: Caller) -> NetworkConfig:
         config, _ = load_network_config(self.home)
         if not network_enabled(config):
             raise OutboundError(NETWORK_OFF)
         self.require_local_origin(caller)
-        if not self._may_reach_peers(config, caller):
+        if not any(is_inside(caller.path, folder) for folder in config.outbound_folders):
             raise OutboundError(FOLDER_REFUSAL)
         return config
 
@@ -316,7 +308,7 @@ class Outbound:
 
     def outbound_warning(self, caller: Caller) -> str | None:
         config, _ = load_network_config(self.home)
-        if not network_enabled(config) or self._may_reach_peers(config, caller):
+        if not network_enabled(config) or any(is_inside(caller.path, folder) for folder in config.outbound_folders):
             return None
         try:
             has_members = any(peer.member for peer in load_policy(self.home).peers)
@@ -328,7 +320,7 @@ class Outbound:
 
     def remote_rows(self, caller: Caller, now_ms: int | None = None) -> list[dict[str, Any]]:
         config, _ = load_network_config(self.home)
-        if not network_enabled(config) or not self._may_reach_peers(config, caller):
+        if not network_enabled(config) or not any(is_inside(caller.path, folder) for folder in config.outbound_folders):
             return []
         if self._origin.is_remote(caller):
             return []

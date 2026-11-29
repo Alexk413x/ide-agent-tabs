@@ -20,7 +20,9 @@ from urllib.parse import parse_qsl, urlsplit
 
 from ..jsjson import parse, stringify
 from ..mcp_tools import catalog
-from .oauth import AuthError, AuthServer, authorization_server_metadata, protected_resource_metadata
+from .oauth import AuthError, AuthServer, authorization_server_metadata, connector_dir, protected_resource_metadata
+from . import switch
+from .sendlog import SendLog
 from .upstream import WAIT_CAP_S, Upstream, UpstreamError
 
 CLASSIC_PROTOCOLS = ("2025-11-25", "2025-06-18", "2025-03-26")
@@ -123,8 +125,13 @@ class ConnectorServer(ThreadingHTTPServer):
         log: Callable[[str], None] = lambda _m: None,
         now: Callable[[], float] = time.monotonic,
         allowed_sources: tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, ...] | None = None,
+        sends: SendLog | None = None,
+        enabled: Callable[[], bool] | None = None,
     ) -> None:
         self.auth = auth
+        # Read on every request, so `connector disable` closes a running connector at once.
+        self.enabled = enabled or (lambda: switch.is_enabled(auth.home))
+        self.sends = sends or SendLog(connector_dir(auth.home))
         self.allowed_sources = allowed_sources or parse_sources(list(ANTHROPIC_SOURCES)) or ()
         self.upstream = upstream
         self.log = log
@@ -272,6 +279,13 @@ class _Handler(BaseHTTPRequestHandler):
         self._json(403, {"error": "Host is not this connector"})
         return False
 
+    def _on_ok(self) -> bool:
+        if self.app.enabled():
+            return True
+        self.close_connection = True
+        self._json(503, {"error": "the Claude Duet connector is turned off on this machine"})
+        return False
+
     def _source_ok(self, path: str) -> bool:
         # The socket peer is always the local tunnel, so the caller is the address the tunnel forwards. A request for
         # the public host with no forwarded address can't be checked, so it is refused rather than trusted.
@@ -294,7 +308,7 @@ class _Handler(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:
         parts = urlsplit(self.path)
-        if not self._host_ok() or not self._source_ok(parts.path):
+        if not self._host_ok() or not self._on_ok() or not self._source_ok(parts.path):
             return
         public = self.app.public_url
         if parts.path in ("/.well-known/oauth-protected-resource", "/.well-known/oauth-protected-resource/mcp"):
@@ -312,7 +326,7 @@ class _Handler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         path = urlsplit(self.path).path
-        if not self._host_ok() or not self._source_ok(path):
+        if not self._host_ok() or not self._on_ok() or not self._source_ok(path):
             return
         if path == "/register":
             self._register()
@@ -466,14 +480,32 @@ class _Handler(BaseHTTPRequestHandler):
             waiting = name == "wait_for_message"
             if waiting and not self.app.waits.acquire(blocking=False):
                 return _tool_error(f"{MAX_WAITS} waits are already running; call read_messages or wait later")
+            given = arguments or {}
+            result: dict[str, Any] | None = None
+            failure: str | None = None
             try:
-                return self.app.upstream.call(name, arguments or {}, request_id if isinstance(request_id, (int, str)) else 1)
+                result = self.app.upstream.call(name, given, request_id if isinstance(request_id, (int, str)) else 1)
+                return result
             except UpstreamError as e:
-                return _tool_error(str(e))
+                failure = str(e)
+                return _tool_error(failure)
             finally:
                 if waiting:
                     self.app.waits.release()
+                if name == "send_message":
+                    self._record_send(given, result, failure)
         raise _RpcError(-32601, "Method not found")
+
+    def _record_send(self, arguments: dict[str, Any], result: dict[str, Any] | None, failure: str | None) -> None:
+        # Every send is kept in connector/sends.jsonl, so the person can see what Duet told their agents. A log
+        # that can't be written must not hide the send from the stderr log either.
+        given = arguments.get("to")
+        to = given[:200] if isinstance(given, str) else "?"
+        self.app.log(f"connector: send_message to {to}" + (f" failed: {failure}" if failure else ""))
+        try:
+            self.app.sends.record(arguments, result, failure)
+        except OSError as e:
+            self.app.log(f"connector: could not write the send log: {e}")
 
 
 def _tool_error(text: str) -> dict[str, Any]:
