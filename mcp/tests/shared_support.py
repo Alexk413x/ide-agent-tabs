@@ -6,6 +6,7 @@ import os
 import socket
 import threading
 import unittest
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, Callable
 
@@ -122,6 +123,7 @@ def serve(
     version: str = "test",
     now: Callable[[], float] | None = None,
     process_info: Callable[[], Lookup] | None = None,
+    socket_owner: Callable[[socket.socket, Sequence[int]], int | None] | None = None,
 ) -> SharedServer:
     port = free_port()
     # The tests report invented start times for real pids, so by default no process start is readable.
@@ -130,6 +132,8 @@ def serve(
         kwargs["alive"] = alive
     if now is not None:
         kwargs["now"] = now
+    if socket_owner is not None:
+        kwargs["socket_owner"] = socket_owner
     server = SharedServer(home, port, host, **kwargs)
     test.assertTrue(server.claim())
     thread = threading.Thread(target=server.serve, daemon=True)

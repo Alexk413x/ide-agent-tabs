@@ -1179,6 +1179,9 @@ earlier builds, so a newer server takes the port from an older one.
 - `shared/headers.py` and `mcp/launch/headers.py` are the headers helper. `ancestry.py` finds the Claude
   Code process (see [Session identity](#session-identity)). The helper's HTTP requests use a raw socket,
   because `http.client` would load the `email` package.
+- `shared/socket_owner.py` finds the process that holds the client end of a connection, for the
+  origin check (see [Trust boundary](#trust-boundary)). The front sets it for the tool call it runs, and
+  `Messaging.caller()` passes it to the check as `Caller.socket_pid`.
 
 ### Tests and checks
 
@@ -3396,10 +3399,25 @@ launch plan, and the request can't name a permission mode.
   descended from that process, found by ancestry, inherit it, and a session from a known remote launch
   whose origin can't be confirmed counts as remote. Remote-origin sessions keep the peer's limits on
   `open_tab`, `resume_tab`, `handoff`, local messaging and outbound network calls.
+- In the shared server, the pid, tab and folder headers are only the client's claim, and a client that
+  names no pid is bound to the server's own pid. So for each tool call the ancestry check also walks up
+  from the process that holds the client end of the loopback connection, as the operating system reports
+  it (`shared/socket_owner.py`). On Linux the server finds the connection's inode in `/proc/net/tcp` or
+  `tcp6` by its two ports, then the process whose `/proc/<pid>/fd` holds `socket:[<inode>]`, reading the
+  pid the headers name first. On Windows `GetExtendedTcpTable` with `TCP_TABLE_OWNER_PID_ALL` names the
+  owning pid. A session counts as remote when either the claimed pid or the connection's owner descends
+  from a tab a peer opened. The owner is looked up only when a tool call asks for the caller's origin,
+  once per connection, within 0.5 s, and any failure leaves it unknown. Unknown, and every platform
+  without a lookup, such as macOS, leaves the decision to the headers as before. Claude Code, Codex
+  and Copilot CLI open the connection from the agent process itself, not from the headers helper, so a
+  local client's owner descends from no peer-opened tab and keeps its verdict.
 - These are guardrails, not containment. A remote-origin agent can execute code without a new prompt
   wherever its effective unattended permissions allow it, or after separate approval elsewhere. Code
   running as this OS user may read local tokens and call the server directly, subject to any
   independently enforced sandbox restrictions. Remote-origin tool limits don't prevent that bypass.
+  The connection check above stops a peer-started session from shedding its origin by leaving out
+  headers, but a process that detaches from its parent (for example with `setsid`) leaves the ancestry
+  of the tab, and the check can't follow it.
   Version 1 accepts this risk; use a separate OS identity or equivalent enforced isolation if
   containment is required.
 
