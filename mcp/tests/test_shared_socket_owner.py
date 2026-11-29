@@ -10,20 +10,25 @@ from collections.abc import Mapping, Sequence
 
 from ide_agent_tabs.shared import socket_owner as so
 from ide_agent_tabs.shared.socket_owner import (
+    DarwinProc,
     LinuxFs,
     TcpRow,
     connection_inode,
     connection_owner,
     current_connection_pid,
+    darwin_owner,
     linux_owner,
+    parse_fd_list,
     parse_owner_pid_table,
     parse_proc_tcp,
+    parse_socket_fdinfo,
     socket_owner,
     windows_owner,
 )
 
 SERVER = ("127.0.0.1", 47828)
 CLIENT = ("127.0.0.1", 54321)
+LOOKUP = sys.platform.startswith("linux") or sys.platform in ("win32", "darwin")
 HEADER = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n"
 TAIL = "00000000:00000000 00:00000000 00000000  1000        0"
 
@@ -169,6 +174,103 @@ class WindowsOwnerTest(unittest.TestCase):
         self.assertIsNone(windows_owner(CLIENT, SERVER, lambda _v6: None))
 
 
+def net_port(number: int) -> int:
+    return struct.unpack("<H", struct.pack(">H", number))[0]
+
+
+# Built field by field from <sys/proc_info.h>, apart from the offsets the module uses: proc_fileinfo, vinfo_stat,
+# soi_so to soi_oobmark, the two sockbuf_info, soi_kind and rfu_1, then in_sockinfo and the rest of the union.
+def socket_fdinfo(local: tuple[str, int], foreign: tuple[str, int], v6: bool = False, kind: int = 2, family: int | None = None) -> bytes:
+    if v6:
+        laddr = socket.inet_pton(socket.AF_INET6, local[0])
+        faddr = socket.inet_pton(socket.AF_INET6, foreign[0])
+    else:
+        laddr = bytes(12) + socket.inet_aton(local[0])
+        faddr = bytes(12) + socket.inet_aton(foreign[0])
+    family = (30 if v6 else 2) if family is None else family
+    fileinfo = struct.pack("<IIqiI", 3, 0, 0, 0, 0)
+    head = struct.pack("<QQiii8hI", 0xAAAA, 0xBBBB, 1, 6, family, *range(8), 0)
+    tail = struct.pack("<iI", kind, 0)
+    vflag = 2 if v6 else 1
+    in_sockinfo = struct.pack("<iiQIIBBxxI16s16s", net_port(foreign[1]), net_port(local[1]), 9, 0, 0, vflag, 64, 0, faddr, laddr)
+    body = fileinfo + bytes(136) + head + bytes(48) + tail + in_sockinfo
+    assert len(fileinfo) == 24 and len(fileinfo + bytes(136) + head + bytes(48) + tail) == 264
+    return body + bytes(792 - len(body))
+
+
+def fd_list(*entries: tuple[int, int]) -> bytes:
+    return b"".join(struct.pack("<iI", fd, kind) for fd, kind in entries)
+
+
+class FakeLibproc:
+    def __init__(self, sockets: Mapping[int, Mapping[int, bytes]], unreadable: Sequence[int] = (), pids: Sequence[int] = ()) -> None:
+        self.sockets = {pid: dict(fds) for pid, fds in sockets.items()}
+        self.unreadable = set(unreadable)
+        self.order = list(pids) or sorted(set(self.sockets) | self.unreadable, reverse=True)
+        self.calls: list[str] = []
+
+    def pids(self) -> list[int]:
+        self.calls.append("pids")
+        return [0, *self.order]
+
+    def fds(self, pid: int) -> bytes | None:
+        self.calls.append(f"fds {pid}")
+        if pid in self.unreadable or pid not in self.sockets:
+            return None
+        return fd_list((0, 1), *((fd, 2) for fd in self.sockets[pid]))
+
+    def socket(self, pid: int, fd: int) -> bytes | None:
+        return self.sockets.get(pid, {}).get(fd)
+
+    def darwin(self) -> DarwinProc:
+        return DarwinProc(self.pids, self.fds, self.socket)
+
+
+def mac(**sockets: Mapping[int, bytes]) -> FakeLibproc:
+    return FakeLibproc({int(k[1:]): v for k, v in sockets.items()}, unreadable=[2])
+
+
+class DarwinOwnerTest(unittest.TestCase):
+    def test_socket_info_reads_the_local_and_foreign_ends_of_a_tcp_socket(self) -> None:
+        self.assertEqual(parse_socket_fdinfo(socket_fdinfo(CLIENT, SERVER)), (CLIENT, SERVER))
+        six = socket_fdinfo(("::1", 54321), ("::1", 47828), v6=True)
+        self.assertEqual(parse_socket_fdinfo(six), (("::1", 54321), ("::1", 47828)))
+        mapped = socket_fdinfo(("::ffff:127.0.0.1", 54321), ("::ffff:127.0.0.1", 47828), v6=True)
+        self.assertEqual(parse_socket_fdinfo(mapped), (CLIENT, SERVER))
+        self.assertIsNone(parse_socket_fdinfo(socket_fdinfo(CLIENT, SERVER, kind=1)), "not a TCP socket")
+        self.assertIsNone(parse_socket_fdinfo(socket_fdinfo(CLIENT, SERVER, family=1)), "not an internet socket")
+        self.assertIsNone(parse_socket_fdinfo(socket_fdinfo(CLIENT, SERVER)[:300]), "a cut buffer")
+        self.assertIsNone(parse_socket_fdinfo(b""))
+
+    def test_the_fd_list_keeps_sockets_only(self) -> None:
+        self.assertEqual(parse_fd_list(fd_list((0, 1), (3, 2), (4, 5), (7, 2)) + b"xx"), [3, 7])
+        self.assertEqual(parse_fd_list(b""), [])
+
+    def test_the_process_holding_the_client_end_is_found_past_unreadable_ones(self) -> None:
+        fake = mac(p7={3: socket_fdinfo(SERVER, CLIENT)}, p9={4: socket_fdinfo(("127.0.0.1", 1), SERVER), 5: socket_fdinfo(CLIENT, SERVER)})
+        self.assertEqual(darwin_owner(CLIENT, SERVER, (), fake.darwin()), 9)
+        self.assertIsNone(darwin_owner(("127.0.0.1", 2), SERVER, (), fake.darwin()))
+
+    def test_the_hinted_pid_is_read_first_and_not_read_twice(self) -> None:
+        fake = mac(p7={3: socket_fdinfo(SERVER, CLIENT)}, p9={5: socket_fdinfo(CLIENT, SERVER)})
+        self.assertEqual(darwin_owner(CLIENT, SERVER, (9,), fake.darwin()), 9)
+        self.assertEqual(fake.calls, ["fds 9"], "a right hint lists no processes")
+        fake = mac(p7={3: socket_fdinfo(SERVER, CLIENT)}, p9={5: socket_fdinfo(CLIENT, SERVER)})
+        fake.order = [7, 2, 9]
+        self.assertEqual(darwin_owner(CLIENT, SERVER, (7, 0, -3), fake.darwin()), 9)
+        self.assertEqual(fake.calls, ["fds 7", "pids", "fds 2", "fds 9"])
+
+    def test_a_search_that_runs_out_of_time_finds_nothing(self) -> None:
+        fake = mac(p7={n: socket_fdinfo(SERVER, CLIENT) for n in range(50)}, p1={5: socket_fdinfo(CLIENT, SERVER)})
+        ticks = iter(range(1000))
+        self.assertIsNone(darwin_owner(CLIENT, SERVER, (), fake.darwin(), clock=lambda: next(ticks) / 100, timeout_s=0.2))
+        self.assertNotIn("fds 1", fake.calls)
+
+    @unittest.skipIf(sys.platform == "darwin", "libproc is there on macOS")
+    def test_without_libproc_there_is_no_owner(self) -> None:
+        self.assertIsNone(darwin_owner(CLIENT, SERVER))
+
+
 class _Broken:
     def getpeername(self) -> object:
         raise OSError("not connected")
@@ -182,26 +284,26 @@ class SocketOwnerTest(unittest.TestCase):
         a, b = socket.socketpair()
         self.addCleanup(a.close)
         self.addCleanup(b.close)
-        self.assertIsNone(socket_owner(a, (), "darwin"))
+        self.assertIsNone(socket_owner(a, (), "freebsd"))
         self.assertIsNone(socket_owner(_Broken(), (), "linux"))  # type: ignore[arg-type]
 
     def test_a_lookup_that_raises_answers_none(self) -> None:
-        original = so.linux_owner
-
         def boom(*_a: object, **_k: object) -> int | None:
             raise RuntimeError("boom")
 
-        so.linux_owner = boom
-        try:
-            _, _, accepted = self.pair()
-            self.assertIsNone(socket_owner(accepted, (), "linux"))
-        finally:
-            so.linux_owner = original
+        for name, platform in (("linux_owner", "linux"), ("darwin_owner", "darwin")):
+            original = getattr(so, name)
+            setattr(so, name, boom)
+            try:
+                _, _, accepted = self.pair()
+                self.assertIsNone(socket_owner(accepted, (), platform))
+            finally:
+                setattr(so, name, original)
 
-    def pair(self) -> tuple[socket.socket, socket.socket, socket.socket]:
-        listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    def pair(self, family: int = socket.AF_INET, host: str = "127.0.0.1") -> tuple[socket.socket, socket.socket, socket.socket]:
+        listener = socket.socket(family, socket.SOCK_STREAM)
         self.addCleanup(listener.close)
-        listener.bind(("127.0.0.1", 0))
+        listener.bind((host, 0))
         listener.listen(1)
         client = socket.create_connection(listener.getsockname()[:2])
         self.addCleanup(client.close)
@@ -209,10 +311,19 @@ class SocketOwnerTest(unittest.TestCase):
         self.addCleanup(accepted.close)
         return listener, client, accepted
 
-    @unittest.skipUnless(sys.platform.startswith("linux") or sys.platform == "win32", "the owner is found on Linux and Windows")
+    @unittest.skipUnless(LOOKUP, "the owner is found on Linux, Windows and macOS")
+    def test_a_real_ipv6_loopback_connection_names_this_process(self) -> None:
+        try:
+            _, _, accepted = self.pair(socket.AF_INET6, "::1")
+        except OSError as error:
+            self.skipTest(f"no IPv6 loopback: {error}")
+        self.assertEqual(socket_owner(accepted), os.getpid())
+
+    @unittest.skipUnless(LOOKUP, "the owner is found on Linux, Windows and macOS")
     def test_a_real_loopback_connection_names_the_process_that_opened_it(self) -> None:
         _, _, accepted = self.pair()
         self.assertEqual(socket_owner(accepted), os.getpid())
+        self.assertEqual(socket_owner(accepted, (os.getpid(),)), os.getpid(), "found from the hint")
         listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         self.addCleanup(listener.close)
         listener.bind(("127.0.0.1", 0))

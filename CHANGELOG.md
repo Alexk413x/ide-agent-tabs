@@ -9,11 +9,11 @@ These changes ship with the next plugin version.
 
 ### Security
 
-- The shared server checks which process holds the client end of each connection, on Linux and
-  Windows, and treats a session as started by a peer when that process descends from a tab a peer
+- The shared server checks which process holds the client end of each connection, on Linux, Windows
+  and macOS, and treats a session as started by a peer when that process descends from a tab a peer
   opened. Before, a session a peer started could read the local token, call the server without a pid
-  header, claim any folder, and be treated as local, which let it call other machines. macOS keeps the
-  header-based check.
+  header, claim any folder, and be treated as local, which let it call other machines. Other platforms
+  keep the header-based check.
 
 ## 0.14.6
 
