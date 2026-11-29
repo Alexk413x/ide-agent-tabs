@@ -24,9 +24,10 @@ PYTHON_FILE = "python.json"
 SERVER_ENTRY = "mcp_server.py"
 HOOK_ENTRY = "agent_hook.py"
 HEADERS_ENTRY = "headers.py"
+BRIDGE_ENTRY = "bridge.py"
 PORT_FILE = "port.json"
 COPILOT_FILE = "copilot-http.json"
-STUB_ENTRIES = (SERVER_ENTRY, HOOK_ENTRY, HEADERS_ENTRY)
+STUB_ENTRIES = (SERVER_ENTRY, HOOK_ENTRY, HEADERS_ENTRY, BRIDGE_ENTRY)
 TEMP_MAX_AGE_MS = 60 * 60 * 1000
 _TERMINAL_SCRIPT = re.compile(r"agent-launch\.[A-Za-z0-9]+\Z")
 _VERSION_SAFE = re.compile(r"[^0-9A-Za-z.+-]")
@@ -95,6 +96,10 @@ def hook_copy_path(home: str, platform: str) -> str:
 
 def headers_copy_path(home: str, platform: str) -> str:
     return slashes(os.path.join(copy_dir(home), LAUNCH_DIR, HEADERS_ENTRY), platform)
+
+
+def bridge_copy_path(home: str, platform: str) -> str:
+    return slashes(os.path.join(copy_dir(home), LAUNCH_DIR, BRIDGE_ENTRY), platform)
 
 
 def source_files(source: Source) -> list[tuple[str, str]]:

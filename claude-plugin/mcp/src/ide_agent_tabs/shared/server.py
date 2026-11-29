@@ -7,10 +7,10 @@ import socket
 import threading
 import time
 from collections.abc import Mapping, Sequence
-from typing import Any, Callable
+from typing import Any, Callable, cast
 
 from ..clock import now_iso
-from ..files import ensure_private_dir
+from ..files import ensure_private_dir, read_text_if_exists
 from ..home import agent_tabs_home
 from ..liveness import pid_alive
 from ..server_copy import copy_root, own_build, write_copilot_config, write_port
@@ -20,6 +20,8 @@ from .front import Front, FrontDeps
 from .handover import HANDOVER_MS, claim_port
 from .host import ToolHost
 from .hub import Hub
+from .local import LocalListener, open_local
+from .peer import remove_endpoint, write_endpoint
 from .socket_owner import socket_owner as find_socket_owner
 from .state import (
     DEFAULT_PORT,
@@ -39,6 +41,9 @@ IDLE_EXIT_MS = 8 * 60 * 60 * 1000
 IDLE_CHECK_S = 60.0
 STATE_CHECK_S = 2.0
 LOG_LIMIT_BYTES = 1024 * 1024
+# Repeated from profiles, whose imports slow the server's start; a server with the setting off never imports it.
+CONFIG_FILE = "config.json"
+SHARED_TRANSPORT_KEY = "sharedTransport"
 
 
 def port_of(args: Sequence[str], env: Mapping[str, str]) -> int:
@@ -107,6 +112,7 @@ class SharedServer:
             process_info=process_info or process_lookup,
         )
         self.front: Front | None = None
+        self.local: LocalListener | None = None
         self.stopped = threading.Event()
         self._stopping = threading.Lock()
         self._stop_started = False
@@ -165,7 +171,35 @@ class SharedServer:
             write_port(self.home, self.port)
             write_copilot_config(self.home, self.port, self.token)
         self.log(f"{SERVICE} {self.version} serving http://127.0.0.1:{self.port}/mcp for {self.home}")
+        self.start_local()
         return True
+
+    def pipe_transport_enabled(self) -> bool:
+        try:
+            text = read_text_if_exists(os.path.join(self.home, CONFIG_FILE))
+        except OSError:
+            return False
+        if text is None or SHARED_TRANSPORT_KEY not in text:
+            return False
+        from ..profiles import resolve_settings
+
+        return resolve_settings(None, text).terminal.shared_transport == "pipe"
+
+    def start_local(self) -> None:
+        if not self.pipe_transport_enabled():
+            return
+        local = open_local(cast(Front, self.front), self.home, self.port, self.log)
+        if local is None:
+            return
+        try:
+            local.start()
+            write_endpoint(self.home, self.port, self.pid, local.endpoint)
+        except Exception as e:  # noqa: BLE001 - the local endpoint is optional; the TCP listener keeps serving
+            self.log(f"local endpoint not started: {type(e).__name__}: {e}")
+            local.close()
+            return
+        self.local = local
+        self.log(f"serving the local endpoint {local.endpoint}")
 
     def idle_expired(self) -> bool:
         return (self.now() - self.last_request) * 1000 >= IDLE_EXIT_MS and self.hub.live_sessions() == 0
@@ -254,6 +288,10 @@ class SharedServer:
         close_link = getattr(self.host, "close_link", None)
         if close_link is not None:
             self._quietly("closing the WSL link", close_link)
+        local, self.local = self.local, None
+        if local is not None:
+            self._quietly("closing the local endpoint", local.close)
+            self._quietly("removing the endpoint file", lambda: remove_endpoint(self.home, self.port, self.pid))
         if self.front is not None:
             # socketserver's shutdown() waits for serve_forever() to return, so it would hang before serve() runs.
             if serving:

@@ -9,6 +9,14 @@ Plugin and MCP server 0.14.7, with VS Code 0.1.39 and JetBrains 0.4.21.
 
 ### Added
 
+- `"sharedTransport": "pipe"` in `config.json` makes the shared server open a local endpoint and makes a Codex
+  terminal tab reach the server through a stdio bridge over it: a Unix socket (Linux, macOS) or a named pipe
+  with a fixed pool of 64 instances (Windows). The bridge falls back to loopback when the endpoint fails or the
+  pool is busy. The server reads the setting when it starts. With the default, `"http"`, it opens no endpoint.
+  On Linux and macOS the server reads the connecting process's pid from the kernel and binds it to that
+  process's start time, and it drops a request from a process that has exited. On Windows the pipe reports
+  the pid of the process that opened it, which the server treats as a strong hint, not proof. The setting
+  covers only Codex tabs that the Python service opens in a terminal, and only where the HTTP entry applies.
 - The WSL link. The Agent Tabs server in a WSL distribution links to the server on its Windows host, so WSL
   sessions use the host's hub with no setup inside WSL. WSL and Windows sessions on one machine list and
   message each other, WSL sessions list and message sessions on the other hub members, and the other

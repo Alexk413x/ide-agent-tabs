@@ -34,6 +34,7 @@ from .profiles import (
     AgentSettings,
     CopilotHttp,
     claude_tab_settings,
+    codex_bridge,
     codex_http,
     codex_python,
     copilot_http,
@@ -837,6 +838,8 @@ class Service:
     def _plan_terminal_launch(
         self, profile: AgentProfile, request: OpenRequest, settings: AgentSettings, detection: Detection | None, tab_id: str
     ) -> LaunchPlan:
+        http = codex_http(self.deps.home, self.is_windows, tab_id, profile.name)
+        bridge = codex_bridge(http, self.is_windows) if settings.terminal.shared_transport == "pipe" else None
         try:
             return plan_launch(
                 profile,
@@ -851,7 +854,8 @@ class Service:
                     via=request.via,
                     cmd_shim=self.is_windows and is_cmd_shim(profile.command, self.ctx.path_var),
                     python=codex_python(self.deps.home, self.is_windows),
-                    http=codex_http(self.deps.home, self.is_windows, tab_id, profile.name),
+                    http=http,
+                    bridge=bridge,
                     copilot=self._copilot_http(profile.command),
                     claude_settings=claude_tab_settings(self.deps.home, self.is_windows),
                     cwd=request.path,

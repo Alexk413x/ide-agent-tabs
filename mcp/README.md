@@ -520,6 +520,16 @@ home as arguments, because Codex gives the helper no environment. The port comes
 `~/.ide-agent-tabs/mcp/port.json`, which the server writes. A path with a space, a quote or `%`, or a
 missing port, interpreter or `headers.py`, keeps the tab on the stdio server above.
 
+With `"sharedTransport": "pipe"` in `config.json`, the shared server opens a Unix socket or a named pipe, and a
+Codex terminal tab that would get that HTTP entry gets a stdio entry that runs `py/launch/bridge.py` from the
+server copy instead, with the same tab id, agent, port and home as arguments. The server reads the setting when
+it starts, so a change takes effect when the server restarts. The bridge relays the tab's MCP stream to the
+shared server over the endpoint, and over `127.0.0.1` when the endpoint is missing, fails its health proof or
+is busy. A Windows pipe has a fixed pool of 64 instances, and the bridge checks that the pipe's server process
+is the one the endpoint file names. The same conditions as for the HTTP entry apply, and a tab that can't get
+the bridge entry gets the HTTP entry. The default is `"http"`, which opens no endpoint. Claude Code tabs,
+Copilot CLI tabs and tabs that an IDE extension opens don't use the bridge. See [Local endpoint and stdio bridge](../docs/design.md#local-endpoint-and-stdio-bridge).
+
 For the exact options, see `CODEX_TAB_ARGS`, `codex_python` and `codex_http` in
 `claude-plugin/mcp/src/ide_agent_tabs/profiles.py`, and [Codex tabs](../docs/design.md#codex-tabs) in
 the design doc. The VS Code and JetBrains profiles hold the same strings.
@@ -588,7 +598,7 @@ All files live in `~/.ide-agent-tabs/`. Set `IDE_AGENT_TABS_HOME` to use another
 |---|---|
 | `endpoints/*.json` | One registry entry per running IDE. The server skips entries with an unknown `protocol` or a URL that isn't on the loopback address, and deletes entries whose process has ended or whose `beatMs` heartbeat (file modification time) stopped for more than 5 beats. |
 | `agents.json` | Your own agent profiles. The rules match the JetBrains plugin exactly. |
-| `config.json` | `defaultAgent`, `jev` (the Jev settings), `launchVia`, `showOriAgents`, `showLmStudioAgents`, `showOllamaAgents`, `closeAfterHandoff`, `allowResume` and the tab settings below. The JetBrains plugin and the VS Code extension edit the same keys. |
+| `config.json` | `defaultAgent`, `jev` (the Jev settings), `launchVia`, `showOriAgents`, `showLmStudioAgents`, `showOllamaAgents`, `closeAfterHandoff`, `allowResume`, `sharedTransport` and the tab settings below. The JetBrains plugin and the VS Code extension edit the same keys. |
 | `detected.json` | The terminals, on Windows the PowerShell installs, and `ori` (`path`, `version`, and the `agents` Ori lists as installed; `null` without Ori) that this machine has, for the IDE settings. The server writes it at start, `list-ides` when it is more than an hour old, and the Claude Code session start hook; don't edit it. |
 | `handoffs/` | The brief (`<id>.md`) and the record (`<id>.json`) of each handoff. The server deletes both 30 days after the old tab was confirmed stopped, or 30 days after the handoff when its old tab stays open; a handoff whose old tab was never confirmed stopped stays. |
 | `history/` | One record per ended session, named by the agent's session id, kept 7 days. See [Resume](#resume). |
@@ -609,6 +619,7 @@ All files live in `~/.ide-agent-tabs/`. Set `IDE_AGENT_TABS_HOME` to use another
 | `terminalWindow` | `"last"`: your last window. `"dedicated"`: a window kept for Agent Tabs. | `"last"` |
 | `windowsTerminalProfile` | A server in WSL only. The Windows Terminal profile (`-p`) for its tabs: a name or GUID with no space, `;` or `"`. See [From WSL](#from-wsl). | Absent: Windows Terminal's default profile |
 | `launchVia` | `"direct"`: start each agent with its own command. `"ori"`: start supported agents with `ori <agent>`, which bills model usage through OpenRouter. See [Model and Ori](#model-and-ori). | `"direct"` |
+| `sharedTransport` | `"http"`: a Codex terminal tab reaches the shared server over `127.0.0.1`, and the server opens no local endpoint. `"pipe"`: the server opens a Unix socket or a named pipe, and a Codex tab runs a stdio bridge that reaches the server over it and falls back to `127.0.0.1`. The server reads it when it starts. Applies only to Codex tabs that this server opens in a terminal. See [Codex tabs](#codex-tabs). | `"http"` |
 | `showOriAgents` | `true`: list an `ori:<name>` entry (`<label> - Ori`) after each agent Ori can launch, in `list_agents` and the IDE menus. `false`: list each agent once. See [Ori entries](#ori-entries). | `false` |
 | `showLmStudioAgents` | `true`: list `codex-lmstudio` (`Codex - LM Studio`) under Codex, in `list_agents` and the IDE menus. `false`: don't list it. See [Local Codex entries](#local-codex-entries). | `false` |
 | `showOllamaAgents` | `true`: list `codex-ollama` (`Codex - Ollama`) under Codex, in `list_agents` and the IDE menus. `false`: don't list it. See [Local Codex entries](#local-codex-entries). | `false` |

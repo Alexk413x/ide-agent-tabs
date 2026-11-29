@@ -57,6 +57,13 @@ The plugin needs a computer with IDEs or a terminal, and agent CLIs, that it can
 Claude Code sessions share one local MCP server, at `127.0.0.1:47828` by default. If another program
 uses that port, set the plugin's `server_port` option to a free port and restart Claude Code.
 
+With `"sharedTransport": "pipe"` in `config.json`, the shared server also listens on a Unix socket (Linux, macOS)
+or a named pipe (Windows), and a Codex terminal tab reaches the server through a stdio bridge over that
+endpoint. The server reads the setting when it starts. The default, `"http"`, opens no endpoint. On Linux and
+macOS the server reads the calling process from the kernel and drops a request from a process that has exited.
+On Windows the pipe reports the calling process, which the server treats as a strong hint, not proof. See
+[Local endpoint and stdio bridge](docs/design.md#local-endpoint-and-stdio-bridge).
+
 Where local Cowork runs a plugin hook is not documented. The `SessionStart` sync always exits 0, and
 the messaging hooks do nothing outside an agent tab, so a hook that runs in the VM changes nothing.
 
