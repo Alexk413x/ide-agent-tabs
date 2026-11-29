@@ -3,9 +3,9 @@
 Each entry names the Claude Code plugin version (`claude-plugin/.claude-plugin/plugin.json`) and the
 bundled IDE versions when they change. Tags are `ide-agent-tabs--v<version>`.
 
-## Unreleased
+## 0.14.7
 
-These changes ship with the next plugin version, with VS Code 0.1.39. JetBrains is unchanged (0.4.20).
+Plugin and MCP server 0.14.7, with VS Code 0.1.39. JetBrains is unchanged (0.4.20).
 
 ### Added
 
@@ -130,15 +130,6 @@ Plugin and MCP server 0.14.6, with VS Code 0.1.38. JetBrains is unchanged (0.4.2
 
 - `/health` reports the shared server's build. `net status` prints `shared server:` and
   `shared server build:`, and says when the build differs from the installed one.
-
-## Unreleased
-
-Bundled VS Code package 0.1.38. These changes ship with the next plugin version.
-
-### Fixed
-
-- The status bar tooltip shows the agent icons in a remote window (WSL, SSH, Dev Container). The
-  tooltip uses Markdown images, whose paths the editor converts to remote paths.
 
 ## 0.14.5
 
