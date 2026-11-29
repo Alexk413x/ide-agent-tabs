@@ -145,6 +145,14 @@ class LinkHub:
             raise LinkError("this guest sent no hello")
         return found
 
+    # Every op but hello comes from the relay that holds the guest's current session.
+    def _linked(self, payload: Mapping[str, Any]) -> _Guest:
+        guest = self._guest(payload)
+        with guest.ready:
+            if guest.session == "" or payload.get("session") != guest.session:
+                raise LinkError("this guest's link session ended; send hello again")
+        return guest
+
     def handle(self, payload: object) -> dict[str, Any]:
         if not isinstance(payload, dict):
             return {"error": "send a JSON object"}
@@ -182,10 +190,19 @@ class LinkHub:
             if self._closed:
                 raise LinkError("the server is stopping")
             guest = self._guests.get(label)
+            gone: list[_Guest] = []
             if guest is None:
+                if len(self._guests) >= MAX_GUESTS:
+                    # A guest that said goodbye or stopped polling gives its place to a new one.
+                    now = self._clock()
+                    gone = [g for g in self._guests.values() if now - g.seen > CONNECTED_S]
+                    for old in gone:
+                        del self._guests[old.label]
                 if len(self._guests) >= MAX_GUESTS:
                     raise LinkError("too many WSL guests are linked")
                 guest = self._guests[label] = _Guest(label)
+        for old in gone:
+            self._drop_calls(old)
         with guest.ready:
             # Two servers can run for one home in a distribution. The first one keeps the link, or they would take it from
             # each other in turn; the other one links once the first one says goodbye or stops polling.
@@ -239,7 +256,7 @@ class LinkHub:
                 guest.ready.wait(min(left, 1.0))
 
     def _reply(self, payload: Mapping[str, Any]) -> dict[str, Any]:
-        guest = self._guest(payload)
+        guest = self._linked(payload)
         reply = payload.get("reply")
         with guest.ready:
             call = guest.pending.pop(str(payload.get("id")), None)
@@ -250,7 +267,7 @@ class LinkHub:
         return {"ok": call.reply is not None}
 
     def _peers(self, payload: Mapping[str, Any]) -> dict[str, Any]:
-        self._guest(payload)
+        self._linked(payload)
         config, _ = load_network_config(self.home)
         try:
             policy = load_policy(self.home)
@@ -276,7 +293,7 @@ class LinkHub:
         }
 
     def _request(self, payload: Mapping[str, Any]) -> dict[str, Any]:
-        guest = self._guest(payload)
+        guest = self._linked(payload)
         peer, request = payload.get("peer"), payload.get("request")
         if not isinstance(peer, str) or not isinstance(request, dict):
             raise LinkError("send {peer, request}")

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 import threading
 import time
 import unittest
@@ -9,6 +10,8 @@ from typing import Any
 
 from ide_agent_tabs.clock import now_iso
 from ide_agent_tabs.messaging.sessions import read_presence, update_presence
+from ide_agent_tabs.net.link import LINK_ORIGIN_REFUSAL
+from ide_agent_tabs.net.store import NetStore
 from ide_agent_tabs.shared.engine import Engine
 from ide_agent_tabs.shared.hub import derived_id
 from shared_support import McpHttp, pid_headers, request, reset_store_mode, serve
@@ -49,6 +52,21 @@ class EngineTest(unittest.TestCase):
         names = [t["name"] for t in request(self.server.port, "/mcp", headers=headers, body=listed).json["result"]["tools"]]
         self.assertIn("agent_tabs_hook", names)
         self.assertNotIn("agent_tabs_mod", names)
+
+    def test_a_link_post_from_inside_a_tab_a_peer_opened_is_refused(self) -> None:
+        headers = {"Authorization": f"Bearer {self.server.token}", "Content-Type": "application/json", **pid_headers(os.getpid(), 9)}
+        self.assertEqual(request(self.server.port, "/net/link", headers=headers, body='{"op":"status"}').json, {"role": None})
+        value = {"id": "tab-peer", "agent": "claude", "path": self.home, "pid": os.getpid(), "startedAt": now_iso(), "state": "idle"}
+        update_presence(self.home, "tab-peer", lambda _c: value)
+        store = NetStore(self.home)
+        self.addCleanup(store.close)
+        store.record_remote_tab("tab-peer", "peer-device", 1)
+        for sent in (headers, {"Authorization": headers["Authorization"], "Content-Type": "application/json"}):
+            if "x-agent-tabs-pid" not in sent and not (sys.platform.startswith("linux") or sys.platform == "win32"):
+                continue
+            with self.subTest(claims="x-agent-tabs-pid" in sent):
+                reply = request(self.server.port, "/net/link", headers=sent, body='{"op":"status"}')
+                self.assertEqual(reply.json, {"error": LINK_ORIGIN_REFUSAL})
 
     def test_two_sessions_message_each_other_through_the_real_tools(self) -> None:
         a, b = self.client(1), self.client(2)

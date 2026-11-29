@@ -37,6 +37,7 @@ HELP = (
 class FakeService:
     def __init__(self) -> None:
         self.opened: list[dict[str, Any]] = []
+        self.start_ide: list[bool] = []
         self.closed: list[str | None] = []
         self.live: list[str] = []
         self.fail_open: Exception | None = None
@@ -45,12 +46,13 @@ class FakeService:
         self.reply_id = True
         self.on_open: Callable[[], None] | None = None
 
-    def open_tab(self, given: Mapping[str, Any]) -> dict[str, Any]:
+    def open_tab(self, given: Mapping[str, Any], *, start_ide: bool = True) -> dict[str, Any]:
         if self.on_open is not None:
             self.on_open()
         if self.fail_open is not None:
             raise self.fail_open
         self.opened.append(dict(given))
+        self.start_ide.append(start_ide)
         tab = f"tab-{len(self.opened)}"
         self.live.append(tab)
         return {"id": tab, "ide": "fake"} if self.reply_id else {"pending": True}
@@ -258,6 +260,10 @@ class OpenTest(DispatchCase):
         audit = self.last_audit()
         self.assertEqual((audit["decision"], audit["outcome"], audit["reason"], audit["tab"]), ("admitted", "completed", "ok", "tab-1"))
         self.assertEqual((audit["peer"], audit["id"], audit["op"], audit["generation"]), (PEER, "r1", "open", 0))
+
+    def test_an_open_never_starts_the_ide_that_start_ide_names(self) -> None:
+        self.assertOk(self.handle(self.open_request()), "r1", {"tab": "tab-1"})
+        self.assertEqual(self.service.start_ide, [False])
 
     def test_an_open_that_names_its_sender_queues_the_task_from_that_session_on_the_peer(self) -> None:
         reply = self.handle(self.open_request(**sender({"id": "remote-sess", "name": "plugins-9c [00b806]"})))

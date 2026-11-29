@@ -279,6 +279,13 @@ class StartIdeTest(unittest.TestCase):
         self.assertEqual(len(t.launches), 1)
         self.assertEqual(len(t.terminal.opens), 1)
 
+    def test_an_open_that_starts_no_ide_goes_to_the_terminal(self) -> None:
+        t = Setup(self, [STUDIO], config=self.CONFIG)
+        opened = t.service.open_tab({"path": t.work}, start_ide=False)
+        self.assertEqual(opened["ide"], "fake-term")
+        self.assertEqual(t.launches, [])
+        self.assertEqual(len(t.terminal.opens), 1)
+
     def test_an_open_that_names_its_ide_ignores_the_setting(self) -> None:
         t = Setup(self, [STUDIO, CODE], config=self.CONFIG)
         opened = t.service.open_tab({"path": t.work, "ide": "fake-term"})

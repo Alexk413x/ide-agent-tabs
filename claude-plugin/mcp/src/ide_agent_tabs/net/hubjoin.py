@@ -23,6 +23,7 @@ from .pairing import (
 from .peers import save_peer
 from .policy import Hub, grant_for, load_policy, policy_path, save_policy
 from .private_files import ensure_private_dir
+from .wsl import link_label
 
 
 def local_pair_identity(home: str) -> PairIdentity:
@@ -69,7 +70,7 @@ class HubJoiner:
             self._adopt(received, peer.device_id)
         policy = load_policy(self.home)
         known = grant_for(policy, peer.device_id)
-        label = known.label if known is not None else default_label(peer.name, policy)
+        label = known.label if known is not None else default_label(peer.name, policy, avoid_link=True)
         save_peer(self.home, peer.device_id, peer.pem, peer.address, label, member=True)
         if self.on_saved is not None:
             self.on_saved(label, peer.address)
@@ -105,6 +106,6 @@ class HubJoiner:
             current = load_policy(self.home)
             if grant_for(current, member.device_id) is None:
                 label = member.label
-                if any(p.label == label for p in current.peers):
-                    label = default_label(label, current)
+                if link_label(label) or any(p.label == label for p in current.peers):
+                    label = default_label(label, current, avoid_link=True)
                 save_peer(self.home, member.device_id, member.pem, member.address, label, member=True)

@@ -76,6 +76,12 @@ These changes ship with the next plugin version, with VS Code 0.1.39. JetBrains 
   said "on this machine" for a message from another machine.
 - A command that looks for the shared server finds it by the state files in the home, so a server on a
   port other than the one last recorded in `mcp/port.json` is found.
+- A hub member that joins or is introduced with a WSL guest label (`wsl` or `wsl-<distro>`) or `windows`
+  gets another label, such as `peer-wsl-ubuntu`, so it never takes over a linked guest or the name a guest
+  gives its host. A send to a label that a peer and a linked guest share is refused and names the label to
+  rename. A guest names its host `windows-host-2` and so on when the shorter names are taken.
+- A WSL guest that said goodbye or stopped polling frees its place, so new guests can link after eight
+  have come and gone.
 
 ### Security
 
@@ -96,6 +102,14 @@ These changes ship with the next plugin version, with VS Code 0.1.39. JetBrains 
   and the 0.13.0 migration set no member or outbound folder and say how to add one. Before, a session
   at the home folder or a root shared that whole folder with every hub member. `net folders add`
   refuses such a member folder, and `net folders` warns about one already listed.
+- The shared server refuses `/net/link` to a process that descends from a tab a peer opened, by the
+  process that holds the connection and by the pid it claims, and every link call but `hello` must carry
+  the guest's current session.
+- The machine a session a peer started may answer is the opener of the tab that the process holding its
+  connection descends from. When its headers name another opener, it may answer none.
+- An open that a member sends to a WSL folder counts toward the host's tab and hourly limits for that
+  member, so the guests add no budget of their own.
+- A peer's open never starts the IDE that `startIde` names.
 
 ## 0.14.6
 

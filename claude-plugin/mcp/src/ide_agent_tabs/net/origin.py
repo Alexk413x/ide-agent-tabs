@@ -3,7 +3,7 @@ from __future__ import annotations
 import os
 import sqlite3
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from typing import NamedTuple
 
 from ..clock import now_ms as current_ms
@@ -93,7 +93,9 @@ class OriginChecker:
     # The ancestry of the pid the caller named and of the process that holds its connection, together: a session
     # counts as started by a peer when either descends from a tab a peer opened.
     def _chain(self, caller: Caller) -> dict[int, float]:
-        starts = [pid for pid in (caller.pid, caller.socket_pid) if pid is not None]
+        return self._chain_of([pid for pid in (caller.pid, caller.socket_pid) if pid is not None])
+
+    def _chain_of(self, starts: list[int]) -> dict[int, float]:
         if not starts:
             return {}
         lookup = self._lookup()
@@ -111,12 +113,14 @@ class OriginChecker:
         return chain
 
     def _ancestor_tabs(self, caller: Caller) -> list[str]:
-        chain = self._chain(caller)
+        return self._tabs_in(self._chain(caller), caller.session)
+
+    def _tabs_in(self, chain: dict[int, float], skip: str | None) -> list[str]:
         if not chain:
             return []
         tabs: list[str] = []
         for p in self._presences():
-            if p["id"] == caller.session:
+            if p["id"] == skip:
                 continue
             for pid_key, start_key in (("pid", "pidStart"), ("agentPid", "agentPidStart")):
                 pid = p.get(pid_key)
@@ -133,17 +137,28 @@ class OriginChecker:
             return True
         return self._in_launching_folder(store, caller)
 
+    def _openers(self, store: NetStore, tabs: Sequence[str | None]) -> list[str]:
+        found: list[str] = []
+        for tab in tabs:
+            peer = (store.remote_tab_peer(tab) or store.opened_by(tab)) if tab is not None and is_session_id(tab) else None
+            if peer is not None and peer not in found:
+                found.append(peer)
+        return found
+
+    # The headers name the opener unless the process that holds the connection descends from a tab a peer opened; then
+    # that tab names it, and headers that name another opener leave none.
     def opener(self, caller: Caller) -> str | None:
         try:
+            claimed_chain = self._chain_of([] if caller.pid is None else [caller.pid])
+            owned_chain = self._chain_of([] if caller.socket_pid is None else [caller.socket_pid])
             store = self._db()
-            for tab in [caller.session, caller.tab, *self._ancestor_tabs(caller)]:
-                if tab is not None and is_session_id(tab):
-                    peer = store.remote_tab_peer(tab) or store.opened_by(tab)
-                    if peer is not None:
-                        return peer
+            claimed = self._openers(store, [caller.session, caller.tab, *self._tabs_in(claimed_chain, caller.session)])
+            owned = self._openers(store, self._tabs_in(owned_chain, None))
         except (NetStoreError, sqlite3.Error, OSError):
             return None
-        return None
+        if not owned:
+            return claimed[0] if claimed else None
+        return owned[0] if len(owned) == 1 and claimed in ([], owned) else None
 
     def is_remote(self, caller: Caller) -> bool:
         if not os.path.exists(db_path(self.home)):

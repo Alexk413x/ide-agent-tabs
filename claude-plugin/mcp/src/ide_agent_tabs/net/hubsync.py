@@ -29,6 +29,7 @@ from .pairing import MAX_JOIN_MEMBERS, MemberRef, PairingError, canonical_pem, c
 from .peers import LabelTaken, remove_peer, save_peer
 from .policy import DEFAULT_PORT, PeerGrant, PolicyError, grant_for, load_network_config, load_policy
 from .tailscale import is_tailscale_address
+from .wsl import link_label
 
 SEND_TIMEOUT_S = 5.0
 WORKERS = 4
@@ -384,13 +385,13 @@ class HubSync:
             return {"added": False}
         if sum(1 for p in policy.peers if p.member) >= MAX_JOIN_MEMBERS:
             raise HubRefusal("too-many-members")
-        label = ref.label
+        label = default_label(ref.label, policy, avoid_link=True) if link_label(ref.label) else ref.label
         for _attempt in range(3):
             try:
                 save_peer(self._home, ref.device_id, ref.pem, ref.address, label, member=True)
                 break
             except LabelTaken:
-                label = default_label(ref.label, load_policy(self._home))
+                label = default_label(ref.label, load_policy(self._home), avoid_link=True)
         else:
             raise HubRefusal("label-taken")
         remember_member(self._home, replace(ref, label=label))

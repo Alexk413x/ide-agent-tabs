@@ -32,6 +32,8 @@ from ide_agent_tabs.net.link_host import (
     member_grant,
 )
 from ide_agent_tabs.net.link_relay import Relay
+from ide_agent_tabs.net.origin import Caller
+from ide_agent_tabs.net.outbound import Outbound, OutboundError
 from ide_agent_tabs.net.policy import Hub, PeerGrant, Policy, load_network_config, policy_path, save_policy
 from ide_agent_tabs.net.store import NetStore
 from ide_agent_tabs.shared import client as shared_client
@@ -118,6 +120,7 @@ class SeamHelpersTest(unittest.TestCase):
     def test_the_host_label_avoids_a_taken_label(self) -> None:
         self.assertEqual(link.host_label({"pc"}), "windows")
         self.assertEqual(link.host_label({"windows", "pc"}), "windows-host")
+        self.assertEqual(link.host_label({"windows", "windows-host"}), "windows-host-2")
 
 
 class HubCase(unittest.TestCase):
@@ -225,7 +228,7 @@ class HelloTest(HubCase):
     def test_every_op_is_refused_when_the_link_is_off(self) -> None:
         self.link_up()
         write_config(self.home, network="lan", bind="192.168.1.5", wslLink=False)
-        for payload in ({"op": "poll", "guest": LABEL, "session": SESSION, "wait": 0}, {"op": "peers", "guest": LABEL}):
+        for payload in ({"op": "poll", "guest": LABEL, "session": SESSION, "wait": 0}, {"op": "peers", "guest": LABEL, "session": SESSION}):
             with self.subTest(op=payload["op"]):
                 self.assertIn("is off on the Windows host", self.hub.handle(payload)["error"])
 
@@ -245,6 +248,21 @@ class HelloTest(HubCase):
             with self.subTest(op=op):
                 self.assertEqual(self.hub.handle({"op": op, "guest": LABEL, "session": SESSION}), {"error": "this guest sent no hello"})
         self.assertEqual(self.hub.handle({"op": "poll", "guest": "BAD", "session": SESSION}), {"error": "guest must be a label"})
+
+    def test_ops_with_another_session_or_none_are_refused(self) -> None:
+        self.link_up()
+        for session in (OTHER_SESSION, None):
+            for payload in (
+                {"op": "reply", "id": "c1", "reply": {"ok": True}},
+                {"op": "peers"},
+                {"op": "request", "peer": HOST_PEER, "request": {"id": "r1"}},
+            ):
+                with self.subTest(op=payload["op"], session=session):
+                    sent = {**payload, "guest": LABEL, **({} if session is None else {"session": session})}
+                    self.assertEqual(self.hub.handle(sent), {"error": "this guest's link session ended; send hello again"})
+        self.assertEqual(self.dispatched, [])
+        self.bye()
+        self.assertIn("session ended", self.hub.handle({"op": "peers", "guest": LABEL, "session": SESSION})["error"])
 
     def test_the_same_session_can_say_hello_again(self) -> None:
         self.link_up()
@@ -283,6 +301,16 @@ class HelloTest(HubCase):
             self.assertEqual(self.hello(label=f"wsl-{number}")["ok"], True)
         self.assertEqual(self.hello(label="wsl-extra"), {"error": "too many WSL guests are linked"})
         self.assertEqual(self.hello(label="wsl-0")["ok"], True)
+
+    def test_a_guest_that_left_or_stopped_polling_gives_its_slot_to_a_new_one(self) -> None:
+        for number in range(MAX_GUESTS):
+            self.assertEqual(self.hello(label=f"wsl-{number}")["ok"], True)
+        self.assertEqual(self.hub.handle({"op": "bye", "guest": "wsl-0", "session": SESSION}), {"ok": True})
+        self.assertEqual(self.hello(label="wsl-new")["ok"], True)
+        self.assertEqual(self.hello(label="wsl-extra"), {"error": "too many WSL guests are linked"})
+        self.clock.at += CONNECTED_S + 1
+        self.assertEqual(self.hello(label="wsl-extra")["ok"], True)
+        self.assertEqual(self.hub.connected(), ["wsl-extra"])
 
     def test_a_stopped_hub_refuses_the_hello(self) -> None:
         self.hub.close()
@@ -344,7 +372,13 @@ class CallGuestTest(HubCase):
             self.assertEqual((call["peer"], call["request"]), ("link:host", request))
             self.assertEqual(
                 self.hub.handle(
-                    {"op": "reply", "guest": LABEL, "id": call["id"], "reply": {"re": "r1", "ok": True, "body": {"id": "m-1"}}}
+                    {
+                        "op": "reply",
+                        "guest": LABEL,
+                        "session": SESSION,
+                        "id": call["id"],
+                        "reply": {"re": "r1", "ok": True, "body": {"id": "m-1"}},
+                    }
                 ),
                 {"ok": True},
             )
@@ -361,14 +395,20 @@ class CallGuestTest(HubCase):
         call = self.collect(1)[0]
         self.assertEqual(self.poll(), {"requests": []})
         reply = {"re": "r1", "ok": True}
-        self.assertEqual(self.hub.handle({"op": "reply", "guest": LABEL, "id": call["id"], "reply": reply}), {"ok": True})
-        self.assertEqual(self.hub.handle({"op": "reply", "guest": LABEL, "id": call["id"], "reply": reply}), {"ok": False})
+        self.assertEqual(
+            self.hub.handle({"op": "reply", "guest": LABEL, "session": SESSION, "id": call["id"], "reply": reply}), {"ok": True}
+        )
+        self.assertEqual(
+            self.hub.handle({"op": "reply", "guest": LABEL, "session": SESSION, "id": call["id"], "reply": reply}), {"ok": False}
+        )
         outcome.wait(self)
         self.assertEqual(outcome.value, reply)
 
     def test_a_reply_for_an_unknown_call_is_refused(self) -> None:
         self.link_up()
-        self.assertEqual(self.hub.handle({"op": "reply", "guest": LABEL, "id": "nope", "reply": {"ok": True}}), {"ok": False})
+        self.assertEqual(
+            self.hub.handle({"op": "reply", "guest": LABEL, "session": SESSION, "id": "nope", "reply": {"ok": True}}), {"ok": False}
+        )
 
     def test_a_call_that_gets_no_answer_times_out_and_leaves_no_queue(self) -> None:
         self.link_up()
@@ -383,7 +423,7 @@ class CallGuestTest(HubCase):
         call = self.collect(1)[0]
         outcome.wait(self)
         self.assertIn("did not answer", str(outcome.error))
-        late = {"op": "reply", "guest": LABEL, "id": call["id"], "reply": {"ok": True}}
+        late = {"op": "reply", "guest": LABEL, "session": SESSION, "id": call["id"], "reply": {"ok": True}}
         self.assertEqual(self.hub.handle(late), {"ok": False})
 
     def test_a_guest_that_never_linked_is_not_linked(self) -> None:
@@ -453,7 +493,7 @@ class PeersTest(HubCase):
         self.link_up()
         config = load_network_config(self.home)[0]
         self.assertEqual(
-            self.hub.handle({"op": "peers", "guest": LABEL}),
+            self.hub.handle({"op": "peers", "guest": LABEL, "session": SESSION}),
             {
                 "network": "lan",
                 "generation": 5,
@@ -466,19 +506,21 @@ class PeersTest(HubCase):
 
     def test_peers_with_no_members_is_empty(self) -> None:
         self.link_up()
-        self.assertEqual(self.hub.handle({"op": "peers", "guest": LABEL})["peers"], [])
+        self.assertEqual(self.hub.handle({"op": "peers", "guest": LABEL, "session": SESSION})["peers"], [])
 
     def test_an_unreadable_policy_is_an_error(self) -> None:
         self.link_up()
         os.makedirs(os.path.dirname(policy_path(self.home)), exist_ok=True)
         with open(policy_path(self.home), "w", encoding="utf-8") as f:
             f.write("{")
-        self.assertEqual(self.hub.handle({"op": "peers", "guest": LABEL}), {"error": "the host's peer policy can't be read"})
+        self.assertEqual(
+            self.hub.handle({"op": "peers", "guest": LABEL, "session": SESSION}), {"error": "the host's peer policy can't be read"}
+        )
 
 
 class RequestTest(HubCase):
     def request(self, peer: object, request: object, **extra: Any) -> dict[str, Any]:
-        return self.hub.handle({"op": "request", "guest": LABEL, "peer": peer, "request": request, **extra})
+        return self.hub.handle({"op": "request", "guest": LABEL, "session": SESSION, "peer": peer, "request": request, **extra})
 
     def test_a_request_to_the_host_goes_to_the_dispatcher_as_the_link_peer(self) -> None:
         self.link_up()
@@ -740,6 +782,20 @@ class PolicyViewTest(LinkCase):
         self.write_host_policy([member_peer(label=LABEL)])
         self.assertEqual(self.policy_rows(self.host), [(LABEL, PEER, True)])
 
+    def test_a_send_to_a_label_a_peer_and_a_linked_guest_share_is_refused(self) -> None:
+        self.link_up()
+        outbound = Outbound(self.host)
+        self.addCleanup(outbound.close)
+        caller = Caller("h1", self.hfolder)
+        self.assertEqual(outbound.send(caller, {"to": "g1@wsl-ubuntu", "text": "first"})["delivery"], "remote")
+        self.write_host_policy([member_peer(), member_peer(OTHER, label=LABEL)])
+        self.assertTrue(link.guest_clash(self.host, LABEL))
+        self.assertFalse(link.guest_clash(self.host, "pc"))
+        with self.assertRaises(OutboundError) as caught:
+            outbound.send(caller, {"to": "g1@wsl-ubuntu", "text": "second"})
+        self.assertIn("both labeled wsl-ubuntu", str(caught.exception))
+        self.assertEqual([m["text"] for m in mail_to(self.guest, "g1")], ["first"])
+
     def test_the_status_names_the_role(self) -> None:
         self.assertEqual(link.status(self.host), {"role": "host", "guests": [], "versions": {}})
         self.link_up()
@@ -951,6 +1007,39 @@ class OpenAndCloseTest(LinkCase):
         self.assertEqual([opened["path"] for opened in self.guest_service.opened], [self.gfolder])
         self.assertEqual(self.host_service.opened, [])
 
+    def test_the_host_tab_limit_counts_a_member_tab_on_the_host_before_an_open_in_the_guest(self) -> None:
+        self.write_host_policy([member_peer(max_tabs=1)])
+        self.assertTrue(self.remote("r1", "open", {"agent": "claude", "path": self.hfolder, "task": "x"})["ok"])
+        self.link_up()
+        reply = self.remote("r3", "open", {"agent": "claude", "path": self.gfolder, "task": "do it"})
+        self.assertEqual(reply, {"re": "r3", "ok": False, "refused": True})
+        self.assertEqual(self.last_audit(self.host)["reason"], "limit")
+        self.assertEqual(self.guest_service.opened, [])
+
+    def test_the_host_open_rate_counts_opens_in_the_guest_and_a_repeat_still_answers(self) -> None:
+        self.write_host_policy([member_peer(opens_per_hour=1)])
+        self.link_up()
+        first = self.remote("r3", "open", {"agent": "claude", "path": self.gfolder, "task": "do it"})
+        self.assertTrue(first["ok"], first)
+        second = self.remote("r4", "open", {"agent": "claude", "path": self.gfolder, "task": "again"})
+        self.assertEqual(second, {"re": "r4", "ok": False, "refused": True})
+        self.assertEqual(self.last_audit(self.host)["reason"], "limit")
+        self.assertEqual(self.remote("r3", "open", {"agent": "claude", "path": self.gfolder, "task": "do it"})["body"], first["body"])
+        self.assertEqual(len(self.guest_service.opened), 1)
+
+    def test_a_guest_tab_counts_toward_the_host_tab_limit_while_the_guest_lists_it(self) -> None:
+        self.write_host_policy([member_peer(max_tabs=1)])
+        self.link_up()
+        opened = self.remote("r3", "open", {"agent": "claude", "path": self.gfolder, "task": "do it"})
+        self.assertTrue(opened["ok"], opened)
+        write_presence(self.guest, opened["body"]["tab"])
+        reply = link.send_request(self.host, "link:wsl-ubuntu", "inventory", {})
+        self.host_store.put_inventory("link:wsl-ubuntu", json.dumps(reply["body"]), self.clock.at)
+        refused = self.remote("r4", "open", {"agent": "claude", "path": self.gfolder, "task": "again"})
+        self.assertEqual(refused, {"re": "r4", "ok": False, "refused": True})
+        self.assertEqual(self.last_audit(self.host)["reason"], "limit")
+        self.assertEqual(len(self.guest_service.opened), 1)
+
     def test_a_host_open_in_the_guest_delivers_the_task_from_the_opener_on_windows(self) -> None:
         self.link_up()
         body = {"agent": "claude", "path": self.gfolder, "task": "do it", "from": {"id": "h1", "name": "hosty"}}
@@ -1084,6 +1173,20 @@ class HandleLocalTest(LinkCase):
 
     def test_status_reports_the_role(self) -> None:
         self.assertEqual(self.local({"op": "status"}), {"role": "host", "guests": [], "versions": {}})
+
+    def test_every_op_is_refused_for_a_caller_a_peer_started(self) -> None:
+        asked: list[bool] = []
+
+        def from_peer() -> bool:
+            asked.append(True)
+            return True
+
+        for payload in ({"op": "status"}, {"op": "guests"}, {"op": "hello", "guest": LABEL, "session": SESSION, "link": LINK_VERSION}):
+            with self.subTest(op=payload["op"]):
+                reply = link.handle_local(self.host, payload, self.host_dispatcher.handle, self.logs.append, from_peer)
+                self.assertEqual(reply, {"error": link.LINK_ORIGIN_REFUSAL})
+        self.assertEqual(len(asked), 3)
+        self.assertEqual(self.hub.connected(), [])
 
     def test_guests_lists_the_linked_guests_and_versions(self) -> None:
         self.assertEqual(self.local({"op": "guests"}), {"guests": [], "versions": {}})

@@ -178,6 +178,17 @@ class OriginTest(NetCase):
         chain = [ProcessInfo(100, 150, "node", 6_000), ProcessInfo(150, 200, "bash", 5_500), ProcessInfo(200, 1, "claude", 5_000)]
         self.assertEqual(self.checker(chain).opener(Caller("s-0123456789ab", self.folder, None, 100)), PEER)
 
+    def test_the_connection_owner_names_the_opener_and_headers_that_name_another_leave_none(self) -> None:
+        checker = self.checker(self.owners())
+        self.record_remote_tab("tab-o", OTHER)
+        self.assertEqual(checker.opener(Caller("s-0123456789ab", self.folder, None, None, None, 100)), PEER)
+        self.assertEqual(checker.opener(Caller("tab-l", self.folder, "tab-l", 300, None, 100)), PEER, "a local claim")
+        self.assertEqual(checker.opener(Caller("tab-r", self.folder, "tab-r", None, None, 100)), PEER, "the same opener")
+        self.assertIsNone(checker.opener(Caller("tab-o", self.folder, "tab-o", None, None, 100)))
+        self.assertIsNone(checker.opener(Caller("s-0123456789cd", self.folder, "tab-o", 200, 5_000, 100)))
+        self.assertEqual(checker.opener(Caller("tab-o", self.folder, "tab-o", None, None, 310)), OTHER, "a local owner")
+        self.assertEqual(checker.opener(Caller("tab-o", self.folder, "tab-o")), OTHER, "no owner found")
+
     def test_a_local_session_has_no_opener(self) -> None:
         self.record_remote_tab("tab-r")
         checker = self.checker()

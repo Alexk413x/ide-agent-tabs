@@ -17,6 +17,7 @@ from ..messaging.db import MailError
 from ..messaging.sessions import read_presence
 from ..messaging.store import MAX_TEXT_CHARS, check_message_id, log_native
 from . import link, wire
+from .link_host import is_link_peer
 from .origin import REMOTE_ORIGIN_REFUSAL, REMOTE_REPLY_REFUSAL, Caller, OriginChecker
 from .policy import ALIAS, DEFAULT_PORT, NetworkConfig, PeerGrant, PolicyError, load_network_config
 from .store import NetStore, NetStoreError
@@ -169,6 +170,8 @@ class Outbound:
         found = next((p for p in peers if p.label == label), None)
         if found is None:
             raise OutboundError(f"no trusted peer is labeled {label}")
+        if not is_link_peer(found.device_id) and link.guest_clash(self.home, label):
+            raise OutboundError(f"a peer and a linked WSL guest are both labeled {label}; rename the peer with agent-tabs net rename")
         return found
 
     def names_peer(self, to: object) -> bool:
