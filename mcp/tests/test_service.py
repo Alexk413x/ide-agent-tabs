@@ -107,7 +107,7 @@ class Setup:
             ServiceDeps(
                 home=self.home,
                 scripts_dir=self.home,
-                platform="linux",
+                platform=deps.pop("platform", "linux"),
                 env=env if env is not None else {"PATH": ""},
                 call_ide=ide_caller(5_000),
                 drivers=[self.terminal],
@@ -697,9 +697,13 @@ if __name__ == "__main__":
     unittest.main()
 
 
+# Not "linux" like the other tests: close_window applies the platform's path rules to real temp folders.
+HOST_PLATFORM = "win32" if os.name == "nt" else "linux"
+
+
 class CloseWindowTest(unittest.TestCase):
     def test_an_empty_window_is_closed_by_the_ide_that_has_the_folder_open(self) -> None:
-        s = Setup(self)
+        s = Setup(self, platform=HOST_PLATFORM)
         holder = fake_ide(self, product="Antigravity", projects=[{"name": "app", "path": s.work, "focused": False}])
         other = fake_ide(self, product="Visual Studio Code", projects=[{"name": "other", "path": s.other, "focused": True}])
         holder.register(s.home, "vscode-1-ab")
@@ -712,7 +716,7 @@ class CloseWindowTest(unittest.TestCase):
         self.assertNotIn("close-window", [r for r, _ in other.requests])
 
     def test_the_ide_refuses_a_window_that_still_holds_agent_tabs(self) -> None:
-        s = Setup(self)
+        s = Setup(self, platform=HOST_PLATFORM)
         ide = fake_ide(self, projects=[{"name": "app", "path": s.work, "focused": False}])
         ide.handlers["close-window"] = lambda body: (
             409,
@@ -723,7 +727,7 @@ class CloseWindowTest(unittest.TestCase):
             s.service.close_window(s.work)
 
     def test_an_ide_plugin_without_the_route_is_named_as_too_old(self) -> None:
-        s = Setup(self)
+        s = Setup(self, platform=HOST_PLATFORM)
         ide = fake_ide(self, product="Antigravity", projects=[{"name": "app", "path": s.work, "focused": False}])
         ide.handlers["close-window"] = lambda body: (404, {"ok": False, "error": "no such route"})
         ide.register(s.home, "vscode-1-ab")
@@ -736,7 +740,7 @@ class CloseWindowTest(unittest.TestCase):
             s.service.close_window(s.work)
 
     def test_several_windows_with_the_folder_need_an_ide_to_pick_one(self) -> None:
-        s = Setup(self)
+        s = Setup(self, platform=HOST_PLATFORM)
         a = fake_ide(self, product="Antigravity", projects=[{"name": "app", "path": s.work, "focused": False}])
         b = fake_ide(self, product="Visual Studio Code", projects=[{"name": "app", "path": s.work, "focused": True}])
         a.register(s.home, "vscode-1-ab")
@@ -747,7 +751,7 @@ class CloseWindowTest(unittest.TestCase):
         self.assertEqual(s.service.close_window(s.work, "vscode-2-cd")["ide"], "vscode-2-cd")
 
     def test_a_folder_no_window_has_open_a_terminal_or_a_relative_path_is_refused(self) -> None:
-        s = Setup(self)
+        s = Setup(self, platform=HOST_PLATFORM)
         ide = fake_ide(self, projects=[{"name": "app", "path": s.work, "focused": False}])
         ide.register(s.home, "jetbrains-1")
         with self.assertRaisesRegex(ToolError, "no IDE window has .* open"):
