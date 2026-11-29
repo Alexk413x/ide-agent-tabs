@@ -145,6 +145,16 @@ class OriginChecker:
             return None
         return None
 
+    # False only when no peer has started a tab here, so no caller can be remote. A store that can't be read
+    # counts as having records, which leaves the decision to the full check.
+    def has_launch_records(self) -> bool:
+        if not os.path.exists(db_path(self.home)):
+            return False
+        try:
+            return self._db().has_peer_launches()
+        except (NetStoreError, sqlite3.Error, OSError):
+            return True
+
     def is_remote(self, caller: Caller) -> bool:
         if not os.path.exists(db_path(self.home)):
             return False

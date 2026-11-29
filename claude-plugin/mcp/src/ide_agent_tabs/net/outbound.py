@@ -132,6 +132,9 @@ class Outbound:
                 self._store = self._open_store(self.home)
             return self._store
 
+    def has_launch_records(self) -> bool:
+        return self._origin.has_launch_records()
+
     def is_remote_origin(self, caller: Caller) -> bool:
         return self._origin.is_remote(caller)
 
@@ -482,8 +485,10 @@ class SessionNet:
     def refuse_remote_origin(self) -> None:
         self.outbound.require_local_origin(self._caller())
 
+    # Building the caller finds the owner of its connection, which scans the system's connection table. Every
+    # send_message and list_sessions asks this, so a home where no peer has started a tab answers without a caller.
     def is_remote_origin(self) -> bool:
-        return self.outbound.is_remote_origin(self._caller())
+        return self.outbound.has_launch_records() and self.outbound.is_remote_origin(self._caller())
 
     def refuse_local_message(self) -> None:
         if self.is_remote_origin():

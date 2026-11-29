@@ -9,7 +9,7 @@ from typing import Any
 from ide_agent_tabs.messaging import store as mail
 from ide_agent_tabs.messaging.sessions import update_presence
 from ide_agent_tabs.net.origin import REMOTE_ORIGIN_REFUSAL, REMOTE_REPLY_REFUSAL, Caller, OriginChecker
-from ide_agent_tabs.net.outbound import OutboundError
+from ide_agent_tabs.net.outbound import OutboundError, SessionNet
 from ide_agent_tabs.net.store import NetStore, NetStoreError, db_path
 from ide_agent_tabs.shared.ancestry import Lookup, ProcessInfo
 from ide_agent_tabs.shared.socket_owner import connection_owner
@@ -370,6 +370,28 @@ class ConnectionOwnerTest(NetCase):
         with connection_owner(lambda: None):
             self.assertEqual(self.net.send(self.messaging.caller(), {"to": "tab-r@laptop", "text": "y"})["delivery"], "remote")
         self.assertEqual(len(self.request.calls), 2)
+
+
+class NoLaunchRecordsTest(NetCase):
+    def test_a_home_where_no_peer_started_a_tab_answers_without_looking_up_the_caller(self) -> None:
+        self.assertFalse(os.path.exists(db_path(self.home)))
+        asked: list[int] = []
+
+        def caller() -> Caller:
+            asked.append(1)
+            return self.messaging.caller()
+
+        net = SessionNet(self.net, caller)
+        self.assertFalse(net.is_remote_origin())
+        net.refuse_local_message()
+        self.assertEqual(asked, [])
+        NetStore(self.home).close()
+        self.assertTrue(os.path.exists(db_path(self.home)))
+        self.assertFalse(net.is_remote_origin())
+        self.assertEqual(asked, [])
+        self.record_remote_tab("tab-a")
+        self.assertTrue(net.is_remote_origin())
+        self.assertEqual(asked, [1])
 
 
 if __name__ == "__main__":

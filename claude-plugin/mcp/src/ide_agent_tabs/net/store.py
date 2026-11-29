@@ -482,6 +482,15 @@ class NetStore:
         row = self._read(lambda: self._one("SELECT peer FROM remote_tabs WHERE tab_id = ?", tab_id))
         return None if row is None else str(row["peer"])
 
+    def has_peer_launches(self) -> bool:
+        row = self._read(
+            lambda: self._one(
+                "SELECT EXISTS(SELECT 1 FROM remote_tabs) OR EXISTS(SELECT 1 FROM launches)"
+                " OR EXISTS(SELECT 1 FROM requests WHERE op = 'open' AND state = 'completed' AND tab_id IS NOT NULL) AS found"
+            )
+        )
+        return row is not None and bool(row["found"])
+
     def begin_launch(self, peer: str, request_id: str, folder: str, started_ms: int) -> None:
         self._tx(
             lambda: self._run(
