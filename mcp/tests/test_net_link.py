@@ -574,8 +574,10 @@ class RunningServersTest(unittest.TestCase):
             probed.append(port)
             return shared_client.Probe("free") if port == 47832 else shared_client.Probe("ours", {"port": port})
 
-        def verified(_home: str, port: int, health: Mapping[str, Any]) -> str | None:
-            return None if port == 47833 else f"token-{health['port']}"
+        def verified(_home: str, port: int, found: shared_client.Probe) -> str | None:
+            if found.kind != "ours" or found.health is None or port == 47833:
+                return None
+            return f"token-{found.health['port']}"
 
         with mock.patch.object(shared_client, "probe", probe), mock.patch.object(shared_client, "verified_token", verified):
             found = shared_client.running_servers(home, [47830, 0, 47831])
