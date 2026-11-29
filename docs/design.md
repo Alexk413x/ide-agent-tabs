@@ -3428,10 +3428,14 @@ launch plan, and the request can't name a permission mode.
   it (`shared/socket_owner.py`). On Linux the server finds the connection's inode in `/proc/net/tcp` or
   `tcp6` by its two ports, then the process whose `/proc/<pid>/fd` holds `socket:[<inode>]`, reading the
   pid the headers name first. On Windows `GetExtendedTcpTable` with `TCP_TABLE_OWNER_PID_ALL` names the
-  owning pid. A session counts as remote when either the claimed pid or the connection's owner descends
+  owning pid. On macOS the server asks libproc, the pid the headers name first and then every pid from
+  `proc_listallpids`, for each process's socket descriptors (`proc_pidinfo` with `PROC_PIDLISTFDS`) and
+  each one's `socket_fdinfo` (`proc_pidfdinfo` with `PROC_PIDFDSOCKETINFO`), and takes the process
+  whose TCP socket has the client's address and port as its local end and the server's as its foreign
+  end. A session counts as remote when either the claimed pid or the connection's owner descends
   from a tab a peer opened. The owner is looked up only when a tool call asks for the caller's origin,
   once per connection, within 0.5 s, and any failure leaves it unknown. Unknown, and every platform
-  without a lookup, such as macOS, leaves the decision to the headers as before. Claude Code, Codex
+  without a lookup, leaves the decision to the headers as before. Claude Code, Codex
   and Copilot CLI open the connection from the agent process itself, not from the headers helper, so a
   local client's owner descends from no peer-opened tab and keeps its verdict.
 - These are guardrails, not containment. A remote-origin agent can execute code without a new prompt
