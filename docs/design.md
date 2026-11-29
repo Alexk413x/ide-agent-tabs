@@ -3567,7 +3567,9 @@ launch plan, and the request can't name a permission mode.
   plugin's tools: `read_messages`, `send_message`, `wait_for_message` and `list_sessions`. Without them, the tab's
   first step, reading its task with `read_messages`, stops at a permission prompt that nobody answers, and the tab
   never reads the task (seen on Claude Code 2.1.332). The receiver sets the list; a request can't name a tool. Every
-  other tool still asks the local user. Codex tabs are unchanged.
+  other tool still asks the local user. Codex tabs are unchanged. Because these four run without a prompt, a session that
+  another machine started can't message a session on the machine it runs on, and `list_sessions` gives it its own row
+  and the rows of the machine that opened it. An injected task therefore can't reach the local user's other sessions.
 - **Codex:** `--sandbox workspace-write --ask-for-approval on-request -c approvals_reviewer="user"`.
   The launch plan always passes the granted folder with `-C`, because a Codex shell can resolve a
   relative path outside it. Within the workspace, Codex edits files and runs ordinary commands without

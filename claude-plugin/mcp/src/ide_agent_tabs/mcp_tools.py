@@ -192,7 +192,7 @@ class Tools:
             "open_tab": lambda: self._open_tab(deps, args, call),
             "close_tab": lambda: self._close_tab(deps, args.get("id")),
             MOD_TOOL: lambda: self._mod(deps, args),
-            "list_sessions": lambda: messaging.list_sessions(),
+            "list_sessions": lambda: self._sessions(deps),
             "send_message": lambda: self._send(deps, args),
             "read_messages": lambda: messaging.read(call.cancel),
             "wait_for_message": lambda: messaging.wait(args, call.cancel),
@@ -229,7 +229,18 @@ class Tools:
 
             if parse_remote_target(to) is not None or deps.net.names_peer(to):
                 return deps.net.send(given)
+        # A session that a peer machine started runs these tools without a prompt, so it reaches the machine that
+        # opened it and no session on this one.
+        if deps.net is not None:
+            deps.net.refuse_local_message()
         return deps.messaging.send(given)
+
+    def _sessions(self, deps: ToolDeps) -> Any:
+        listed = deps.messaging.list_sessions()
+        if deps.net is None or not deps.net.is_remote_origin():
+            return listed
+        rows = [row for row in listed.get("sessions", []) if row.get("self") is True or row.get("route") == "remote"]
+        return {**listed, "sessions": rows}
 
     def _start_lan_listener(self, deps: ToolDeps) -> Any:
         if deps.net is None:
@@ -250,7 +261,7 @@ class Tools:
             "take": lambda: messaging.mod_take(),
             "ack": lambda: messaging.mod_settle(need(op, given.get("claim"), "claim"), op),
             "release": lambda: messaging.mod_settle(need(op, given.get("claim"), "claim"), op),
-            "sessions": lambda: messaging.list_sessions(),
+            "sessions": lambda: self._sessions(deps),
             "log": lambda: messaging.mod_log(_logged(op, given)),
             "history": lambda: messaging.mod_history(_who(given), given.get("before")),
             "message": lambda: messaging.mod_message(_who(given), need(op, given.get("id"), "id"), given.get("offset") or 0),

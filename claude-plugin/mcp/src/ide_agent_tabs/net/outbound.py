@@ -132,6 +132,9 @@ class Outbound:
                 self._store = self._open_store(self.home)
             return self._store
 
+    def is_remote_origin(self, caller: Caller) -> bool:
+        return self._origin.is_remote(caller)
+
     def require_local_origin(self, caller: Caller) -> None:
         if self._origin.is_remote(caller):
             raise OutboundError(REMOTE_ORIGIN_REFUSAL)
@@ -478,6 +481,13 @@ class SessionNet:
 
     def refuse_remote_origin(self) -> None:
         self.outbound.require_local_origin(self._caller())
+
+    def is_remote_origin(self) -> bool:
+        return self.outbound.is_remote_origin(self._caller())
+
+    def refuse_local_message(self) -> None:
+        if self.is_remote_origin():
+            raise OutboundError(REMOTE_REPLY_REFUSAL)
 
     def names_peer(self, to: object) -> bool:
         return self.outbound.names_peer(to)

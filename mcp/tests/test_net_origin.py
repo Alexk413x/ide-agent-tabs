@@ -239,13 +239,27 @@ class ToolRefusalTest(NetCase):
         self.refused("start_lan_listener", {})
         self.assertEqual(len(self.request.calls), 2)
 
-    def test_a_remote_origin_session_may_still_message_a_local_session(self) -> None:
+    def test_a_remote_origin_session_may_not_message_or_list_a_local_session(self) -> None:
         self.record_remote_tab("tab-a")
+        failed, text = self.call("send_message", {"to": "tab-b", "text": "local only"})
+        self.assertTrue(failed)
+        self.assertEqual(text, REMOTE_REPLY_REFUSAL)
+        self.assertEqual(mail.peek_unread(self.home, "tab-b"), [])
+        failed, text = self.call("agent_tabs_mod", {"op": "send", "to": "tab-b", "text": "local only"})
+        self.assertTrue(failed)
+        self.assertEqual(mail.peek_unread(self.home, "tab-b"), [])
+        failed, text = self.call("list_sessions", {})
+        self.assertFalse(failed, text)
+        self.assertEqual([r["id"] for r in json.loads(text)["sessions"]], ["tab-a"])
+        failed, text = self.call("agent_tabs_mod", {"op": "sessions"})
+        self.assertFalse(failed, text)
+        self.assertEqual([r["id"] for r in json.loads(text)["sessions"]], ["tab-a"])
+
+    def test_a_local_session_still_messages_and_lists_local_sessions(self) -> None:
         failed, text = self.call("send_message", {"to": "tab-b", "text": "local only"})
         self.assertFalse(failed, text)
         self.assertEqual([m["text"] for m in mail.peek_unread(self.home, "tab-b")], ["local only"])
         failed, text = self.call("list_sessions", {})
-        self.assertFalse(failed, text)
         self.assertEqual([r["id"] for r in json.loads(text)["sessions"]], ["tab-a", "tab-b"])
 
     def test_the_refusal_names_no_peer_and_no_tab(self) -> None:

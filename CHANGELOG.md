@@ -56,6 +56,7 @@ Plugin and MCP server 0.15.0, with VS Code 0.1.39. JetBrains is unchanged (0.4.2
   and the other network tools stay refused to it. The `open` request carries the opener's session, so the task
   arrives from an address the tab can answer, `<id>@<label>`, instead of `<label>-remote`. A peer on 0.14.6 or
   earlier refuses that field, so the sender asks again without it, and the task then arrives from `<label>-remote`.
+  Such a tab can't message or list the other sessions on the machine it runs on.
 - A tab for a project that is open in more than one window goes to the caller's window, then the focused
   window, then the window focused last, then the most recently started one. Before, it went to the most
   recently started window. This applies with and without `ide`. The deepest project that contains `path`
