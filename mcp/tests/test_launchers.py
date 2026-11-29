@@ -15,6 +15,7 @@ from support import ROOT, temp_home
 
 LAUNCH_DIR = os.path.join(ROOT, "claude-plugin", "dist", "launch")
 WINDOWS = sys.platform == "win32"
+LINUX = sys.platform == "linux"
 
 PROBE = """import json, os, sys
 with open(os.environ["PROBE_OUT"], "w", encoding="utf-8") as f:
@@ -231,7 +232,7 @@ class LauncherTest(unittest.TestCase):
         with open(pid_file, encoding="utf-8") as f:
             self.assertEqual(f.read().strip(), result.stdout)
 
-    @unittest.skipIf(WINDOWS, "the WSL wrapper runs under a POSIX sh")
+    @unittest.skipUnless(LINUX, "the WSL wrapper runs only inside a Linux distribution")
     def test_the_wsl_wrapper_starts_the_posix_launcher_and_writes_its_shell_pid(self) -> None:
         bash = find_bash()
         if bash is None:
@@ -311,6 +312,7 @@ class WslWrapperTest(unittest.TestCase):
                 expected = [f"arg:{a}" for a in surface_argv(LoginShell(shell, kind))[1:]]
                 self.assertEqual(self.lines(), [launcher, spec, *expected])
 
+    @unittest.skipUnless(LINUX, "the WSL wrapper runs only inside a Linux distribution")
     def test_it_sources_the_launcher_in_a_real_login_shell(self) -> None:
         bash = find_bash()
         if bash is None:
