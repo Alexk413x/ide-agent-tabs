@@ -589,7 +589,9 @@ class PipePoolTest(unittest.TestCase):
         sid = private_files._user_sid()
         found = [pipe_dacl(handle) for handle in pool._handles]
         self.assertEqual(len(set(found)), 1, found)
-        match = re.search(rf"\(A;;(0x[0-9a-fA-F]+);;;{re.escape(sid)}\)", found[0])
+        # Windows writes the built-in Administrator account (RID 500), which the CI runner uses, as LA.
+        trustee = f"(?:{re.escape(sid)}|LA)" if sid.endswith("-500") else re.escape(sid)
+        match = re.search(rf"\(A;;(0x[0-9a-fA-F]+);;;{trustee}\)", found[0])
         assert match is not None, found[0]
         mask = int(match.group(1), 16)
         self.assertEqual(mask & FILE_CREATE_PIPE_INSTANCE, 0, found[0])
