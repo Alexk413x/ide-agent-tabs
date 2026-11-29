@@ -5,6 +5,8 @@ import socket
 import struct
 import subprocess
 import sys
+import threading
+import time
 import unittest
 from collections.abc import Mapping, Sequence
 
@@ -12,14 +14,15 @@ from ide_agent_tabs.shared import socket_owner as so
 from ide_agent_tabs.shared.socket_owner import (
     DarwinProc,
     LinuxFs,
+    TableSnapshots,
     TcpRow,
     connection_inode,
     connection_owner,
     current_connection_pid,
     darwin_owner,
+    find_owner_pid,
     linux_owner,
     parse_fd_list,
-    parse_owner_pid_table,
     parse_proc_tcp,
     parse_socket_fdinfo,
     socket_owner,
@@ -157,13 +160,34 @@ def table(*rows: bytes) -> bytes:
 
 
 class WindowsOwnerTest(unittest.TestCase):
-    def test_the_table_rows_read_addresses_ports_and_owning_pids(self) -> None:
-        buffer = table(v4_row(2, ("127.0.0.1", 47828), ("0.0.0.0", 0), 4), v4_row(5, CLIENT, SERVER, 812))
-        self.assertEqual(parse_owner_pid_table(buffer, False)[1], TcpRow(CLIENT, SERVER, "5", 812))
-        self.assertEqual(parse_owner_pid_table(buffer[:-4], False), [parse_owner_pid_table(buffer, False)[0]], "a cut row is dropped")
-        self.assertEqual(parse_owner_pid_table(b"", False), [])
-        six = table(v6_row(5, ("::ffff:127.0.0.1", 54321), ("::ffff:127.0.0.1", 47828), 77))
-        self.assertEqual(parse_owner_pid_table(six, True), [TcpRow(CLIENT, SERVER, "5", 77)])
+    def test_the_client_row_names_its_pid_and_other_rows_do_not(self) -> None:
+        buffer = table(v4_row(2, ("127.0.0.1", 47828), ("0.0.0.0", 0), 4), v4_row(5, SERVER, CLIENT, 4000), v4_row(5, CLIENT, SERVER, 812))
+        self.assertEqual(find_owner_pid(buffer, False, CLIENT, SERVER), 812)
+        self.assertIsNone(find_owner_pid(buffer[:-4], False, CLIENT, SERVER), "a cut row is dropped")
+        self.assertIsNone(find_owner_pid(b"", False, CLIENT, SERVER))
+        self.assertIsNone(find_owner_pid(table(v4_row(5, CLIENT, ("127.0.0.1", 47829), 812)), False, CLIENT, SERVER))
+        self.assertIsNone(find_owner_pid(table(v4_row(2, CLIENT, SERVER, 812)), False, CLIENT, SERVER), "a listener")
+        self.assertIsNone(find_owner_pid(table(v4_row(5, CLIENT, SERVER, 0)), False, CLIENT, SERVER), "a row with no owner")
+        self.assertIsNone(
+            find_owner_pid(struct.pack("<I", 9) + v4_row(5, SERVER, CLIENT, 1), False, CLIENT, SERVER), "a count past the end"
+        )
+        self.assertIsNone(find_owner_pid(buffer, False, ("::1", 54321), ("::1", 47828)), "an IPv6 pair is not in the IPv4 table")
+
+    def test_only_the_low_half_of_a_port_field_counts(self) -> None:
+        state, local_ip, local_port, remote_ip, remote_port, pid = struct.unpack("<6I", v4_row(5, CLIENT, SERVER, 812))
+        dirty = struct.pack("<6I", state, local_ip, local_port | 0xBEEF0000, remote_ip, remote_port | 0x12340000, pid)
+        self.assertEqual(find_owner_pid(table(dirty), False, CLIENT, SERVER), 812)
+
+    def test_the_ipv6_table_holds_ipv6_pairs_and_mapped_ipv4_pairs(self) -> None:
+        mapped = table(v6_row(5, ("::ffff:127.0.0.1", 54321), ("::ffff:127.0.0.1", 47828), 77))
+        self.assertEqual(find_owner_pid(mapped, True, CLIENT, SERVER), 77)
+        six = table(
+            v6_row(2, ("::1", 47828), ("::", 0), 4),
+            v6_row(5, ("::1", 47828), ("::1", 54321), 9),
+            v6_row(5, ("::1", 54321), ("::1", 47828), 78),
+        )
+        self.assertEqual(find_owner_pid(six, True, ("::1", 54321), ("::1", 47828)), 78)
+        self.assertIsNone(find_owner_pid(six, True, CLIENT, SERVER))
 
     def test_the_owner_is_the_pid_of_the_client_row_in_either_table(self) -> None:
         v4 = table(v4_row(5, SERVER, CLIENT, 4000), v4_row(5, CLIENT, SERVER, 812))
@@ -172,6 +196,98 @@ class WindowsOwnerTest(unittest.TestCase):
         self.assertEqual(windows_owner(CLIENT, SERVER, lambda v6_: v6 if v6_ else table()), 77)
         self.assertIsNone(windows_owner(CLIENT, SERVER, lambda _v6: table(v4_row(5, SERVER, CLIENT, 4000))))
         self.assertIsNone(windows_owner(CLIENT, SERVER, lambda _v6: None))
+
+    def test_the_table_of_the_clients_own_family_is_read_first_and_the_other_only_on_a_miss(self) -> None:
+        read: list[bool] = []
+        v4 = table(v4_row(5, CLIENT, SERVER, 812))
+        six = table(v6_row(5, ("::1", 54321), ("::1", 47828), 78))
+
+        def tables(v6: bool) -> bytes:
+            read.append(v6)
+            return six if v6 else v4
+
+        self.assertEqual(windows_owner(CLIENT, SERVER, tables), 812)
+        self.assertEqual(read, [False])
+        read.clear()
+        self.assertEqual(windows_owner(("::1", 54321), ("::1", 47828), tables), 78)
+        self.assertEqual(read, [True])
+        read.clear()
+        self.assertIsNone(windows_owner(("127.0.0.1", 1), SERVER, tables))
+        self.assertEqual(read, [False, True])
+
+
+class TableSnapshotsTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.reads = 0
+        self.entered = threading.Event()
+        self.release = threading.Event()
+        self.rows: list[bytes] = []
+        self.gate = False
+
+    def read(self, v6: bool) -> bytes:
+        self.reads += 1
+        rows = table(*self.rows)
+        if self.gate:
+            self.entered.set()
+            self.release.wait(10)
+        return rows
+
+    def test_a_lookup_never_uses_a_read_that_began_before_it(self) -> None:
+        held = TableSnapshots(self.read)
+        self.assertIsNone(windows_owner(CLIENT, SERVER, snapshots=held))
+        before = self.reads
+        self.rows.append(v4_row(5, CLIENT, SERVER, 812))
+        self.assertEqual(windows_owner(CLIENT, SERVER, snapshots=held), 812)
+        self.assertEqual(self.reads, before + 1)
+
+    def test_lookups_that_wait_for_a_read_share_the_next_one(self) -> None:
+        held = TableSnapshots(self.read)
+        self.rows.append(v4_row(5, CLIENT, SERVER, 812))
+        self.gate = True
+        found: list[int | None] = []
+        first = threading.Thread(target=lambda: found.append(windows_owner(CLIENT, SERVER, snapshots=held)))
+        first.start()
+        self.assertTrue(self.entered.wait(10))
+        late = ("127.0.0.1", 54400)
+        self.rows.append(v4_row(5, late, SERVER, 900))
+        waiters = [threading.Thread(target=lambda: found.append(windows_owner(late, SERVER, snapshots=held))) for _ in range(8)]
+        for t in waiters:
+            t.start()
+        deadline = time.monotonic() + 10
+        while held.waiting(False) < 9 and time.monotonic() < deadline:
+            time.sleep(0.01)
+        self.assertEqual(held.waiting(False), 9, "the reader and the eight behind it")
+        self.gate = False
+        self.release.set()
+        for t in [first, *waiters]:
+            t.join(10)
+        self.assertEqual(sorted(found, key=str), [812, *[900] * 8])
+        self.assertEqual(self.reads, 2, "the first read began before the eight arrived, so they share one more")
+
+    def test_a_miss_in_a_shared_read_is_checked_against_a_read_of_its_own(self) -> None:
+        held = TableSnapshots(self.read)
+        self.gate = True
+        blocker = threading.Thread(target=lambda: held.fresh(False))
+        blocker.start()
+        self.assertTrue(self.entered.wait(10))
+        self.entered.clear()
+        found: list[int | None] = []
+        sharer = threading.Thread(target=lambda: found.append(windows_owner(CLIENT, SERVER, snapshots=held)))
+        other = threading.Thread(target=lambda: held.after_now(False))
+        other.start()
+        deadline = time.monotonic() + 10
+        while held.waiting(False) < 1 and time.monotonic() < deadline:
+            time.sleep(0.01)
+        sharer.start()
+        while held.waiting(False) < 2 and time.monotonic() < deadline:
+            time.sleep(0.01)
+        self.assertEqual(held.waiting(False), 2)
+        self.gate = False
+        self.release.set()
+        for t in (blocker, other, sharer):
+            t.join(10)
+        self.assertEqual(found, [None])
+        self.assertGreaterEqual(self.reads, 3, "the miss in the shared read led to one more read")
 
 
 def net_port(number: int) -> int:
@@ -310,6 +426,32 @@ class SocketOwnerTest(unittest.TestCase):
         accepted, _ = listener.accept()
         self.addCleanup(accepted.close)
         return listener, client, accepted
+
+    @unittest.skipUnless(sys.platform == "win32", "lookups share a table read on Windows only")
+    def test_forty_real_connections_looked_up_at_once_each_name_this_process(self) -> None:
+        listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self.addCleanup(listener.close)
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(64)
+        accepted: list[socket.socket] = []
+        for _ in range(40):
+            client = socket.create_connection(listener.getsockname()[:2])
+            self.addCleanup(client.close)
+            accepted.append(listener.accept()[0])
+            self.addCleanup(accepted[-1].close)
+        found: list[int | None] = []
+        start = threading.Barrier(40)
+
+        def look(conn: socket.socket) -> None:
+            start.wait(20)
+            found.append(socket_owner(conn, (os.getpid(),)))
+
+        threads = [threading.Thread(target=look, args=(conn,)) for conn in accepted]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(30)
+        self.assertEqual(found, [os.getpid()] * 40)
 
     @unittest.skipUnless(LOOKUP, "the owner is found on Linux, Windows and macOS")
     def test_a_real_ipv6_loopback_connection_names_this_process(self) -> None:

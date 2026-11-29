@@ -87,6 +87,10 @@ Plugin and MCP server 0.14.7, with VS Code 0.1.39 and JetBrains 0.4.21.
   rename. A guest names its host `windows-host-2` and so on when the shorter names are taken.
 - A WSL guest that said goodbye or stopped polling frees its place, so new guests can link after eight
   have come and gone.
+- On Windows, finding the process that holds a shared-server connection is faster when many sessions call at
+  once. The server reads the connection table of the client's address family first, compares rows without
+  building them, and lets lookups that wait for one table read share the next one. A lookup never uses a read
+  that began before it. With 40 lookups at once, 1,000 lookups took 0.73 s against 4.75 s before.
 
 ### Security
 
