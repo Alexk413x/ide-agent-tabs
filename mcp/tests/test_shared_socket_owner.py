@@ -1,0 +1,259 @@
+from __future__ import annotations
+
+import os
+import socket
+import struct
+import subprocess
+import sys
+import unittest
+from collections.abc import Mapping, Sequence
+
+from ide_agent_tabs.shared import socket_owner as so
+from ide_agent_tabs.shared.socket_owner import (
+    LinuxFs,
+    TcpRow,
+    connection_inode,
+    connection_owner,
+    current_connection_pid,
+    linux_owner,
+    parse_owner_pid_table,
+    parse_proc_tcp,
+    socket_owner,
+    windows_owner,
+)
+
+SERVER = ("127.0.0.1", 47828)
+CLIENT = ("127.0.0.1", 54321)
+HEADER = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n"
+TAIL = "00000000:00000000 00:00000000 00000000  1000        0"
+
+
+def line(slot: int, local: str, remote: str, state: str, inode: int) -> str:
+    return f"{slot:4}: {local} {remote} {state} {TAIL} {inode} 1 0000000000000000 100 0 0 10 0\n"
+
+
+# 47828 is BAD4 and 54321 is D431; the server's listener, the server's end, the client's end, a closed connection.
+TCP = (
+    HEADER
+    + line(0, "0100007F:BAD4", "00000000:0000", "0A", 11111)
+    + line(1, "0100007F:BAD4", "0100007F:D431", "01", 22222)
+    + line(2, "0100007F:D431", "0100007F:BAD4", "01", 33333)
+    + line(3, "0100007F:D432", "0100007F:BAD4", "06", 0)
+)
+MAPPED = "0000000000000000FFFF00000100007F"
+TCP6 = HEADER + line(0, f"{MAPPED}:D433", f"{MAPPED}:BAD4", "01", 44444)
+
+
+class FakeFs:
+    def __init__(self, files: Mapping[str, str], fds: Mapping[int, Mapping[str, str]], unreadable: Sequence[int] = ()) -> None:
+        self.files = dict(files)
+        self.fds = {pid: dict(links) for pid, links in fds.items()}
+        self.unreadable = set(unreadable)
+        self.listed: list[str] = []
+
+    def read(self, path: str) -> str | None:
+        return self.files.get(path)
+
+    def listdir(self, path: str) -> list[str]:
+        self.listed.append(path)
+        if path == "/proc":
+            return ["self", "net", *(str(pid) for pid in sorted(set(self.fds) | self.unreadable))]
+        pid = int(path.split("/")[2])
+        if pid in self.unreadable or pid not in self.fds:
+            raise PermissionError(path)
+        return list(self.fds[pid])
+
+    def readlink(self, path: str) -> str:
+        parts = path.split("/")
+        link = self.fds.get(int(parts[2]), {}).get(parts[4])
+        if link is None:
+            raise FileNotFoundError(path)
+        return link
+
+    def linux(self) -> LinuxFs:
+        return LinuxFs(self.read, self.listdir, self.readlink)
+
+
+def proc(**fds: Mapping[str, str]) -> FakeFs:
+    return FakeFs({"/proc/net/tcp": TCP, "/proc/net/tcp6": TCP6}, {int(k[1:]): v for k, v in fds.items()}, unreadable=[2])
+
+
+class ProcTableTest(unittest.TestCase):
+    def test_rows_read_addresses_ports_states_and_inodes(self) -> None:
+        rows = parse_proc_tcp(TCP, "little")
+        self.assertEqual(rows[0], TcpRow(("127.0.0.1", 47828), ("0.0.0.0", 0), "0A", 11111))
+        self.assertEqual(rows[2], TcpRow(CLIENT, SERVER, "01", 33333))
+        self.assertEqual(len(rows), 4)
+
+    def test_a_v4_mapped_ipv6_row_reads_as_ipv4_and_byte_order_follows_the_host(self) -> None:
+        self.assertEqual(parse_proc_tcp(TCP6, "little"), [TcpRow(("127.0.0.1", 54323), SERVER, "01", 44444)])
+        big = HEADER + line(0, "7F000001:D431", "7F000001:BAD4", "01", 5)
+        self.assertEqual(parse_proc_tcp(big, "big"), [TcpRow(CLIENT, SERVER, "01", 5)])
+        native = HEADER + line(0, "::1", "x", "01", 5) + line(1, "0100007F:ZZZZ", "0100007F:BAD4", "01", 6) + "   2: short\n"
+        self.assertEqual(parse_proc_tcp(native), [], "malformed rows are skipped")
+
+    def test_the_client_end_is_found_and_not_the_servers_end_the_listener_or_a_closed_row(self) -> None:
+        fs = proc().linux()
+        self.assertEqual(connection_inode(CLIENT, SERVER, fs), 33333)
+        self.assertEqual(connection_inode(("127.0.0.1", 54323), SERVER, fs), 44444, "found in tcp6")
+        self.assertIsNone(connection_inode(("127.0.0.1", 54322), SERVER, fs), "a row without an inode has no owner")
+        self.assertIsNone(connection_inode(("127.0.0.2", 54321), SERVER, fs))
+        self.assertIsNone(connection_inode(CLIENT, SERVER, FakeFs({}, {}).linux()))
+
+
+class LinuxOwnerTest(unittest.TestCase):
+    def test_the_process_holding_the_socket_is_found_past_unreadable_ones(self) -> None:
+        fs = proc(p7={"0": "/dev/null", "3": "socket:[22222]"}, p9={"0": "pipe:[5]", "4": "socket:[33333]"})
+        self.assertEqual(linux_owner(CLIENT, SERVER, (), fs.linux()), 9)
+        self.assertIsNone(linux_owner(("127.0.0.1", 1), SERVER, (), fs.linux()), "no connection, no scan")
+
+    def test_the_hinted_pid_is_read_first_and_a_wrong_hint_costs_one_listing(self) -> None:
+        fs = proc(p7={"3": "socket:[1]"}, p9={"4": "socket:[33333]"})
+        self.assertEqual(linux_owner(CLIENT, SERVER, (9,), fs.linux()), 9)
+        self.assertEqual(fs.listed, ["/proc/9/fd"])
+        fs = proc(p7={"3": "socket:[1]"}, p9={"4": "socket:[33333]"})
+        self.assertEqual(linux_owner(CLIENT, SERVER, (7, 0, -3), fs.linux()), 9)
+        self.assertEqual(fs.listed, ["/proc/7/fd", "/proc", "/proc/2/fd", "/proc/9/fd"], "the hint is not read twice")
+
+    def test_a_socket_no_readable_process_holds_has_no_owner(self) -> None:
+        self.assertIsNone(linux_owner(CLIENT, SERVER, (), proc(p7={"3": "socket:[1]"}).linux()))
+        broken = proc(p7={"3": "socket:[33333]"})
+        broken.files.pop("/proc/net/tcp")
+        self.assertIsNone(linux_owner(CLIENT, SERVER, (), broken.linux()))
+
+    def test_a_search_that_runs_out_of_time_finds_nothing(self) -> None:
+        fs = proc(p7={str(n): "socket:[1]" for n in range(50)}, p9={"4": "socket:[33333]"})
+        ticks = iter(range(1000))
+        self.assertIsNone(linux_owner(CLIENT, SERVER, (), fs.linux(), clock=lambda: next(ticks) / 100, timeout_s=0.2))
+        self.assertNotIn("/proc/9/fd", fs.listed)
+
+
+def v4_row(state: int, local: tuple[str, int], remote: tuple[str, int], pid: int) -> bytes:
+    def addr(ip: str) -> int:
+        return struct.unpack("<I", socket.inet_aton(ip))[0]
+
+    def port(number: int) -> int:
+        return struct.unpack("<H", struct.pack(">H", number))[0]
+
+    return struct.pack("<6I", state, addr(local[0]), port(local[1]), addr(remote[0]), port(remote[1]), pid)
+
+
+def v6_row(state: int, local: tuple[str, int], remote: tuple[str, int], pid: int) -> bytes:
+    def port(number: int) -> int:
+        return struct.unpack("<H", struct.pack(">H", number))[0]
+
+    ip = socket.inet_pton(socket.AF_INET6, local[0])
+    rip = socket.inet_pton(socket.AF_INET6, remote[0])
+    return struct.pack("<16sII16sIIII", ip, 0, port(local[1]), rip, 0, port(remote[1]), state, pid)
+
+
+def table(*rows: bytes) -> bytes:
+    return struct.pack("<I", len(rows)) + b"".join(rows)
+
+
+class WindowsOwnerTest(unittest.TestCase):
+    def test_the_table_rows_read_addresses_ports_and_owning_pids(self) -> None:
+        buffer = table(v4_row(2, ("127.0.0.1", 47828), ("0.0.0.0", 0), 4), v4_row(5, CLIENT, SERVER, 812))
+        self.assertEqual(parse_owner_pid_table(buffer, False)[1], TcpRow(CLIENT, SERVER, "5", 812))
+        self.assertEqual(parse_owner_pid_table(buffer[:-4], False), [parse_owner_pid_table(buffer, False)[0]], "a cut row is dropped")
+        self.assertEqual(parse_owner_pid_table(b"", False), [])
+        six = table(v6_row(5, ("::ffff:127.0.0.1", 54321), ("::ffff:127.0.0.1", 47828), 77))
+        self.assertEqual(parse_owner_pid_table(six, True), [TcpRow(CLIENT, SERVER, "5", 77)])
+
+    def test_the_owner_is_the_pid_of_the_client_row_in_either_table(self) -> None:
+        v4 = table(v4_row(5, SERVER, CLIENT, 4000), v4_row(5, CLIENT, SERVER, 812))
+        self.assertEqual(windows_owner(CLIENT, SERVER, lambda v6: None if v6 else v4), 812)
+        v6 = table(v6_row(5, ("::ffff:127.0.0.1", 54321), ("::ffff:127.0.0.1", 47828), 77))
+        self.assertEqual(windows_owner(CLIENT, SERVER, lambda v6_: v6 if v6_ else table()), 77)
+        self.assertIsNone(windows_owner(CLIENT, SERVER, lambda _v6: table(v4_row(5, SERVER, CLIENT, 4000))))
+        self.assertIsNone(windows_owner(CLIENT, SERVER, lambda _v6: None))
+
+
+class _Broken:
+    def getpeername(self) -> object:
+        raise OSError("not connected")
+
+    def getsockname(self) -> object:
+        return SERVER
+
+
+class SocketOwnerTest(unittest.TestCase):
+    def test_other_platforms_and_failures_answer_none(self) -> None:
+        a, b = socket.socketpair()
+        self.addCleanup(a.close)
+        self.addCleanup(b.close)
+        self.assertIsNone(socket_owner(a, (), "darwin"))
+        self.assertIsNone(socket_owner(_Broken(), (), "linux"))  # type: ignore[arg-type]
+
+    def test_a_lookup_that_raises_answers_none(self) -> None:
+        original = so.linux_owner
+
+        def boom(*_a: object, **_k: object) -> int | None:
+            raise RuntimeError("boom")
+
+        so.linux_owner = boom
+        try:
+            _, _, accepted = self.pair()
+            self.assertIsNone(socket_owner(accepted, (), "linux"))
+        finally:
+            so.linux_owner = original
+
+    def pair(self) -> tuple[socket.socket, socket.socket, socket.socket]:
+        listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self.addCleanup(listener.close)
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(1)
+        client = socket.create_connection(listener.getsockname()[:2])
+        self.addCleanup(client.close)
+        accepted, _ = listener.accept()
+        self.addCleanup(accepted.close)
+        return listener, client, accepted
+
+    @unittest.skipUnless(sys.platform.startswith("linux") or sys.platform == "win32", "the owner is found on Linux and Windows")
+    def test_a_real_loopback_connection_names_the_process_that_opened_it(self) -> None:
+        _, _, accepted = self.pair()
+        self.assertEqual(socket_owner(accepted), os.getpid())
+        listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self.addCleanup(listener.close)
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(1)
+        code = "import socket,sys; s=socket.create_connection(('127.0.0.1', int(sys.argv[1]))); print('up', flush=True); sys.stdin.read()"
+        child = subprocess.Popen(
+            [sys.executable, "-I", "-S", "-c", code, str(listener.getsockname()[1])],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            text=True,
+        )
+        self.addCleanup(child.wait, 10)
+        assert child.stdin is not None and child.stdout is not None
+        self.addCleanup(child.stdin.close)
+        conn, _ = listener.accept()
+        self.addCleanup(conn.close)
+        self.assertEqual(child.stdout.readline().strip(), "up")
+        self.assertEqual(socket_owner(conn), child.pid)
+        self.assertEqual(socket_owner(conn, (os.getpid(), child.pid)), child.pid, "a hint that does not hold it is passed over")
+
+
+class ConnectionContextTest(unittest.TestCase):
+    def test_the_owner_is_known_only_inside_the_call_and_a_failing_resolver_is_unknown(self) -> None:
+        self.assertIsNone(current_connection_pid())
+        asked: list[int] = []
+
+        def resolve() -> int | None:
+            asked.append(1)
+            return 4321
+
+        with connection_owner(resolve):
+            self.assertEqual(asked, [], "nothing is looked up until asked")
+            self.assertEqual(current_connection_pid(), 4321)
+        self.assertIsNone(current_connection_pid())
+
+        def boom() -> int | None:
+            raise OSError("gone")
+
+        with connection_owner(boom):
+            self.assertIsNone(current_connection_pid())
+
+
+if __name__ == "__main__":
+    unittest.main()

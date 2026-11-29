@@ -3,6 +3,18 @@
 Each entry names the Claude Code plugin version (`claude-plugin/.claude-plugin/plugin.json`) and the
 bundled IDE versions when they change. Tags are `ide-agent-tabs--v<version>`.
 
+## Unreleased
+
+These changes ship with the next plugin version.
+
+### Security
+
+- The shared server checks which process holds the client end of each connection, on Linux and
+  Windows, and treats a session as started by a peer when that process descends from a tab a peer
+  opened. Before, a session a peer started could read the local token, call the server without a pid
+  header, claim any folder, and be treated as local, which let it call other machines. macOS keeps the
+  header-based check.
+
 ## 0.14.6
 
 Plugin and MCP server 0.14.6, with VS Code 0.1.38. JetBrains is unchanged (0.4.20).

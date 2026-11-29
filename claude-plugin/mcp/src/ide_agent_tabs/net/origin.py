@@ -22,6 +22,9 @@ class Caller(NamedTuple):
     tab: str | None = None
     pid: int | None = None
     pid_start: int | None = None
+    # The process the operating system says holds the client end of the caller's connection to the shared server,
+    # when it could be found. The other fields come from what the client sent, which any local process can write.
+    socket_pid: int | None = None
 
 
 def _canonical(path: str) -> str:
@@ -53,7 +56,7 @@ class OriginChecker:
         self._lookup = lookup
         self._lock = threading.Lock()
         self._store: NetStore | None = None
-        self._cache: dict[str, int] = {}
+        self._cache: dict[tuple[str, int | None], int] = {}
 
     def close(self) -> None:
         with self._lock:
@@ -86,18 +89,24 @@ class OriginChecker:
         found = (read_presence(self.home, name) for name in names)
         return [p for p in found if p is not None]
 
+    # The ancestry of the pid the caller named and of the process that holds its connection, together: a session
+    # counts as started by a peer when either descends from a tab a peer opened.
     def _chain(self, caller: Caller) -> dict[int, float]:
-        if caller.pid is None:
+        starts = [pid for pid in (caller.pid, caller.socket_pid) if pid is not None]
+        if not starts:
             return {}
         lookup = self._lookup()
         chain: dict[int, float] = {}
-        pid = caller.pid
-        for _ in range(MAX_DEPTH):
-            info = lookup(pid)
-            if info is None or pid in chain:
-                break
-            chain[pid] = info.start_ms
-            pid = info.ppid
+        for start in starts:
+            pid = start
+            for _ in range(MAX_DEPTH):
+                if pid in chain:
+                    break
+                info = lookup(pid)
+                if info is None:
+                    break
+                chain[pid] = info.start_ms
+                pid = info.ppid
         return chain
 
     def _ancestor_tabs(self, caller: Caller) -> list[str]:
@@ -127,8 +136,9 @@ class OriginChecker:
         if not os.path.exists(db_path(self.home)):
             return False
         now = self._now()
+        key = (caller.session, caller.socket_pid)
         with self._lock:
-            hit = self._cache.get(caller.session)
+            hit = self._cache.get(key)
         if hit is not None and 0 <= now - hit < CACHE_MS:
             return True
         try:
@@ -140,5 +150,5 @@ class OriginChecker:
             with self._lock:
                 if len(self._cache) >= MAX_CACHED:
                     self._cache.clear()
-                self._cache[caller.session] = now
+                self._cache[key] = now
         return remote
