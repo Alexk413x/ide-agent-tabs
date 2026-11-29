@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import contextlib
 import math
+import ntpath
 import os
+import posixpath
 import threading
 import time
 import uuid
@@ -18,7 +20,7 @@ from .ide_catalog import IdeEntry, entry_for_product, find_ide_entry, matches_pr
 from .ide_client import IdeCall, IdeError
 from .ide_installs import IdeInstall, discover_ides, ide_launch_command, launch_environment, spawn_ide, system_discovery
 from .installed import is_cmd_shim, is_installed
-from .jsjson import js_round, js_string
+from .jsjson import js_round, js_string, trim
 from .launch_plan import ORI_AGENTS, ORI_PREFIX, LaunchPlan, LaunchRequest, plan_launch
 from .net.wsl import Paths, is_wsl, windows_profile
 from .parallel import Task, run_all
@@ -198,6 +200,37 @@ def _pending_reply(entry: IdeEntry, request: OpenRequest, settings: AgentSetting
             "If it doesn't load by then, the tab opens in the caller's IDE or terminal instead."
         ),
     }
+
+
+UPDATE_IDE_HINT = "run /ide-agent-tabs:update to update it"
+
+
+def _plural(n: int, word: str) -> str:
+    return f"{n} {word}" if n == 1 else f"{n} {word}s"
+
+
+def _window_outcome(reply: Mapping[str, Any], product: str) -> dict[str, Any]:
+    window = reply.get("window")
+    if window == "closing":
+        return {"windowClosing": True}
+    if window == "kept":
+        left = reply.get("tabsLeft")
+        held = f" {_plural(left, 'agent tab')}" if isinstance(left, int) and not isinstance(left, bool) else " other agent tabs"
+        return {"windowClosing": False, "note": f"The {product} window stays open because it still holds{held}."}
+    return {
+        "windowClosing": False,
+        "note": f"The Agent Tabs plugin in {product} is too old to close windows, so the window stays open; {UPDATE_IDE_HINT}.",
+    }
+
+
+# An IDE plugin from before close-window answers 404 for the route: VS Code with its own JSON error, a JetBrains
+# IDE with its built-in server's page.
+def _close_window_error(e: IdeError, product: str) -> str:
+    body = e.body if isinstance(e.body, dict) else None
+    given = body.get("error") if body is not None else None
+    if e.status == 404 and (not isinstance(given, str) or "route" in given):
+        return f"the Agent Tabs plugin in {product} is too old to close windows; {UPDATE_IDE_HINT}"
+    return error_text(e)
 
 
 def _candidate(info: IdeInfo) -> IdeCandidate:
@@ -947,7 +980,7 @@ class Service:
             errors.append(error_text(e))
         return {"ok": False, "reason": "; ".join(errors)}
 
-    def close_tab(self, tab_id: str | None = None) -> dict[str, Any]:
+    def close_tab(self, tab_id: str | None = None, close_window: bool = False) -> dict[str, Any]:
         own = self.deps.env.get(TAB_ID_ENV)
         target = tab_id if tab_id is not None else own
         if not target:
@@ -958,16 +991,26 @@ class Service:
                 ending = self.deps.presence.read(self.deps.home, target)
         record = self._stored_tab(target)
         if record is not None:
-            return self._close_terminal_tab(record, target, target == own, ending)
+            closed = self._close_terminal_tab(record, target, target == own, ending)
+            if close_window:
+                closed["note"] = f"{closed['product']} closes a window by itself once the window's last tab closes."
+            closed.pop("product", None)
+            return closed
         owner = self._ide_owner(target)
         if owner is None:
             raise ToolError(f"no open agent tab with id {target}; list_tabs shows the open ones")
+        body: dict[str, Any] = {"id": target}
+        if close_window:
+            body["closeWindow"] = True
         try:
-            self.call_ide(owner, "close", {"id": target})
+            reply = self.call_ide(owner, "close", body)
         except Exception as e:
             raise ToolError(error_text(e)) from e
         self._record_ended(ending)
-        return {"id": target, "ide": owner.id, "closed": True}
+        result: dict[str, Any] = {"id": target, "ide": owner.id, "closed": True}
+        if close_window:
+            result.update(_window_outcome(reply, owner.product))
+        return result
 
     def _close_terminal_tab(self, record: TerminalTab, target: str, is_self: bool, ending: dict[str, Any] | None) -> dict[str, Any]:
         driver = self._driver(record["terminal"])
@@ -986,13 +1029,47 @@ class Service:
                     close()
 
             threading.Timer(self.deps.self_close_delay_ms / 1000, close_quietly).start()
-            return {"id": target, "ide": driver.name, "closing": True}
+            return {"id": target, "ide": driver.name, "closing": True, "product": driver.label}
         try:
             close()
         except Exception as e:
             raise ToolError(f"{driver.label}: {error_text(e)}") from e
         self._record_ended(ending)
-        return {"id": target, "ide": driver.name, "closed": True}
+        return {"id": target, "ide": driver.name, "closed": True, "product": driver.label}
+
+    # An IDE window is closed only when the IDE itself finds no agent tab in it, so the check and the close happen
+    # together there. A terminal window needs no tool: it closes by itself with its last tab, and one with no agent
+    # tab left holds only the user's own shells.
+    def close_window(self, path: str, ide: str | None = None) -> dict[str, Any]:
+        if trim(path) == "" or not (ntpath.isabs(path) if self.is_windows else posixpath.isabs(path)):
+            raise ToolError(f"path must be an absolute folder path: {path}")
+        driver = self._driver(ide)
+        if driver is not None:
+            raise ToolError(
+                f"{driver.label} closes a window by itself once its last tab closes, and a {driver.label} window with no agent tab "
+                "holds only the user's own shells, so Agent Tabs leaves it open"
+            )
+        endpoints = self._registry().endpoints
+        if ide is not None:
+            endpoints = [e for e in endpoints if e.id == ide] or [e for e in endpoints if product_matches_name(e.product, ide)]
+            if not endpoints:
+                raise ToolError(f"no running IDE matches {ide}; the Agent Tabs command line's list-ides prints the ids")
+        infos, errors = self._infos(endpoints)
+        found = [(i, p) for i in infos for p in i.projects if same_folder(p.path, path, self.is_windows)]
+        if not found:
+            detail = f" IDE errors: {'; '.join(e['error'] for e in errors)}" if errors else ""
+            raise ToolError(f"no IDE window has {path} open.{detail}")
+        if len(found) > 1:
+            listed = ", ".join(f"{i.endpoint.id} ({i.product})" for i, _ in found)
+            raise ToolError(f"{len(found)} IDE windows have {path} open: {listed}; pass ide set to one of those ids")
+        info, project = found[0]
+        try:
+            self.call_ide(info.endpoint, "close-window", {"path": project.path})
+        except IdeError as e:
+            raise ToolError(_close_window_error(e, info.product)) from e
+        except Exception as e:
+            raise ToolError(error_text(e)) from e
+        return {"ide": info.endpoint.id, "product": info.product, "path": project.path, "closing": True}
 
     def _record_ended(self, ending: dict[str, Any] | None) -> None:
         if ending is None:

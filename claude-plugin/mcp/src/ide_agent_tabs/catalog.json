@@ -125,15 +125,50 @@
     {
       "name": "close_tab",
       "title": "Close an agent tab",
-      "description": "Close an agent tab by id, which ends its session. Leave out id to close the caller's own tab (the session's IDE_AGENT_TABS_ID), and only when the user means this tab. Returns id, ide and closed: true, or closing: true for the caller's own tab, which closes half a second later. It closes only tabs Agent Tabs opened.",
+      "description": "Close an agent tab by id, which ends its session. Leave out id to close the caller's own tab (the session's IDE_AGENT_TABS_ID), and only when the user means this tab. Pass closeWindow: true to also close the tab's IDE window once no agent tab is left in it. Returns id, ide and closed: true, or closing: true for the caller's own tab, which closes half a second later. With closeWindow, windowClosing says whether the IDE window is closing, and note says why not. It closes only tabs Agent Tabs opened.",
       "inputSchema": {
         "type": "object",
         "properties": {
           "id": {
             "description": "Tab id from open_tab or list_tabs.",
             "type": "string"
+          },
+          "closeWindow": {
+            "description": "true also closes the IDE window the tab was in, once the IDE finds no other agent tab there. Pass it only when the user asked to close the window. A terminal window closes by itself with its last tab.",
+            "type": "boolean"
           }
         },
+        "$schema": "http://json-schema.org/draft-07/schema#"
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": false
+      },
+      "execution": {
+        "taskSupport": "forbidden"
+      }
+    },
+    {
+      "name": "close_window",
+      "title": "Close an empty IDE window",
+      "description": "Close an IDE window that holds no agent tab, such as a window Agent Tabs opened whose last agent tab closed. path names the window by the folder it has open, as list-ides shows its projects; when several IDE windows have that folder open, pass ide to pick one. The IDE checks that the window holds no agent tab and refuses to close it otherwise; close its tabs with close_tab first. It doesn't close terminal windows, which close by themselves with their last tab. The IDE may still ask the user to save open files. Call it only when the user asks to close the window. Returns ide, product, path and closing: true.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "Absolute path of the folder the window has open."
+          },
+          "ide": {
+            "description": "An IDE id such as vscode-1234-ab12cd34 or jetbrains-12345, which the Agent Tabs command line's list-ides prints, or an IDE name such as vscode, cursor, antigravity or idea. Leave out when only one IDE window has path open.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path"
+        ],
         "$schema": "http://json-schema.org/draft-07/schema#"
       },
       "annotations": {
