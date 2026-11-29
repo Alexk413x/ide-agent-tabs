@@ -3565,19 +3565,33 @@ on the hub machine, and nothing starts it yet.
   tokens that rotate. Registration takes only the claude.ai callback. CIMD is not offered, because it
   needs an outbound fetch.
 - `/authorize` shows a page that asks for a pairing code. `agent-tabs connector pair` prints one: 8
-  characters, 10 minutes, one use, locked after 3 wrong tries. Auth endpoints take 10 tries a minute.
-- Tokens are stored as SHA-256 hashes in `connector/state.json`, written 0600. Access tokens last an hour
-  and refresh tokens 30 days. `agent-tabs connector revoke` drops every client and token.
+  characters, 10 minutes, one use, stored as a salted PBKDF2 hash. The page warns not to continue from a
+  link someone sent, because the code would connect that person's Claude account.
+- Registration is open to anyone who can reach the URL, so nothing an unpaired client does can touch a
+  paired one. Unpaired clients expire after 10 minutes and at most 32 are kept; only unpaired clients are
+  evicted. Wrong codes count against the client that sent them (3 tries each), never against the code, so a
+  stranger can't burn it. Registration takes 5 a minute and approvals 20 a minute, in separate buckets.
+  Token requests have no limit, so strangers can't crowd out a refresh.
+- Tokens are stored as SHA-256 hashes in `connector/state.json`, written 0600 under a file lock, because
+  `pair` and `revoke` run in other processes. Access tokens last an hour and refresh tokens 30 days. A
+  rotated refresh token that comes back ends its whole grant. A code issued before `revoke` can't be
+  exchanged. `agent-tabs connector revoke` drops every client and token.
+- Every socket read times out after 20 seconds, at most 32 requests are handled at once, and at most 4
+  `wait_for_message` calls run at once.
 - `/mcp` without a valid token answers 401 with `WWW-Authenticate: Bearer resource_metadata=...`, as
   claude.ai expects. The shared server keeps its 403. Host must be the public host or loopback.
 - It answers `initialize`, `ping` and `tools/list` itself and forwards `tools/call` for
   `list_sessions`, `send_message`, `read_messages` and `wait_for_message` only. Every other tool is
   refused. `wait_for_message` is capped at 240 seconds, under claude.ai's 300 second call limit.
 - It forwards to the local shared server as one classic client, `x-agent-tabs-client:
-  claude-duet-connector`. That client has a stable session id and mailbox, so its sends carry `from`
-  and replies come back to it. The shared server token is sent only after the port answers as this
-  user's verified server. Its User-Agent does not contain `claude`, so the server does not take it
-  for a Claude Code tab.
+  claude-duet-connector`, with `x-agent-tabs-agent: duet`, working in `connector/workspace` under the Agent
+  Tabs home. That client has a stable session id and mailbox, so its sends carry `from` and replies come
+  back to it. Recipients see the `duet` agent and that folder, not a Claude Code session in the home folder.
+  The shared server token is sent only after the port answers as this user's verified server.
+- The workspace folder is in no `network.outboundFolders` entry until the person adds it, so by default
+  the connector sees and messages this machine's sessions only. Adding it lets Duet reach hub members.
+- A message from the connector reaches an agent that may act on it, so the server's instructions tell
+  Duet to send only what the person asked for in their own words.
 - Not in phase 1: opening and closing tabs, reading output, a machine list, a login task, and any change
   to the rule that refuses outbound calls from a tab a peer opened.
 

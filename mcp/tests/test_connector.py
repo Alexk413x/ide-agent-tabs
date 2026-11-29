@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import http.client
 import os
+import socket
 import tempfile
 import threading
 import unittest
@@ -10,9 +11,10 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 
 from ide_agent_tabs.connector import cli as connector_cli
 from ide_agent_tabs.connector import oauth
+from ide_agent_tabs.connector import server as server_module
 from ide_agent_tabs.connector.oauth import CALLBACK_URIS, AuthError, AuthServer, new_pairing_code, pkce_challenge, valid_public_url
-from ide_agent_tabs.connector.server import TOOLS, ConnectorServer
-from ide_agent_tabs.connector.upstream import CONNECTOR_CLIENT, WAIT_CAP_S, Upstream, UpstreamError
+from ide_agent_tabs.connector.server import MAX_WAITS, REGISTRATIONS_PER_MINUTE, TOOLS, ConnectorServer
+from ide_agent_tabs.connector.upstream import CONNECTOR_AGENT, CONNECTOR_CLIENT, WAIT_CAP_S, Upstream, UpstreamError
 from ide_agent_tabs.jsjson import parse, stringify
 
 PUBLIC = "https://marbles-pc.example.ts.net"
@@ -39,6 +41,11 @@ def _authorize_query(client_id: str, **extra: str) -> dict[str, str]:
     }
     query.update(extra)
     return query
+
+
+def _read_json(home: str, name: str) -> Any:
+    with open(os.path.join(home, "connector", name), encoding="utf-8") as f:
+        return parse(f.read())
 
 
 class OAuthTest(unittest.TestCase):
@@ -152,6 +159,89 @@ class OAuthTest(unittest.TestCase):
         for bad in ("http://a.ts.net", "https://a.ts.net/mcp", "https://a.ts.net:9000", "https://u:p@a.ts.net", "https://a.ts.net?x=1"):
             with self.subTest(bad=bad):
                 self.assertIsNone(valid_public_url(bad))
+
+
+class OAuthAbuseTest(unittest.TestCase):
+    """What a stranger who can reach the public URL can and can't do to the person's connection."""
+
+    def setUp(self) -> None:
+        self.dir = tempfile.TemporaryDirectory()
+        self.home = self.dir.name
+        self.clock = Clock()
+        self.auth = AuthServer(self.home, PUBLIC, self.clock)
+
+    def tearDown(self) -> None:
+        self.dir.cleanup()
+
+    def _client(self) -> str:
+        return self.auth.register({"redirect_uris": list(CALLBACK_URIS)})["client_id"]
+
+    def _paired_tokens(self) -> tuple[str, dict[str, Any]]:
+        client = self._client()
+        location = self.auth.approve(self.auth.check_authorize(_authorize_query(client)), new_pairing_code(self.home, self.clock))
+        code = parse_qs(urlsplit(location).query)["code"][0]
+        form = {"grant_type": "authorization_code", "code": code, "client_id": client, "redirect_uri": CALLBACK_URIS[0]}
+        return client, self.auth.token({**form, "code_verifier": VERIFIER})
+
+    def test_mass_registration_never_drops_a_paired_client(self) -> None:
+        client, tokens = self._paired_tokens()
+        for _ in range(oauth.MAX_PENDING_CLIENTS * 2):
+            self._client()
+        fresh = self.auth.token({"grant_type": "refresh_token", "refresh_token": tokens["refresh_token"], "client_id": client})
+        self.assertTrue(self.auth.verify_access(f"Bearer {fresh['access_token']}"))
+        state = _read_json(self.home, "state.json")
+        self.assertLessEqual(len(state["clients"]), oauth.MAX_PENDING_CLIENTS + 1)
+
+    def test_unpaired_clients_expire(self) -> None:
+        client = self._client()
+        self.clock.t += oauth.PENDING_CLIENT_TTL_S + 1
+        with self.assertRaises(AuthError):
+            self.auth.check_authorize(_authorize_query(client))
+
+    def test_a_strangers_wrong_codes_do_not_burn_the_persons_code(self) -> None:
+        stranger = self._client()
+        code = new_pairing_code(self.home, self.clock)
+        stranger_request = self.auth.check_authorize(_authorize_query(stranger))
+        for _ in range(oauth.PAIRING_TRIES + 2):
+            with self.assertRaises(AuthError):
+                self.auth.approve(stranger_request, "WRONG123")
+        with self.assertRaises(AuthError):
+            self.auth.approve(stranger_request, code)
+        person = self._client()
+        self.auth.approve(self.auth.check_authorize(_authorize_query(person)), code)
+
+    def test_a_reused_refresh_token_ends_the_grant(self) -> None:
+        client, tokens = self._paired_tokens()
+        fresh = self.auth.token({"grant_type": "refresh_token", "refresh_token": tokens["refresh_token"], "client_id": client})
+        with self.assertRaises(AuthError):
+            self.auth.token({"grant_type": "refresh_token", "refresh_token": tokens["refresh_token"], "client_id": client})
+        self.assertFalse(self.auth.verify_access(f"Bearer {fresh['access_token']}"))
+        with self.assertRaises(AuthError):
+            self.auth.token({"grant_type": "refresh_token", "refresh_token": fresh["refresh_token"], "client_id": client})
+
+    def test_a_code_issued_before_revoke_is_dead(self) -> None:
+        client = self._client()
+        location = self.auth.approve(self.auth.check_authorize(_authorize_query(client)), new_pairing_code(self.home, self.clock))
+        code = parse_qs(urlsplit(location).query)["code"][0]
+        AuthServer(self.home, PUBLIC, self.clock).revoke_all()
+        form = {"grant_type": "authorization_code", "code": code, "client_id": client, "redirect_uri": CALLBACK_URIS[0]}
+        with self.assertRaises(AuthError):
+            self.auth.token({**form, "code_verifier": VERIFIER})
+
+    def test_a_non_ascii_verifier_is_an_oauth_error(self) -> None:
+        client = self._client()
+        location = self.auth.approve(self.auth.check_authorize(_authorize_query(client)), new_pairing_code(self.home, self.clock))
+        code = parse_qs(urlsplit(location).query)["code"][0]
+        form = {"grant_type": "authorization_code", "code": code, "client_id": client, "redirect_uri": CALLBACK_URIS[0]}
+        with self.assertRaises(AuthError):
+            self.auth.token({**form, "code_verifier": "é" * 50})
+
+    def test_the_pairing_file_holds_a_salted_slow_hash(self) -> None:
+        code = new_pairing_code(self.home, self.clock)
+        record = _read_json(self.home, "pairing.json")
+        self.assertIn("salt", record)
+        self.assertNotEqual(record["hash"], oauth._digest(code))  # pyright: ignore[reportPrivateUsage]
+        self.assertNotIn(code, str(record))
 
 
 class FakeUpstream:
@@ -284,6 +374,48 @@ class ServerTest(unittest.TestCase):
                 self.assertEqual(reply["error"]["code"], -32602)
         self.assertEqual(self.upstream.calls, [])
 
+    def test_security_headers(self) -> None:
+        client = self.auth.register({"redirect_uris": list(CALLBACK_URIS)})["client_id"]
+        _, headers, _ = self._request("GET", "/authorize?" + urlencode(_authorize_query(client)))
+        self.assertIn("form-action 'self' https://claude.ai", headers["content-security-policy"])
+        self.assertEqual(headers["x-content-type-options"], "nosniff")
+        self.assertEqual(headers["referrer-policy"], "no-referrer")
+
+    def test_registration_is_limited_before_the_body_is_read(self) -> None:
+        body = stringify({"redirect_uris": list(CALLBACK_URIS)})
+        for _ in range(REGISTRATIONS_PER_MINUTE):
+            self.assertEqual(self._request("POST", "/register", body, {"Content-Type": "application/json"})[0], 201)
+        self.assertEqual(self._request("POST", "/register", body, {"Content-Type": "application/json"})[0], 429)
+
+    def test_token_requests_are_not_crowded_out(self) -> None:
+        junk = urlencode({"grant_type": "refresh_token", "refresh_token": "nope"})
+        for _ in range(30):
+            status, _, _ = self._request("POST", "/token", junk, {"Content-Type": "application/x-www-form-urlencoded"})
+            self.assertEqual(status, 400)
+        self._token()
+
+    def test_concurrent_waits_are_capped(self) -> None:
+        token = self._token()
+        for _ in range(MAX_WAITS):
+            self.server.waits.acquire()
+        try:
+            _, reply = self._rpc(token, "tools/call", {"name": "wait_for_message", "arguments": {}})
+        finally:
+            for _ in range(MAX_WAITS):
+                self.server.waits.release()
+        self.assertIs(reply["result"]["isError"], True)
+        self.assertEqual(self.upstream.calls, [])
+
+    def test_a_trickled_request_is_dropped(self) -> None:
+        old = server_module._Handler.timeout  # pyright: ignore[reportPrivateUsage]
+        server_module._Handler.timeout = 0.3  # pyright: ignore[reportPrivateUsage]
+        try:
+            with socket.create_connection(("127.0.0.1", self.port), timeout=5) as sock:
+                sock.sendall(b"POST /register HTTP/1.1\r\nHost: x\r\n")
+                self.assertEqual(sock.recv(100), b"")
+        finally:
+            server_module._Handler.timeout = old  # pyright: ignore[reportPrivateUsage]
+
     def test_newer_protocol_is_told_to_fall_back(self) -> None:
         token = self._token()
         status, reply = self._rpc(token, "server/discover", version="2026-07-28")
@@ -338,10 +470,16 @@ class UpstreamTest(unittest.TestCase):
         _, path, body, headers = conn.sent[0]
         self.assertEqual(path, "/mcp")
         self.assertEqual(headers["x-agent-tabs-client"], CONNECTOR_CLIENT)
+        self.assertEqual(headers["x-agent-tabs-agent"], CONNECTOR_AGENT)
         self.assertEqual(headers["Authorization"], "Bearer " + "a" * 64)
         self.assertEqual(headers["x-agent-tabs-cwd"], "/home/alex")
         self.assertNotIn("claude", headers["User-Agent"].lower())
         self.assertEqual(parse(body.decode("utf-8"))["params"]["arguments"]["timeout"], WAIT_CAP_S)
+
+    def test_works_in_its_own_folder_by_default(self) -> None:
+        upstream = Upstream(self.home, 47828, check=lambda: True)
+        self.assertEqual(upstream.folder, os.path.join(self.home, "connector", "workspace"))
+        self.assertTrue(os.path.isdir(upstream.folder))
 
     def test_refuses_when_the_server_is_not_ours(self) -> None:
         conn = FakeConnection("{}")

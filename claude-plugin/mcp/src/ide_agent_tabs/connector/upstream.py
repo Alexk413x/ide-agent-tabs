@@ -3,6 +3,11 @@
 The shared server keys a caller without a process id on its client id, so every call from the connector binds the
 same session, with the same id, mailbox and reply grants. Sends from it carry that session as `from`, so a session
 on another machine can answer it.
+
+That session names its agent `duet` and works in its own folder, `connector/workspace` under the Agent Tabs home,
+so a recipient never takes it for a Claude Code session in the person's home folder. The folder is outside every
+`network.outboundFolders` entry until the person adds it, so by default the connector sees and messages this
+machine's sessions only.
 """
 
 from __future__ import annotations
@@ -12,11 +17,15 @@ import os
 from typing import Any, Callable
 from urllib.parse import quote
 
+from ..files import ensure_private_dir
 from ..jsjson import parse, stringify
 from ..shared.client import probe, verified_state
-from ..shared.state import HEADER_CLIENT, HEADER_CWD, read_token
+from ..shared.state import HEADER_AGENT, HEADER_CLIENT, HEADER_CWD, read_token
+from .oauth import connector_dir
 
 CONNECTOR_CLIENT = "claude-duet-connector"
+CONNECTOR_AGENT = "duet"
+WORKSPACE_DIR = "workspace"
 # Not "claude": the shared server takes an agent from the User-Agent product, and this caller is no Claude Code session.
 USER_AGENT = "duet-connector/1"
 CLASSIC_PROTOCOL = "2025-11-25"
@@ -47,7 +56,9 @@ class Upstream:
     ) -> None:
         self.home = home
         self.port = port
-        self.folder = folder or os.path.expanduser("~")
+        self.folder = folder or os.path.join(connector_dir(home), WORKSPACE_DIR)
+        if folder is None:
+            ensure_private_dir(self.folder)
         self._connect = connect or (lambda port, timeout: http.client.HTTPConnection("127.0.0.1", port, timeout=timeout))
         self._check = check or self._verified
 
@@ -73,6 +84,7 @@ class Upstream:
             "User-Agent": USER_AGENT,
             "mcp-protocol-version": CLASSIC_PROTOCOL,
             HEADER_CLIENT: CONNECTOR_CLIENT,
+            HEADER_AGENT: CONNECTOR_AGENT,
             HEADER_CWD: quote(self.folder, safe=":/\\ "),
         }
         conn = self._connect(self.port, CALL_TIMEOUT_S)
@@ -81,7 +93,7 @@ class Upstream:
             response = conn.getresponse()
             text = response.read().decode("utf-8", "replace")
             status = response.status
-        except OSError as e:
+        except (OSError, http.client.HTTPException) as e:
             raise UpstreamError(f"the Agent Tabs server didn't answer: {type(e).__name__}") from e
         finally:
             conn.close()
