@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 import shutil
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
@@ -10,11 +11,12 @@ import unittest
 from unittest import mock
 
 from ide_agent_tabs.shared import peer as peer_module
-from ide_agent_tabs.shared.ancestry import START_SLACK_MS, process_lookup, process_start_ms
+from ide_agent_tabs.shared.ancestry import START_SLACK_MS, process_lookup, process_start_ms, process_start_raw
 from ide_agent_tabs.shared.peer import (
     ENDPOINT_FILE,
     Peer,
     endpoint_for,
+    find_endpoint,
     read_endpoint,
     remove_endpoint,
     still,
@@ -72,20 +74,50 @@ class ProcessStartTest(unittest.TestCase):
 
 
 class StillTest(unittest.TestCase):
+    def this_peer(self) -> Peer:
+        raw = process_start_raw(os.getpid())
+        assert raw is not None
+        return Peer(os.getpid(), process_start_ms(os.getpid()), raw)
+
     @unittest.skipUnless(HAS_START, "start times are read on Linux, Windows and macOS")
-    def test_the_pid_survives_only_while_the_recorded_start_matches(self) -> None:
-        start = process_start_ms(os.getpid())
-        assert start is not None
-        self.assertEqual(still(Peer(os.getpid(), start)), os.getpid())
-        self.assertEqual(still(Peer(os.getpid(), start + START_SLACK_MS - 100)), os.getpid())
-        self.assertIsNone(still(Peer(os.getpid(), start + START_SLACK_MS + 1_000)))
-        self.assertIsNone(still(Peer(os.getpid(), start - 60_000)))
+    def test_the_pid_survives_only_while_the_recorded_start_matches_exactly(self) -> None:
+        peer = self.this_peer()
+        assert peer.start_raw is not None
+        self.assertEqual(still(peer), os.getpid())
+        self.assertIsNone(still(peer._replace(start_raw=peer.start_raw + 1)))
+        self.assertIsNone(still(peer._replace(start_raw=peer.start_raw - 1)))
 
     @unittest.skipUnless(HAS_START, "start times are read on Linux, Windows and macOS")
     def test_a_process_that_is_gone_or_never_had_a_start_recorded_is_unknown(self) -> None:
-        start = process_start_ms(os.getpid())
-        self.assertIsNone(still(Peer(finished_pid(), start)))
-        self.assertIsNone(still(Peer(os.getpid(), None)))
+        peer = self.this_peer()
+        self.assertIsNone(still(peer._replace(pid=finished_pid())))
+        self.assertIsNone(still(peer._replace(start_raw=None)))
+        self.assertIsNone(still(Peer(os.getpid(), peer.start_ms)))
+
+    @unittest.skipUnless(HAS_START, "start times are read on Linux, Windows and macOS")
+    def test_the_start_of_a_live_process_reads_the_same_every_time(self) -> None:
+        first_raw, first_ms = process_start_raw(os.getpid()), process_start_ms(os.getpid())
+        for _ in range(100):
+            self.assertEqual(process_start_raw(os.getpid()), first_raw)
+            self.assertEqual(process_start_ms(os.getpid()), first_ms)
+
+    @unittest.skipUnless(HAS_START, "start times are read on Linux, Windows and macOS")
+    def test_a_child_has_a_start_of_its_own(self) -> None:
+        child = subprocess.Popen([sys.executable, "-I", "-S", "-c", "import time; time.sleep(30)"])
+        self.addCleanup(child.wait, 10)
+        self.addCleanup(child.kill)
+        self.assertNotEqual(process_start_raw(child.pid), process_start_raw(os.getpid()))
+        self.assertIsNone(process_start_raw(finished_pid()))
+
+
+class CredentialTest(unittest.TestCase):
+    def test_linux_credentials_unpack_with_unsigned_ids(self) -> None:
+        pid, uid, gid = peer_module._CRED.unpack(struct.pack("iII", 7, 2**32 - 2, 2**31 + 5))
+        self.assertEqual((pid, uid, gid), (7, 2**32 - 2, 2**31 + 5))
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "SO_PEERCRED is a Linux option")
+    def test_the_option_number_is_the_modules_when_it_has_one(self) -> None:
+        self.assertEqual(peer_module._SO_PEERCRED, getattr(socket, "SO_PEERCRED"))  # noqa: B009
 
 
 class EndpointNameTest(unittest.TestCase):
@@ -123,6 +155,13 @@ class EndpointFileTest(unittest.TestCase):
         write_endpoint(self.home, 4711, os.getpid(), self.endpoint)
         self.assertEqual(read_endpoint(self.home, 4711), self.endpoint)
         self.assertIsNone(read_endpoint(self.home, 4712), "the port is part of the file name")
+
+    def test_the_endpoint_comes_with_the_pid_of_its_server(self) -> None:
+        write_endpoint(self.home, 4711, os.getpid(), self.endpoint)
+        found = find_endpoint(self.home, 4711)
+        assert found is not None
+        self.assertEqual((found.endpoint, found.pid), (self.endpoint, os.getpid()))
+        self.assertIsNone(find_endpoint(self.home, 4712))
 
     def test_a_dead_pid_names_no_endpoint(self) -> None:
         write_endpoint(self.home, 4711, finished_pid(), self.endpoint)
@@ -176,6 +215,7 @@ class UnixPeerTest(unittest.TestCase):
         assert found is not None
         self.assertEqual(found.pid, os.getpid())
         if HAS_START:
+            self.assertIsNotNone(found.start_raw)
             self.assertEqual(still(found), os.getpid())
 
     def test_a_connection_from_a_child_names_the_child(self) -> None:

@@ -203,7 +203,7 @@ def process_lookup(platform: str = sys.platform, timeout_s: float = LOOKUP_TIMEO
     return _ps_lookup(timeout_s)
 
 
-def _windows_start_ms(pid: int) -> float | None:
+def _windows_start_raw(pid: int) -> int | None:
     if sys.platform != "win32" or pid <= 0:
         return None
     import ctypes
@@ -224,7 +224,7 @@ def _windows_start_ms(pid: int) -> float | None:
         if not k32.GetProcessTimes(handle, *(ctypes.byref(t) for t in times)):
             return None
         created = (times[0].dwHighDateTime << 32) | times[0].dwLowDateTime
-        return created / 10_000 - WINDOWS_EPOCH_OFFSET_MS if created else None
+        return created or None
     finally:
         k32.CloseHandle(handle)
 
@@ -233,16 +233,25 @@ _PROC_PIDTBSDINFO = 3
 # struct proc_bsdinfo from <sys/proc_info.h> is 136 bytes; pbi_start_tvsec and pbi_start_tvusec are its last two fields.
 _BSDINFO_SIZE = 136
 _BSDINFO_START = 120
+_LIBPROC_PATHS = ("/usr/lib/libproc.dylib", "/usr/lib/libSystem.B.dylib")
 
 
-def _darwin_start_ms(pid: int) -> float | None:
+def _darwin_start_raw(pid: int) -> int | None:
     if sys.platform != "darwin" or pid <= 0:
         return None
     import ctypes
     import struct
 
+    lib = None
+    for path in _LIBPROC_PATHS:
+        try:
+            lib = ctypes.CDLL(path)
+            break
+        except OSError:
+            continue
+    if lib is None:
+        return None
     try:
-        lib = ctypes.CDLL("/usr/lib/libproc.dylib")
         pid_info = lib.proc_pidinfo
         pid_info.argtypes = (ctypes.c_int, ctypes.c_int, ctypes.c_uint64, ctypes.c_void_p, ctypes.c_int)
         pid_info.restype = ctypes.c_int
@@ -252,14 +261,35 @@ def _darwin_start_ms(pid: int) -> float | None:
         seconds, micros = struct.unpack_from("<QQ", buffer.raw, _BSDINFO_START)
     except (OSError, AttributeError, struct.error):
         return None
-    return seconds * 1000 + micros / 1000 if seconds else None
+    return seconds * 1_000_000 + micros if seconds else None
+
+
+def _linux_start_raw(pid: int) -> int | None:
+    stat = _read(f"/proc/{pid}/stat") if pid > 0 else None
+    if stat is None:
+        return None
+    close_at = stat.rfind(")")
+    try:
+        return int(stat[close_at + 2 :].split(" ")[19]) if close_at != -1 else None
+    except (IndexError, ValueError):
+        return None
+
+
+def process_start_raw(pid: int) -> int | None:
+    if sys.platform == "win32":
+        return _windows_start_raw(pid)
+    if sys.platform == "darwin":
+        return _darwin_start_raw(pid)
+    return _linux_start_raw(pid) if sys.platform.startswith("linux") else None
 
 
 def process_start_ms(pid: int) -> float | None:
     if sys.platform == "win32":
-        return _windows_start_ms(pid)
+        created = _windows_start_raw(pid)
+        return None if created is None else created / 10_000 - WINDOWS_EPOCH_OFFSET_MS
     if sys.platform == "darwin":
-        return _darwin_start_ms(pid)
+        started = _darwin_start_raw(pid)
+        return None if started is None else started / 1000
     info = _linux_lookup()(pid) if sys.platform.startswith("linux") else None
     return None if info is None else info.start_ms
 

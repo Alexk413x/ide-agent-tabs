@@ -9,10 +9,12 @@ import threading
 import unittest
 from typing import Any
 
+from ide_agent_tabs.shared import local
 from ide_agent_tabs.shared.server import SharedServer
 from shared_support import serve
 from store_host import StoreHost
 from support import ROOT, temp_home
+from test_shared_local import pipe_home
 
 LAUNCHER = os.path.join(ROOT, "claude-plugin", "mcp", "launch", "bridge.py")
 TIMEOUT_S = 60.0
@@ -127,10 +129,31 @@ def local_endpoint_of(home: str, port: int) -> str | None:
 
 class BridgeOverLocalEndpointTest(unittest.TestCase, BridgeExchange):
     def test_the_bridge_relays_an_exchange_over_the_local_endpoint(self) -> None:
-        self.home = temp_home(self, "iat-bridge-e2e-")
+        self.home = pipe_home(self, "iat-bridge-e2e-")
         self.server = serve(self, self.home, StoreHost(self.home), version="99.0.0")
         if local_endpoint_of(self.home, self.server.port) is None:
             self.skipTest("the server opens no local endpoint here")
+        served: list[str] = []
+        original = local.LocalHandler.read_request
+
+        def counted(handler: local.LocalHandler) -> bool:
+            found = original(handler)
+            if found:
+                served.append(handler.path)
+            return found
+
+        local.LocalHandler.read_request = counted  # type: ignore[method-assign]
+        self.addCleanup(setattr, local.LocalHandler, "read_request", original)
+        self.run_exchange(self)
+        self.assertIn("/health", served)
+        self.assertGreaterEqual(served.count("/mcp"), 5)
+
+
+class BridgeWithTheSettingOffTest(unittest.TestCase, BridgeExchange):
+    def test_the_bridge_falls_back_to_loopback_when_the_server_opens_no_endpoint(self) -> None:
+        self.home = pipe_home(self, "iat-bridge-e2e-", transport="http")
+        self.server = serve(self, self.home, StoreHost(self.home), version="99.0.0")
+        self.assertIsNone(local_endpoint_of(self.home, self.server.port))
         self.run_exchange(self)
 
 

@@ -206,6 +206,10 @@ class LaunchPlanTest(unittest.TestCase):
                 self.assertIn(codex_bridge_arg(piped.bridge), plan_launch(profile, piped._replace(model="qwen3")).launch.args)
 
 
+# The service fixture runs as Linux, where the HTTP entry needs a POSIX path to the recorded interpreter.
+POSIX_HOME = unittest.skipIf(sys.platform == "win32", "the service fixture runs as Linux and needs a POSIX temp folder")
+
+
 class ServiceTest(unittest.TestCase):
     def setup(self, config: dict[str, Any] | None, **prepared: Any) -> Setup:
         s = Setup(self, config={"terminal": "fake-term", **(config or {})})
@@ -219,6 +223,7 @@ class ServiceTest(unittest.TestCase):
     def server_entries(self, args: list[str]) -> list[str]:
         return [a for a in args if a.startswith("mcp_servers.ide-agent-tabs=")]
 
+    @POSIX_HOME
     def test_pipe_gives_a_codex_terminal_tab_the_bridge_entry(self) -> None:
         s = self.setup({"sharedTransport": "pipe"})
         entries = self.server_entries(self.opened_args(s))
@@ -227,6 +232,7 @@ class ServiceTest(unittest.TestCase):
         self.assertIn(f"'--port', '{PORT}', '--home', '{s.home}']", entries[0])
         self.assertRegex(entries[0], r"'--tab', 'term-\d+', '--agent', 'codex'")
 
+    @POSIX_HOME
     def test_http_and_an_absent_setting_leave_the_command_as_it_is(self) -> None:
         commands = []
         for config in (None, {"sharedTransport": "http"}, {"sharedTransport": "bogus"}):
@@ -238,6 +244,7 @@ class ServiceTest(unittest.TestCase):
         self.assertEqual(commands[0], commands[1])
         self.assertEqual(commands[0], commands[2])
 
+    @POSIX_HOME
     def test_pipe_changes_only_the_server_entry(self) -> None:
         http_args = self.opened_args(self.setup(None))
         pipe_args = self.opened_args(self.setup({"sharedTransport": "pipe"}))
@@ -245,6 +252,7 @@ class ServiceTest(unittest.TestCase):
         changed = [a for a, b in zip(http_args, pipe_args) if a != b]
         self.assertEqual([a.split("=", 1)[0] for a in changed], ["mcp_servers.ide-agent-tabs"])
 
+    @POSIX_HOME
     def test_pipe_falls_back_to_the_http_entry_without_the_bridge_stub(self) -> None:
         s = self.setup({"sharedTransport": "pipe"}, bridge_stub=False)
         (entry,) = self.server_entries(self.opened_args(s))

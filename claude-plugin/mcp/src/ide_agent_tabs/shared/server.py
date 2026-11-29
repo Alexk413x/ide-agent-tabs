@@ -10,7 +10,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any, Callable, cast
 
 from ..clock import now_iso
-from ..files import ensure_private_dir
+from ..files import ensure_private_dir, read_text_if_exists
 from ..home import agent_tabs_home
 from ..liveness import pid_alive
 from ..server_copy import copy_root, own_build, write_copilot_config, write_port
@@ -41,6 +41,9 @@ IDLE_EXIT_MS = 8 * 60 * 60 * 1000
 IDLE_CHECK_S = 60.0
 STATE_CHECK_S = 2.0
 LOG_LIMIT_BYTES = 1024 * 1024
+# Repeated from profiles, whose imports slow the server's start; a server with the setting off never imports it.
+CONFIG_FILE = "config.json"
+SHARED_TRANSPORT_KEY = "sharedTransport"
 
 
 def port_of(args: Sequence[str], env: Mapping[str, str]) -> int:
@@ -171,7 +174,20 @@ class SharedServer:
         self.start_local()
         return True
 
+    def pipe_transport_enabled(self) -> bool:
+        try:
+            text = read_text_if_exists(os.path.join(self.home, CONFIG_FILE))
+        except OSError:
+            return False
+        if text is None or SHARED_TRANSPORT_KEY not in text:
+            return False
+        from ..profiles import resolve_settings
+
+        return resolve_settings(None, text).terminal.shared_transport == "pipe"
+
     def start_local(self) -> None:
+        if not self.pipe_transport_enabled():
+            return
         local = open_local(cast(Front, self.front), self.home, self.port, self.log)
         if local is None:
             return

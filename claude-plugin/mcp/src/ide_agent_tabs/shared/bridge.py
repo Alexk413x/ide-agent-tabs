@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import contextlib
+import functools
 import os
+import re
 import socket
 import sys
 import threading
@@ -15,6 +17,7 @@ from ..jsjson import parse, stringify
 from ..version import PACKAGE_VERSION
 from .client import Probe, connect_loopback, ensure_server, server_command, verified_state
 from .headers import HELPER_START_WAIT_MS, helper_headers, launcher_path, option_env
+from .peer import LocalEndpoint, find_endpoint
 from .state import DEFAULT_PORT, HEADER_CHALLENGE, PORT_OPTION_ENV, SERVICE, new_token, parse_port, port_from_url
 
 PARSE_ERROR = -32700
@@ -22,12 +25,25 @@ INTERNAL_ERROR = -32603
 CONNECT_TIMEOUT_S = 5.0
 HEALTH_TIMEOUT_S = 2.0
 PIPE_BUSY_WAIT_S = 2.0
+REQUEST_TIMEOUT_S = 300.0
+MAX_CONCURRENT_REQUESTS = 32
 _PIPE_BUSY = 231
+_ERROR_BROKEN_PIPE = 109
+_ERROR_NO_DATA = 232
+_ERROR_PIPE_NOT_CONNECTED = 233
+_GENERIC_READ_WRITE = 0xC0000000
+_OPEN_EXISTING = 3
+_SECURITY_SQOS_PRESENT = 0x00100000
+_SECURITY_ANONYMOUS = 0x0
+_WRITE_CHUNK = 65536
+_VERSION = re.compile(r"[0-9A-Za-z._-]{1,64}")
+_HEADER_VALUE = re.compile(r"[\x21-\x7e]{1,1024}")
 _MAX_HEAD_BYTES = 65536
 _MAX_REPLY_BYTES = 32 * 1024 * 1024
 _READ_CHUNK = 65536
 # The server's front module imports the whole server, which would slow this process's start-up, so its key is repeated here.
 _MODERN_VERSION_KEY = "io.modelcontextprotocol/protocolVersion"
+Finder = Callable[[str, int], "LocalEndpoint | None"]
 
 
 class Wire(Protocol):
@@ -54,58 +70,127 @@ class SocketWire:
     def write(self, data: bytes, /) -> None:
         self._sock.sendall(data)
 
+    # On Windows, shutdown does not wake a recv that another thread is blocked in; closing the socket does.
     def cancel(self) -> None:
         with contextlib.suppress(OSError):
             self._sock.shutdown(socket.SHUT_RDWR)
+        if sys.platform == "win32":
+            self.close()
 
     def close(self) -> None:
         with contextlib.suppress(OSError):
             self._sock.close()
 
 
+@functools.cache
+def _kernel32() -> Any:
+    assert sys.platform == "win32"
+    import ctypes
+    from ctypes import wintypes
+
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    handle = wintypes.HANDLE
+    pointer = ctypes.c_void_p
+    k32.CreateFileW.argtypes = (wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, pointer, wintypes.DWORD, wintypes.DWORD, handle)
+    k32.CreateFileW.restype = handle
+    k32.GetNamedPipeServerProcessId.argtypes = (handle, ctypes.POINTER(wintypes.ULONG))
+    k32.GetNamedPipeServerProcessId.restype = wintypes.BOOL
+    k32.ReadFile.argtypes = (handle, pointer, wintypes.DWORD, ctypes.POINTER(wintypes.DWORD), pointer)
+    k32.ReadFile.restype = wintypes.BOOL
+    k32.WriteFile.argtypes = (handle, pointer, wintypes.DWORD, ctypes.POINTER(wintypes.DWORD), pointer)
+    k32.WriteFile.restype = wintypes.BOOL
+    k32.CancelIoEx.argtypes = (handle, pointer)
+    k32.CancelIoEx.restype = wintypes.BOOL
+    k32.CloseHandle.argtypes = (handle,)
+    k32.CloseHandle.restype = wintypes.BOOL
+    return k32
+
+
 class PipeWire:
     local = True
 
-    def __init__(self, stream: Any) -> None:
-        self._stream = stream
+    def __init__(self, handle: int) -> None:
+        self._handle: int | None = handle
+        self._cancelled = False
+        self._lock = threading.Lock()
 
+    def _live(self) -> int:
+        handle = self._handle
+        if handle is None or self._cancelled:
+            raise OSError("the pipe is closed")
+        return handle
+
+    # The server disconnects a pipe instance after its reply, so a read past the reply fails with a broken-pipe error.
+    # That error is the end of the stream.
     def read(self, size: int, /) -> bytes:
-        return self._stream.read(size) or b""
+        assert sys.platform == "win32"
+        import ctypes
+        from ctypes import wintypes
+
+        handle = self._live()
+        buffer = ctypes.create_string_buffer(size)
+        count = wintypes.DWORD()
+        if _kernel32().ReadFile(handle, buffer, size, ctypes.byref(count), None):
+            return buffer.raw[: count.value]
+        error = ctypes.get_last_error()
+        if error in (_ERROR_BROKEN_PIPE, _ERROR_NO_DATA, _ERROR_PIPE_NOT_CONNECTED):
+            return b""
+        raise ctypes.WinError(error)
 
     def write(self, data: bytes, /) -> None:
+        assert sys.platform == "win32"
+        import ctypes
+        from ctypes import wintypes
+
         view = memoryview(data)
         while view:
-            view = view[self._stream.write(view) :]
+            chunk = bytes(view[:_WRITE_CHUNK])
+            count = wintypes.DWORD()
+            if not _kernel32().WriteFile(self._live(), chunk, len(chunk), ctypes.byref(count), None):
+                raise ctypes.WinError(ctypes.get_last_error())
+            if count.value == 0:
+                raise OSError("the pipe accepted no bytes")
+            view = view[count.value :]
 
-    # Closing a pipe handle while another thread waits in a read on it blocks on Windows, so the read is cancelled first.
+    # Closing a pipe handle while another thread waits in a read on it blocks on Windows, so cancel only ends the read.
+    # The thread that owns the wire closes it.
     def cancel(self) -> None:
-        if sys.platform == "win32":
-            import ctypes
-            import msvcrt
-            from ctypes import wintypes
-
-            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-            kernel32.CancelIoEx.argtypes = (wintypes.HANDLE, ctypes.c_void_p)
-            kernel32.CancelIoEx.restype = wintypes.BOOL
-            with contextlib.suppress(OSError, ValueError):
-                kernel32.CancelIoEx(msvcrt.get_osfhandle(self._stream.fileno()), None)
-        self.close()
+        assert sys.platform == "win32"
+        self._cancelled = True
+        handle = self._handle
+        if handle is not None:
+            _kernel32().CancelIoEx(handle, None)
 
     def close(self) -> None:
-        with contextlib.suppress(OSError, ValueError):
-            self._stream.close()
+        assert sys.platform == "win32"
+        with self._lock:
+            handle, self._handle = self._handle, None
+        if handle is not None:
+            _kernel32().CloseHandle(handle)
 
 
-def _open_pipe(endpoint: str) -> Wire:
+def _open_pipe(endpoint: str, server_pid: int) -> Wire:
     assert sys.platform == "win32"
+    import ctypes
+    from ctypes import wintypes
+
+    k32 = _kernel32()
+    invalid = int(ctypes.c_void_p(-1).value or 0)
     deadline = time.monotonic() + PIPE_BUSY_WAIT_S
     while True:
-        try:
-            return PipeWire(open(endpoint, "r+b", buffering=0))
-        except OSError as e:
-            if e.winerror != _PIPE_BUSY or time.monotonic() >= deadline:
-                raise
-            time.sleep(0.01)
+        # An anonymous impersonation level keeps a server that took the pipe name from acting as this user.
+        handle = k32.CreateFileW(endpoint, _GENERIC_READ_WRITE, 0, None, _OPEN_EXISTING, _SECURITY_SQOS_PRESENT | _SECURITY_ANONYMOUS, None)
+        if handle is not None and handle != invalid:
+            break
+        error = ctypes.get_last_error()
+        if error != _PIPE_BUSY or time.monotonic() >= deadline:
+            raise ctypes.WinError(error)
+        time.sleep(0.01)
+    owner = wintypes.ULONG()
+    if not k32.GetNamedPipeServerProcessId(handle, ctypes.byref(owner)) or owner.value != server_pid:
+        k32.CloseHandle(handle)
+        raise OSError(f"the pipe belongs to process {owner.value}, not to server process {server_pid}")
+    return PipeWire(int(handle))
 
 
 def _open_unix(endpoint: str, timeout_s: float) -> Wire:
@@ -120,16 +205,14 @@ def _open_unix(endpoint: str, timeout_s: float) -> Wire:
     return SocketWire(sock, True)
 
 
-def open_endpoint(endpoint: str, timeout_s: float) -> Wire:
-    return _open_pipe(endpoint) if sys.platform == "win32" else _open_unix(endpoint, timeout_s)
+def open_endpoint(endpoint: str, timeout_s: float, server_pid: int) -> Wire:
+    return _open_pipe(endpoint, server_pid) if sys.platform == "win32" else _open_unix(endpoint, timeout_s)
 
 
-def local_endpoint(home: str, port: int) -> str | None:
+def local_endpoint(home: str, port: int) -> LocalEndpoint | None:
     try:
-        from .peer import read_endpoint
-
-        return read_endpoint(home, port)
-    except Exception:  # noqa: BLE001 - no peer module, or no endpoint on this platform: the loopback path serves
+        return find_endpoint(home, port)
+    except Exception:  # noqa: BLE001 - an unreadable endpoint file leaves the loopback path to serve
         return None
 
 
@@ -137,11 +220,11 @@ def open_loopback(port: int, timeout_s: float) -> Wire:
     return SocketWire(connect_loopback(port, timeout_s), False)
 
 
-def connect(home: str, port: int, timeout_s: float, local: bool = True, find: Callable[[str, int], str | None] = local_endpoint) -> Wire:
-    endpoint = find(home, port) if local else None
-    if endpoint is not None:
+def connect(home: str, port: int, timeout_s: float, local: bool = True, find: Finder = local_endpoint) -> Wire:
+    found = find(home, port) if local else None
+    if found is not None:
         try:
-            return open_endpoint(endpoint, timeout_s)
+            return open_endpoint(found.endpoint, timeout_s, found.pid)
         except OSError as e:
             _log(f"local endpoint unavailable ({e}); using loopback")
     return open_loopback(port, timeout_s)
@@ -218,7 +301,7 @@ def health_is_ours(wire: Wire, home: str, port: int) -> bool:
 
 
 class Transport:
-    def __init__(self, home: str, port: int, find: Callable[[str, int], str | None] = local_endpoint) -> None:
+    def __init__(self, home: str, port: int, find: Finder = local_endpoint) -> None:
         self._home = home
         self._port = port
         self._find = find
@@ -294,8 +377,15 @@ def _valid_id(value: Any) -> bool:
 def _modern_version(message: Any) -> str | None:
     params = message.get("params") if isinstance(message, dict) else None
     meta = params.get("_meta") if isinstance(params, dict) else None
-    version = meta.get(_MODERN_VERSION_KEY) if isinstance(meta, dict) else None
-    return version if isinstance(version, str) else None
+    return _safe_version(meta.get(_MODERN_VERSION_KEY) if isinstance(meta, dict) else None)
+
+
+def _safe_version(value: Any) -> str | None:
+    return value if isinstance(value, str) and _VERSION.fullmatch(value) else None
+
+
+def _safe_header(value: str) -> str | None:
+    return value if _HEADER_VALUE.fullmatch(value) else None
 
 
 class _NotSent(Exception):
@@ -325,6 +415,7 @@ class Relay:
         self._token: str | None = None
         self._version: str | None = None
         self._pending: dict[str, Pending] = {}
+        self._slots = threading.BoundedSemaphore(MAX_CONCURRENT_REQUESTS)
 
     def begin(self, headers: Mapping[str, str], token: str | None) -> None:
         self._headers = dict(headers)
@@ -368,6 +459,7 @@ class Relay:
             pending.cancel()
 
     def _spawn(self, job: Job, key: str | None) -> None:
+        self._slots.acquire()
         if key is not None:
             with self._lock:
                 self._pending[key] = job.pending
@@ -384,6 +476,7 @@ class Relay:
                 with self._lock:
                     if self._pending.get(key) is job.pending:
                         del self._pending[key]
+            self._slots.release()
 
     def _fail(self, job: Job, message: str) -> None:
         if job.is_request and not job.pending.cancelled:
@@ -408,11 +501,14 @@ class Relay:
         extra: dict[str, str] = {}
         if version is not None:
             extra["MCP-Protocol-Version"] = version
-        if modern is not None and isinstance(method, str):
-            extra["Mcp-Method"] = method
+        safe_method = _safe_header(method) if isinstance(method, str) else None
+        if modern is not None and safe_method is not None:
+            extra["Mcp-Method"] = safe_method
             params = message.get("params")
             if method == "tools/call" and isinstance(params, dict) and isinstance(params.get("name"), str):
-                extra["Mcp-Name"] = quote(params["name"], safe="")
+                name = _safe_header(quote(params["name"], safe=""))
+                if name is not None:
+                    extra["Mcp-Name"] = name
         return extra
 
     def _exchange(self, job: Job, token: str) -> Answer | None:
@@ -427,13 +523,26 @@ class Relay:
             headers["Authorization"] = f"Bearer {token}"
             headers["Accept"] = "application/json"
             headers["Content-Type"] = "application/json"
+            timed_out = threading.Event()
+
+            def expire() -> None:
+                timed_out.set()
+                wire.cancel()
+
+            timer = threading.Timer(REQUEST_TIMEOUT_S, expire)
+            timer.daemon = True
+            timer.start()
             try:
                 wire.write(http_request("POST", "/mcp", self._port, headers, job.body))
                 return read_answer(wire)
             except (OSError, ValueError):
                 if job.pending.cancelled:
                     return None
+                if timed_out.is_set():
+                    raise TimeoutError(f"the Agent Tabs server gave no reply within {REQUEST_TIMEOUT_S:g} s") from None
                 raise
+            finally:
+                timer.cancel()
         finally:
             job.pending.detach()
             wire.close()
@@ -471,52 +580,44 @@ class Relay:
         if answer.status == 200:
             if not job.is_request:
                 return
-            line = _one_line(answer.body)
-            if line is None:
+            reply = _rpc_reply(answer.body)
+            if reply is None:
                 self._fail(job, "the Agent Tabs server sent an empty or unreadable reply")
                 return
-            self._remember_version(job, line)
-            self._write(line)
+            self._remember_version(job, reply[0])
+            self._write(reply[1])
             return
-        if _is_rpc(answer.body):
-            line = _one_line(answer.body)
-            if line is not None:
-                self._write(line)
+        reply = _rpc_reply(answer.body)
+        if reply is not None:
+            self._write(reply[1])
             return
         self._fail(job, _status_message(answer))
 
-    def _remember_version(self, job: Job, line: bytes) -> None:
+    def _remember_version(self, job: Job, reply: dict[str, Any]) -> None:
         if not isinstance(job.message, dict) or job.message.get("method") != "initialize":
             return
-        try:
-            reply = parse(line.decode("utf-8"))
-        except ValueError:
-            return
-        result = reply.get("result") if isinstance(reply, dict) else None
-        version = result.get("protocolVersion") if isinstance(result, dict) else None
-        if isinstance(version, str):
+        result = reply.get("result")
+        version = _safe_version(result.get("protocolVersion") if isinstance(result, dict) else None)
+        if version is not None:
             with self._lock:
                 self._version = version
 
 
 def _is_rpc(body: bytes) -> bool:
-    try:
-        data = parse(body.decode("utf-8"))
-    except ValueError:
-        return False
-    return isinstance(data, dict) and "jsonrpc" in data
+    return _rpc_reply(body) is not None
 
 
-def _one_line(body: bytes) -> bytes | None:
+def _rpc_reply(body: bytes) -> tuple[dict[str, Any], bytes] | None:
     text = body.strip()
-    if not text:
+    try:
+        data = parse(text.decode("utf-8"))
+    except (ValueError, RecursionError):
+        return None
+    if not isinstance(data, dict) or "jsonrpc" not in data:
         return None
     if b"\n" in text or b"\r" in text:
-        try:
-            return stringify(parse(text.decode("utf-8"))).encode("utf-8") + b"\n"
-        except ValueError:
-            return None
-    return text + b"\n"
+        return data, stringify(data).encode("utf-8") + b"\n"
+    return data, text + b"\n"
 
 
 def _status_message(answer: Answer) -> str:

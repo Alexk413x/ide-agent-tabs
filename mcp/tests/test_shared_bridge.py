@@ -12,6 +12,7 @@ import time
 import unittest
 from typing import Any, Callable, NamedTuple
 
+from ide_agent_tabs.shared import bridge as bridge_module
 from ide_agent_tabs.shared.bridge import (
     Output,
     Pending,
@@ -25,6 +26,7 @@ from ide_agent_tabs.shared.bridge import (
     open_endpoint,
     open_loopback,
 )
+from ide_agent_tabs.shared.peer import LocalEndpoint
 from ide_agent_tabs.shared.state import SERVICE, ServerState, ensure_token, health_proof, write_state
 from shared_support import free_port
 from support import temp_home
@@ -96,6 +98,7 @@ class Handler(socketserver.BaseRequestHandler):
 class TcpFake(socketserver.ThreadingTCPServer):
     daemon_threads = True
     allow_reuse_address = True
+    request_queue_size = 128
 
     def __init__(self, respond: Respond, port: int = 0) -> None:
         super().__init__(("127.0.0.1", port), Handler)
@@ -312,6 +315,81 @@ class TranslationTest(RelayCase):
         self.assertTrue(line.endswith(b"\n"))
         self.assertEqual(json.loads(line)["result"]["text"], "a\nb")
 
+    def test_a_reply_that_is_not_a_json_rpc_object_becomes_an_internal_error(self) -> None:
+        for body in (b"not json", b"[1, 2]", b'{"id": 1, "result": {}}', b'"text"', b"[]", b"7"):
+            with self.subTest(body=body):
+                server = self.serve(lambda seen, body=body: (200, body))
+                relay, lines = self.relay(server.port)
+                self.send(relay, {"jsonrpc": "2.0", "id": 11, "method": "tools/list"})
+                (reply,) = lines.wait(1)
+                self.assertEqual((reply["id"], reply["error"]["code"]), (11, -32603))
+
+    def test_an_error_status_with_a_body_that_is_not_a_json_rpc_object_becomes_an_internal_error(self) -> None:
+        for body in (b"[]", b'{"jsonrpc"', b'{"error": "x"}'):
+            with self.subTest(body=body):
+                server = self.serve(lambda seen, body=body: (500, body))
+                relay, lines = self.relay(server.port)
+                self.send(relay, {"jsonrpc": "2.0", "id": 12, "method": "tools/list"})
+                (reply,) = lines.wait(1)
+                self.assertEqual((reply["id"], reply["error"]["code"]), (12, -32603))
+
+    def test_a_reply_to_a_notification_that_is_not_a_json_rpc_object_writes_nothing(self) -> None:
+        server = self.serve(lambda seen: (200, b"junk") if "id" not in seen.message else ok(seen.message["id"]))
+        relay, lines = self.relay(server.port)
+        self.send(relay, {"jsonrpc": "2.0", "method": "notifications/initialized"})
+        self.send(relay, {"jsonrpc": "2.0", "id": 13, "method": "ping"})
+        self.assertEqual([m["id"] for m in lines.wait(1)], [13])
+        time.sleep(0.1)
+        self.assertEqual(len(lines.items), 1)
+
+    def test_a_version_that_is_not_a_plain_token_stays_out_of_the_headers(self) -> None:
+        server = self.serve(lambda seen: ok(seen.message["id"]))
+        relay, lines = self.relay(server.port)
+        for count, version in enumerate(("2026-07-28\r\nX-Injected: 1", "x" * 65, "", "a b", "caf\u00e9"), start=1):
+            meta = {"io.modelcontextprotocol/protocolVersion": version}
+            self.send(relay, {"jsonrpc": "2.0", "id": count, "method": "tools/call", "params": {"name": "n", "_meta": meta}})
+            lines.wait(count)
+        self.assertEqual(len(server.seen), 5)
+        for seen in server.seen:
+            self.assertNotIn("mcp-protocol-version", seen.headers)
+            self.assertNotIn("mcp-method", seen.headers)
+            self.assertNotIn("x-injected", seen.headers)
+
+    def test_an_initialize_reply_with_a_version_that_is_not_a_plain_token_is_not_remembered(self) -> None:
+        def respond(seen: Seen) -> tuple[int, bytes] | None:
+            if seen.message["method"] == "initialize":
+                return ok(seen.message["id"], {"protocolVersion": "2025-11-25\r\nX-Injected: 1"})
+            return ok(seen.message["id"])
+
+        server = self.serve(respond)
+        relay, lines = self.relay(server.port)
+        self.send(relay, {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})
+        lines.wait(1)
+        self.send(relay, {"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
+        lines.wait(2)
+        self.assertNotIn("mcp-protocol-version", server.seen[1].headers)
+        self.assertNotIn("x-injected", server.seen[1].headers)
+
+    def test_a_method_with_control_characters_stays_out_of_the_headers(self) -> None:
+        server = self.serve(lambda seen: ok(seen.message["id"]))
+        relay, lines = self.relay(server.port)
+        meta = {"io.modelcontextprotocol/protocolVersion": "2026-07-28"}
+        self.send(relay, {"jsonrpc": "2.0", "id": 1, "method": "tools/list\r\nX-Injected: 1", "params": {"_meta": meta}})
+        lines.wait(1)
+        self.assertNotIn("mcp-method", server.seen[0].headers)
+        self.assertNotIn("x-injected", server.seen[0].headers)
+        self.assertEqual(server.seen[0].headers["mcp-protocol-version"], "2026-07-28")
+
+    def test_a_tool_name_with_control_characters_is_sent_encoded(self) -> None:
+        server = self.serve(lambda seen: ok(seen.message["id"]))
+        relay, lines = self.relay(server.port)
+        meta = {"io.modelcontextprotocol/protocolVersion": "2026-07-28"}
+        name = "a\r\nX-Injected: 1\u00e9"
+        self.send(relay, {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "_meta": meta}})
+        lines.wait(1)
+        self.assertNotIn("x-injected", server.seen[0].headers)
+        self.assertEqual(server.seen[0].headers["mcp-name"], "a%0D%0AX-Injected%3A%201%C3%A9")
+
 
 class ConcurrencyTest(RelayCase):
     def test_a_slow_call_does_not_block_a_ping(self) -> None:
@@ -360,6 +438,40 @@ class ConcurrencyTest(RelayCase):
         time.sleep(0.1)
         self.assertEqual(len(lines.items), 1)
         self.assertEqual([seen.message["method"] for seen in server.seen], ["tools/call", "tools/call"])
+
+    def test_requests_past_the_cap_wait_for_a_free_slot(self) -> None:
+        gate = threading.Event()
+        self.addCleanup(gate.set)
+        server = self.serve(lambda seen: (gate.wait(20), ok(seen.message["id"]))[1])
+        relay, lines = self.relay(server.port)
+        cap = bridge_module.MAX_CONCURRENT_REQUESTS
+        feeder = threading.Thread(
+            target=lambda: [self.send(relay, {"jsonrpc": "2.0", "id": n, "method": "tools/list"}) for n in range(cap + 1)], daemon=True
+        )
+        feeder.start()
+        deadline = time.monotonic() + 10
+        while len(server.seen) < cap and time.monotonic() < deadline:
+            time.sleep(0.01)
+        time.sleep(0.3)
+        self.assertEqual(len(server.seen), cap)
+        self.assertTrue(feeder.is_alive())
+        gate.set()
+        feeder.join(20)
+        self.assertEqual(len(lines.wait(cap + 1, 20)), cap + 1)
+        self.assertEqual(len(server.seen), cap + 1)
+
+    def test_a_request_the_server_never_answers_becomes_an_internal_error_after_the_timeout(self) -> None:
+        gate = threading.Event()
+        self.addCleanup(gate.set)
+        original = bridge_module.REQUEST_TIMEOUT_S
+        bridge_module.REQUEST_TIMEOUT_S = 0.3
+        self.addCleanup(setattr, bridge_module, "REQUEST_TIMEOUT_S", original)
+        server = self.serve(lambda seen: (gate.wait(20), None)[1])
+        relay, lines = self.relay(server.port)
+        self.send(relay, {"jsonrpc": "2.0", "id": 21, "method": "tools/call", "params": {"name": "wait_for_message"}})
+        (reply,) = lines.wait(1)
+        self.assertEqual((reply["id"], reply["error"]["code"]), (21, -32603))
+        self.assertIn("no reply", reply["error"]["message"])
 
     def test_a_cancel_that_arrives_before_the_connection_is_attached_stops_the_request(self) -> None:
         pending = Pending()
@@ -424,7 +536,7 @@ class LocalProofTest(unittest.TestCase):
 
     def test_the_token_goes_over_the_local_endpoint_after_a_valid_proof(self) -> None:
         server = self.local_server(True)
-        transport = Transport(self.home, self.port, lambda _h, _p: self.path)
+        transport = Transport(self.home, self.port, lambda _h, _p: LocalEndpoint(self.path, os.getpid()))
         wire = self.post(transport)
         self.assertTrue(wire.local)
         wire.close()
@@ -437,7 +549,7 @@ class LocalProofTest(unittest.TestCase):
 
     def test_a_bad_proof_keeps_the_token_off_the_endpoint_and_moves_to_loopback(self) -> None:
         server = self.local_server(False)
-        transport = Transport(self.home, self.port, lambda _h, _p: self.path)
+        transport = Transport(self.home, self.port, lambda _h, _p: LocalEndpoint(self.path, os.getpid()))
         wire = self.post(transport)
         self.assertFalse(wire.local)
         wire.close()
@@ -450,7 +562,7 @@ class LocalProofTest(unittest.TestCase):
 
     def test_the_endpoint_is_used_without_a_second_proof(self) -> None:
         server = self.local_server(True)
-        transport = Transport(self.home, self.port, lambda _h, _p: self.path)
+        transport = Transport(self.home, self.port, lambda _h, _p: LocalEndpoint(self.path, os.getpid()))
         self.post(transport).close()
         self.post(transport).close()
         deadline = time.monotonic() + 10
@@ -460,7 +572,7 @@ class LocalProofTest(unittest.TestCase):
 
     def test_a_forgotten_proof_is_checked_again(self) -> None:
         server = self.local_server(True)
-        transport = Transport(self.home, self.port, lambda _h, _p: self.path)
+        transport = Transport(self.home, self.port, lambda _h, _p: LocalEndpoint(self.path, os.getpid()))
         self.post(transport).close()
         transport.forget()
         self.post(transport).close()
@@ -470,7 +582,7 @@ class LocalProofTest(unittest.TestCase):
         self.assertEqual([s.request_line.split()[1] for s in server.seen], ["/health", "/mcp", "/health", "/mcp"])
 
     def test_a_dead_endpoint_falls_back_to_loopback(self) -> None:
-        transport = Transport(self.home, self.port, lambda _h, _p: os.path.join(self.home, "gone.sock"))
+        transport = Transport(self.home, self.port, lambda _h, _p: LocalEndpoint(os.path.join(self.home, "gone.sock"), os.getpid()))
         wire = transport.open(self.token)
         self.addCleanup(wire.close)
         self.assertFalse(wire.local)
@@ -491,13 +603,15 @@ class ConnectTest(unittest.TestCase):
         server = TcpFake(lambda seen: ok(1))
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
-        wire = connect("unused", server.port, 5.0, False, lambda _h, _p: "/does/not/matter")
+        wire = connect("unused", server.port, 5.0, False, lambda _h, _p: LocalEndpoint("/does/not/matter", os.getpid()))
         self.addCleanup(wire.close)
         self.assertFalse(wire.local)
 
 
 @unittest.skipUnless(sys.platform == "win32", "named pipes exist only on Windows")
 class PipeTest(unittest.TestCase):
+    token_error: int | None = None
+
     def make_pipe(self) -> tuple[str, Callable[[], None]]:
         assert sys.platform == "win32"
         import ctypes
@@ -519,10 +633,15 @@ class PipeTest(unittest.TestCase):
         kernel32.ReadFile.argtypes = (wintypes.HANDLE, ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(wintypes.DWORD), ctypes.c_void_p)
         kernel32.WriteFile.argtypes = (wintypes.HANDLE, ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(wintypes.DWORD), ctypes.c_void_p)
         kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
+        adv = ctypes.WinDLL("advapi32", use_last_error=True)
+        kernel32.GetCurrentThread.restype = wintypes.HANDLE
+        adv.OpenThreadToken.argtypes = (wintypes.HANDLE, wintypes.DWORD, wintypes.BOOL, ctypes.POINTER(wintypes.HANDLE))
+        adv.ImpersonateNamedPipeClient.argtypes = (wintypes.HANDLE,)
         name = rf"\\.\pipe\iat-bridge-test-{os.getpid()}-{free_port()}"
         handle = kernel32.CreateNamedPipeW(name, 0x3, 0, 1, 4096, 4096, 0, None)
         self.assertNotEqual(handle, wintypes.HANDLE(-1).value)
         self.hold = threading.Event()
+        self.token_error = None
 
         def serve() -> None:
             kernel32.ConnectNamedPipe(handle, None)
@@ -532,6 +651,11 @@ class PipeTest(unittest.TestCase):
             if buffer.raw[: count.value] == b"hold":
                 self.hold.wait(20)
             else:
+                token = wintypes.HANDLE()
+                adv.ImpersonateNamedPipeClient(handle)
+                opened = adv.OpenThreadToken(kernel32.GetCurrentThread(), 0x8, True, ctypes.byref(token))
+                self.token_error = 0 if opened else ctypes.get_last_error()
+                adv.RevertToSelf()
                 reply = b"echo:" + buffer.raw[: count.value]
                 kernel32.WriteFile(handle, reply, len(reply), ctypes.byref(count), None)
             kernel32.CloseHandle(handle)
@@ -542,16 +666,47 @@ class PipeTest(unittest.TestCase):
     def test_a_pipe_wire_exchanges_bytes(self) -> None:
         name, release = self.make_pipe()
         self.addCleanup(release)
-        wire = open_endpoint(name, 5.0)
+        wire = open_endpoint(name, 5.0, os.getpid())
         self.addCleanup(wire.close)
         self.assertTrue(wire.local)
         wire.write(b"ping")
         self.assertEqual(wire.read(100), b"echo:ping")
 
+    def test_the_pipe_is_opened_at_the_anonymous_level_so_its_server_cannot_act_as_this_user(self) -> None:
+        name, release = self.make_pipe()
+        self.addCleanup(release)
+        wire = open_endpoint(name, 5.0, os.getpid())
+        self.addCleanup(wire.close)
+        wire.write(b"ping")
+        wire.read(100)
+        self.assertEqual(self.token_error, 1347)
+
+    def test_a_plain_open_lets_the_server_take_this_users_token(self) -> None:
+        name, release = self.make_pipe()
+        self.addCleanup(release)
+        with open(name, "r+b", buffering=0) as plain:
+            plain.write(b"ping")
+            plain.read(100)
+        self.assertEqual(self.token_error, 0)
+
+    def test_a_pipe_whose_server_is_another_process_than_the_endpoint_names_is_not_used(self) -> None:
+        name, release = self.make_pipe()
+        self.addCleanup(release)
+        with self.assertRaises(OSError):
+            open_endpoint(name, 5.0, os.getpid() + 1)
+        tcp = TcpFake(lambda seen: ok(1))
+        self.addCleanup(tcp.server_close)
+        self.addCleanup(tcp.shutdown)
+        name, release = self.make_pipe()
+        self.addCleanup(release)
+        wire = connect("unused", tcp.port, 5.0, True, lambda _h, _p: LocalEndpoint(name, os.getpid() + 1))
+        self.addCleanup(wire.close)
+        self.assertFalse(wire.local)
+
     def test_cancel_ends_a_blocked_read(self) -> None:
         name, release = self.make_pipe()
         self.addCleanup(release)
-        wire = open_endpoint(name, 5.0)
+        wire = open_endpoint(name, 5.0, os.getpid())
         self.assertIsInstance(wire, PipeWire)
         wire.write(b"hold")
         result: list[object] = []
@@ -568,6 +723,45 @@ class PipeTest(unittest.TestCase):
         wire.cancel()
         reader.join(5)
         self.assertFalse(reader.is_alive())
+
+
+@unittest.skipUnless(sys.platform == "win32", "named pipes exist only on Windows")
+class PoolFallbackTest(unittest.TestCase):
+    def test_a_busy_pool_sends_the_request_over_loopback(self) -> None:
+        from ide_agent_tabs.shared.local import POOL_SIZE, LocalListener
+        from shared_support import serve
+        from test_shared_local import OwnerHost, front_of
+
+        home = temp_home(self, "iat-pool-")
+        front = front_of(serve(self, home, OwnerHost(home)))
+        name = rf"\\.\pipe\iat-pool-test-{os.getpid()}-{free_port()}"
+        listener = LocalListener(front, name, lambda _m: None)
+        self.addCleanup(listener.close)
+        listener.start()
+        original = bridge_module.PIPE_BUSY_WAIT_S
+        bridge_module.PIPE_BUSY_WAIT_S = 0.2
+        self.addCleanup(setattr, bridge_module, "PIPE_BUSY_WAIT_S", original)
+        held = [open_endpoint(name, 5.0, os.getpid()) for _ in range(POOL_SIZE)]
+        for wire in held:
+            self.addCleanup(wire.close)
+        tcp = TcpFake(lambda seen: ok(1))
+        self.addCleanup(tcp.server_close)
+        self.addCleanup(tcp.shutdown)
+        wire = connect(home, tcp.port, 5.0, True, lambda _h, _p: LocalEndpoint(name, os.getpid()))
+        self.addCleanup(wire.close)
+        self.assertFalse(wire.local)
+        held[0].close()
+        deadline = time.monotonic() + 10
+        while True:
+            try:
+                again = open_endpoint(name, 5.0, os.getpid())
+            except OSError:
+                if time.monotonic() > deadline:
+                    raise
+                continue
+            break
+        self.addCleanup(again.close)
+        self.assertTrue(again.local)
 
 
 if __name__ == "__main__":

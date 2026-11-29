@@ -10,22 +10,28 @@ from typing import NamedTuple
 from ..files import read_text_if_exists, remove_file, write_atomically
 from ..jsjson import parse, stringify
 from ..liveness import pid_alive
-from .ancestry import START_SLACK_MS, process_start_ms
+from .ancestry import process_start_ms, process_start_raw
 from .state import server_dir
 
 ENDPOINT_FILE = "local-{port}.json"
 MAX_SOCKET_PATH_BYTES = 100
-_SO_PEERCRED = 17
+_SO_PEERCRED = getattr(socket, "SO_PEERCRED", 17)
 _SOL_LOCAL = 0
 _LOCAL_PEERCRED = 0x001
 _LOCAL_PEERPID = 0x002
 _XUCRED_SIZE = 76
-_CRED = struct.Struct("3i")
+_CRED = struct.Struct("iII")
 
 
 class Peer(NamedTuple):
     pid: int
     start_ms: float | None
+    start_raw: int | None = None
+
+
+class LocalEndpoint(NamedTuple):
+    endpoint: str
+    pid: int
 
 
 def endpoint_for(home: str, port: int, platform: str = sys.platform) -> str | None:
@@ -64,12 +70,17 @@ def _read_endpoint_file(home: str, port: int) -> tuple[int, str] | None:
     return int(pid), endpoint
 
 
-def read_endpoint(home: str, port: int) -> str | None:
+def find_endpoint(home: str, port: int) -> LocalEndpoint | None:
     found = _read_endpoint_file(home, port)
     if found is None:
         return None
     pid, endpoint = found
-    return endpoint if pid_alive(pid) and endpoint == endpoint_for(home, port) else None
+    return LocalEndpoint(endpoint, pid) if pid_alive(pid) and endpoint == endpoint_for(home, port) else None
+
+
+def read_endpoint(home: str, port: int) -> str | None:
+    found = find_endpoint(home, port)
+    return None if found is None else found.endpoint
 
 
 def remove_endpoint(home: str, port: int, pid: int) -> None:
@@ -93,7 +104,7 @@ def unix_peer(sock: socket.socket) -> Peer | None:
         return None
     if uid != os.geteuid() or pid <= 0:
         return None
-    return Peer(pid, process_start_ms(pid))
+    return Peer(pid, process_start_ms(pid), process_start_raw(pid))
 
 
 def pipe_peer(handle: int) -> Peer | None:
@@ -108,11 +119,10 @@ def pipe_peer(handle: int) -> Peer | None:
     pid = wintypes.ULONG()
     if not k32.GetNamedPipeClientProcessId(handle, ctypes.byref(pid)) or pid.value == 0:
         return None
-    return Peer(int(pid.value), process_start_ms(int(pid.value)))
+    return Peer(int(pid.value), process_start_ms(int(pid.value)), process_start_raw(int(pid.value)))
 
 
 def still(peer: Peer) -> int | None:
-    if peer.start_ms is None:
+    if peer.start_raw is None:
         return None
-    now = process_start_ms(peer.pid)
-    return peer.pid if now is not None and abs(now - peer.start_ms) <= START_SLACK_MS else None
+    return peer.pid if process_start_raw(peer.pid) == peer.start_raw else None
