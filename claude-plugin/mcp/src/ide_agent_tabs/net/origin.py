@@ -11,6 +11,7 @@ from ..messaging.sessions import SESSIONS_DIR, Presence, is_session_id, read_pre
 from ..shared.ancestry import MAX_DEPTH, START_SLACK_MS, Lookup, process_lookup
 from .store import NetStore, NetStoreError, db_path
 
+REMOTE_REPLY_REFUSAL = "refused: a peer machine started this session, so it can message only sessions on that machine"
 REMOTE_ORIGIN_REFUSAL = "refused: a peer machine started this session, and a session a peer started can't use this tool"
 CACHE_MS = 10_000
 MAX_CACHED = 512
@@ -122,6 +123,18 @@ class OriginChecker:
         if any(self._launched_by_peer(store, tab) for tab in self._ancestor_tabs(caller)):
             return True
         return self._in_launching_folder(store, caller)
+
+    def opener(self, caller: Caller) -> str | None:
+        try:
+            store = self._db()
+            for tab in [caller.session, caller.tab, *self._ancestor_tabs(caller)]:
+                if tab is not None and is_session_id(tab):
+                    peer = store.remote_tab_peer(tab) or store.opened_by(tab)
+                    if peer is not None:
+                        return peer
+        except (NetStoreError, sqlite3.Error, OSError):
+            return None
+        return None
 
     def is_remote(self, caller: Caller) -> bool:
         if not os.path.exists(db_path(self.home)):

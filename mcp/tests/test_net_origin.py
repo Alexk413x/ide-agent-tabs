@@ -8,10 +8,10 @@ from typing import Any
 
 from ide_agent_tabs.messaging import store as mail
 from ide_agent_tabs.messaging.sessions import update_presence
-from ide_agent_tabs.net.origin import REMOTE_ORIGIN_REFUSAL, Caller, OriginChecker
+from ide_agent_tabs.net.origin import REMOTE_ORIGIN_REFUSAL, REMOTE_REPLY_REFUSAL, Caller, OriginChecker
 from ide_agent_tabs.net.store import NetStore, NetStoreError, db_path
 from ide_agent_tabs.shared.ancestry import Lookup, ProcessInfo
-from outbound_support import OTHER, PEER, NetCase, write_config
+from outbound_support import OTHER, PEER, NetCase, peer_grant, write_config, write_policy
 
 PRESENCE_START = "2027-01-15T07:00:00.000Z"
 
@@ -106,6 +106,51 @@ class OriginTest(NetCase):
         self.record_remote_tab("tab-a")
         self.assertTrue(checker.is_remote(caller))
 
+    def test_the_opener_of_a_recorded_remote_tab_is_the_peer_that_opened_it(self) -> None:
+        self.record_remote_tab("tab-a", OTHER)
+        self.assertEqual(self.checker().opener(Caller("tab-a", self.folder)), OTHER)
+
+    def test_the_opener_is_found_through_the_launch_record(self) -> None:
+        store = self.store()
+        store.reserve_open(PEER, "r1", "digest", store.generation(), self.clock(), 3, 4, 10, [])
+        store.dispatch_handoff(PEER, "r1", store.generation(), lambda: True)
+        store.complete(PEER, "r1", "tab-launched")
+        self.assertEqual(self.checker().opener(Caller("tab-launched", self.folder)), PEER)
+
+    def test_the_opener_of_a_session_that_inherited_the_tab_id_is_the_opener_of_that_tab(self) -> None:
+        self.record_remote_tab("tab-r")
+        self.assertEqual(self.checker().opener(Caller("s-0123456789ab", self.folder, "tab-r")), PEER)
+
+    def test_the_opener_of_a_descendant_session_is_the_opener_of_its_ancestor_tab(self) -> None:
+        self.record_remote_tab("tab-r")
+        self.presence("tab-r", agentPid=200, agentPidStart=5_000)
+        chain = [ProcessInfo(100, 150, "node", 6_000), ProcessInfo(150, 200, "bash", 5_500), ProcessInfo(200, 1, "claude", 5_000)]
+        self.assertEqual(self.checker(chain).opener(Caller("s-0123456789ab", self.folder, None, 100)), PEER)
+
+    def test_a_local_session_has_no_opener(self) -> None:
+        self.record_remote_tab("tab-r")
+        checker = self.checker()
+        self.assertIsNone(checker.opener(Caller("tab-z", self.folder)))
+        self.assertIsNone(checker.opener(Caller("s-0123456789ab", self.folder, "tab-local")))
+        self.presence("tab-l", agentPid=300, agentPidStart=5_000)
+        chain = [ProcessInfo(100, 300, "bash", 5_500), ProcessInfo(300, 1, "claude", 5_000)]
+        self.assertIsNone(self.checker(chain).opener(Caller("s-0123456789ab", self.folder, None, 100)))
+
+    def test_a_session_in_an_inflight_launch_folder_has_no_known_opener(self) -> None:
+        self.store().begin_launch(PEER, "r1", self.folder, self.clock())
+        caller = Caller("s-0123456789ab", self.folder)
+        checker = self.checker()
+        self.assertTrue(checker.is_remote(caller))
+        self.assertIsNone(checker.opener(caller))
+
+    def test_the_opener_is_none_when_the_launch_record_cannot_be_read(self) -> None:
+        self.record_remote_tab("tab-r")
+
+        def broken(_home: str) -> NetStore:
+            raise NetStoreError("busy")
+
+        self.assertIsNone(self.checker(open_store=broken).opener(Caller("tab-r", self.folder)))
+
     def launching(self, folder: str, request_id: str = "r1") -> None:
         self.store().begin_launch(PEER, request_id, folder, self.clock())
 
@@ -154,10 +199,10 @@ class ToolRefusalTest(NetCase):
         super().setUp()
         self.local = self.make_session("tab-b", 2)
 
-    def refused(self, name: str, arguments: dict[str, Any], messaging: Any = None) -> None:
-        failed, text = self.call(name, arguments, messaging)
-        self.assertTrue(failed, text)
-        self.assertEqual(text, REMOTE_ORIGIN_REFUSAL)
+    def refused(self, name: str, arguments: dict[str, Any], messaging: Any = None, text: str = REMOTE_ORIGIN_REFUSAL) -> None:
+        failed, reply = self.call(name, arguments, messaging)
+        self.assertTrue(failed, reply)
+        self.assertEqual(reply, text)
 
     def test_a_local_session_may_use_every_tool(self) -> None:
         failed, text = self.call("open_tab", {"path": self.folder})
@@ -180,12 +225,19 @@ class ToolRefusalTest(NetCase):
         self.refused("handoff", {"path": self.folder, "brief": "carry on"})
         self.assertEqual((self.resumes.resumed, self.handoffs.started), ([], []))
 
-    def test_a_remote_origin_session_is_refused_a_send_to_a_peer_and_start_lan_listener(self) -> None:
+    def test_a_remote_origin_session_may_send_to_its_opener_and_is_refused_another_peer_and_start_lan_listener(self) -> None:
+        write_policy(self.home, [peer_grant(), peer_grant(OTHER, "desk", "192.168.1.10")])
         self.record_remote_tab("tab-a")
-        self.refused("send_message", {"to": "tab-r@laptop", "text": "x"})
-        self.refused("agent_tabs_mod", {"op": "send", "to": "tab-r@laptop", "text": "x"})
+        failed, text = self.call("send_message", {"to": "tab-r@laptop", "text": "x"})
+        self.assertFalse(failed, text)
+        self.assertEqual(json.loads(text)["delivery"], "remote")
+        failed, text = self.call("agent_tabs_mod", {"op": "send", "to": "tab-r@laptop", "text": "x"})
+        self.assertFalse(failed, text)
+        self.assertEqual([(c["peer"], c["op"]) for c in self.request.calls], [(PEER, "send")] * 2)
+        self.refused("send_message", {"to": "tab-r@desk", "text": "x"}, text=REMOTE_REPLY_REFUSAL)
+        self.refused("agent_tabs_mod", {"op": "send", "to": "tab-r@desk", "text": "x"}, text=REMOTE_REPLY_REFUSAL)
         self.refused("start_lan_listener", {})
-        self.assertEqual(self.request.calls, [])
+        self.assertEqual(len(self.request.calls), 2)
 
     def test_a_remote_origin_session_may_still_message_a_local_session(self) -> None:
         self.record_remote_tab("tab-a")

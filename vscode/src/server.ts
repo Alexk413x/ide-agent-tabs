@@ -27,7 +27,7 @@ export interface TabInfo {
 }
 
 export interface Host {
-  info(): { ide: string; product: string; version: string; pid: number; projects: ProjectInfo[] };
+  info(): { ide: string; product: string; version: string; pid: number; focusedAt: number; projects: ProjectInfo[] };
   isInstalled(profile: AgentProfile): boolean;
   open(request: OpenRequest, profile: AgentProfile, launch: AgentLaunch, id: string): TabInfo | undefined;
   close(id: string): boolean;

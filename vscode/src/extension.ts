@@ -23,6 +23,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   };
   refresh();
   status.show();
+  ext.focus.update(vscode.window.state.focused);
 
   context.subscriptions.push(
     ext.log,
@@ -32,6 +33,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     vscode.window.onDidCloseTerminal(terminal => forget(ext, terminal)),
     vscode.window.onDidChangeActiveColorTheme(() => refresh()),
     vscode.window.onDidChangeWindowState(state => {
+      ext.focus.update(state.focused);
       if (!state.focused) return;
       follow();
       refresh();

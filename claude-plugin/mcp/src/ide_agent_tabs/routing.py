@@ -20,6 +20,20 @@ class IdeCandidate(NamedTuple):
     id: str
     started_at: float
     projects: list[Project]
+    focused_at: float = 0.0
+
+
+class RankedWindow(NamedTuple):
+    candidate: IdeCandidate
+    project: Project | None
+    depth: int
+    tie: str
+
+
+class _Window(NamedTuple):
+    ranked: RankedWindow
+    focused: bool
+    caller: bool
 
 
 class Choice(NamedTuple):
@@ -30,6 +44,8 @@ class Choice(NamedTuple):
 class ChoiceError(NamedTuple):
     error: str
 
+
+TIE_TEXT = {"caller": "the caller's window", "focused": "the focused window", "focused-last": "the window focused last"}
 
 _WIN_SEPS = re.compile(r"[\\/]+")
 _POSIX_SEPS = re.compile(r"/+")
@@ -51,6 +67,44 @@ def project_depth(base: str, target: str, is_windows: bool) -> int | None:
     return len(b) if all(s == t[i] for i, s in enumerate(b)) else None
 
 
+def same_folder(a: str, b: str, is_windows: bool) -> bool:
+    return project_depth(a, b, is_windows) is not None and project_depth(b, a, is_windows) is not None
+
+
+def _best_project(candidate: IdeCandidate, target: str, is_windows: bool) -> tuple[Project | None, int]:
+    best: Project | None = None
+    best_depth = -1
+    for project in candidate.projects:
+        depth = project_depth(project.path, target, is_windows)
+        if depth is None:
+            continue
+        if depth > best_depth or (depth == best_depth and project.focused and best is not None and not best.focused):
+            best, best_depth = project, depth
+    return best, best_depth
+
+
+def rank_windows(candidates: list[IdeCandidate], target: str, is_windows: bool, caller_ide: str | None = None) -> RankedWindow | None:
+    windows: list[_Window] = []
+    for candidate in candidates:
+        project, depth = _best_project(candidate, target, is_windows)
+        focused = project.focused if project is not None else any(p.focused for p in candidate.projects)
+        windows.append(_Window(RankedWindow(candidate, project, depth, ""), focused, candidate.id == caller_ide))
+    if not windows:
+        return None
+    windows.sort(key=lambda w: (-w.ranked.depth, -w.caller, -w.focused, -w.ranked.candidate.focused_at, -w.ranked.candidate.started_at))
+    best = windows[0]
+    others = [w for w in windows[1:] if w.ranked.depth == best.ranked.depth]
+    tie_breaks = (
+        ("caller", lambda w: w.caller),
+        ("focused", lambda w: w.focused),
+        ("focused-last", lambda w: w.ranked.candidate.focused_at),
+    )
+    for name, value in tie_breaks:
+        if any(value(o) != value(best) for o in others):
+            return best.ranked._replace(tie=name)
+    return best.ranked
+
+
 def choose_ide(
     candidates: list[IdeCandidate],
     target: str,
@@ -61,28 +115,17 @@ def choose_ide(
     if routing == "caller" and any(c.id == caller_ide and c.projects for c in candidates):
         assert caller_ide is not None
         return Choice(caller_ide, "tabRouting is caller; the caller's IDE")
-    matches: list[tuple[IdeCandidate, Project, int]] = []
-    for candidate in candidates:
-        best: tuple[IdeCandidate, Project, int] | None = None
-        for project in candidate.projects:
-            depth = project_depth(project.path, target, is_windows)
-            if depth is None:
-                continue
-            if best is None or depth > best[2] or (depth == best[2] and project.focused and not best[1].focused):
-                best = (candidate, project, depth)
-        if best is not None:
-            matches.append(best)
-    if matches:
-        matches.sort(key=lambda m: (-m[2], -(m[0].id == caller_ide), -m[1].focused, -m[0].started_at))
-        m = matches[0]
-        caller = "; the caller's IDE" if m[0].id == caller_ide and any(o is not m and o[2] == m[2] for o in matches) else ""
-        return Choice(m[0].id, f"open project {m[1].name} contains the path{caller}")
-    opened = [c for c in candidates if c.projects]
-    own = next((c for c in opened if c.id == caller_ide), None)
-    if own is not None:
-        return Choice(own.id, "no open project contains the path; the caller's IDE")
-    recent = sorted(opened, key=lambda c: -c.started_at)
-    return Choice(recent[0].id, "no open project contains the path; most recently started IDE") if recent else None
+    best = rank_windows([c for c in candidates if c.projects], target, is_windows, caller_ide)
+    if best is None:
+        return None
+    ide = best.candidate.id
+    tie_text = {**TIE_TEXT, "caller": "the caller's IDE"}
+    suffix = f"; {tie_text[best.tie]}" if best.tie else ""
+    if best.project is not None:
+        return Choice(ide, f"open project {best.project.name} contains the path{suffix}")
+    if ide == caller_ide:
+        return Choice(ide, "no open project contains the path; the caller's IDE")
+    return Choice(ide, f"no open project contains the path{suffix or '; most recently started IDE'}")
 
 
 def choose_terminal(preferred: str | None, default_terminal: str | None, known: list[str]) -> Choice | ChoiceError:

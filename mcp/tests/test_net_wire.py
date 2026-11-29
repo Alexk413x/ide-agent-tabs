@@ -203,6 +203,40 @@ class RequestTest(unittest.TestCase):
         parsed = parse_request(request("open", {"agent": "codex", "folder": "a-b", "task": "t", "model": "gpt-5.4:high/x@y+z"}))
         self.assertEqual(parsed.body, OpenBody(agent="codex", folder="a-b", task="t", model="gpt-5.4:high/x@y+z"))
 
+    def test_open_with_a_sender(self) -> None:
+        base: dict[str, Any] = {"agent": "claude", "folder": "proj-1", "task": "do it"}
+        parsed = parse_request(request("open", {**base, "from": {"id": "tab-1", "name": "plugins-9c [00b806]"}}))
+        self.assertEqual(
+            parsed.body, OpenBody(agent="claude", folder="proj-1", task="do it", from_id="tab-1", from_name="plugins-9c [00b806]")
+        )
+        parsed = parse_request(request("open", {**base, "from": {"id": "tab-1"}}))
+        self.assertEqual(parsed.body, OpenBody(agent="claude", folder="proj-1", task="do it", from_id="tab-1"))
+        parsed = parse_request(request("open", {"agent": "codex", "path": "/srv/api", "task": "t", "from": {"id": "tab-1"}}))
+        self.assertEqual(parsed.body, OpenBody(agent="codex", folder=None, path="/srv/api", task="t", from_id="tab-1"))
+
+    def test_open_without_a_sender_has_none(self) -> None:
+        parsed = parse_request(request("open", {"agent": "claude", "folder": "proj-1", "task": "do it"}))
+        assert isinstance(parsed.body, OpenBody)
+        self.assertEqual((parsed.body.from_id, parsed.body.from_name), (None, None))
+
+    def test_open_refuses_a_bad_sender(self) -> None:
+        base: dict[str, Any] = {"agent": "claude", "folder": "f", "task": "t"}
+        senders = (
+            {},
+            {"id": ""},
+            {"id": 1},
+            {"id": "a b"},
+            {"id": "s", "name": 2},
+            {"id": "s", "name": "n" * 129},
+            {"id": "s", "x": 1},
+            [],
+            "peer",
+            None,
+        )
+        for sender in senders:
+            with self.subTest(sender=sender):
+                self.assertRejects(request("open", {**base, "from": sender}))
+
     def test_open_task_length_limit(self) -> None:
         base = {"agent": "claude", "folder": "f"}
         parse_request(request("open", {**base, "task": "x" * 30000}))

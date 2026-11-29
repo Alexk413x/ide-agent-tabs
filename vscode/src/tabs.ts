@@ -93,6 +93,7 @@ export function tabHost(ext: Ext): Host {
         product: vscode.env.appName,
         version: vscode.version,
         pid: process.pid,
+        focusedAt: ext.focus.at,
         projects: fileFolders().map(f => ({ name: f.name, path: folderPath(ext, f), focused })),
       };
     },

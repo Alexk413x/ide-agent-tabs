@@ -74,6 +74,8 @@ class OpenBody:
     task: str
     model: str | None = None
     path: str | None = None
+    from_id: str | None = None
+    from_name: str | None = None
 
 
 @dataclass(frozen=True)
@@ -322,10 +324,15 @@ def _path(value: object, field: str) -> str:
 
 
 def _parse_open(body: dict[str, Any]) -> OpenBody:
-    _only(body, ("agent", "task"), ("folder", "path", "model"), "open body")
+    _only(body, ("agent", "task"), ("folder", "path", "model", "from"), "open body")
     if ("folder" in body) == ("path" in body):
         _fail("open body needs exactly one of folder and path")
+    sender = _object(body["from"], "from") if "from" in body else None
+    if sender is not None:
+        _only(sender, ("id",), ("name",), "from")
     return OpenBody(
+        from_id=None if sender is None else _text(sender["id"], "from id", _SESSION_ID),
+        from_name=None if sender is None or "name" not in sender else _session_name(sender["name"]),
         agent=_one_of(body["agent"], "agent", OPEN_AGENTS),
         folder=_text(body["folder"], "folder", ALIAS) if "folder" in body else None,
         task=_text(body["task"], "task", None, MAX_TASK_CHARS),

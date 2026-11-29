@@ -17,7 +17,7 @@ from ..messaging.db import MailError
 from ..messaging.sessions import read_presence
 from ..messaging.store import MAX_TEXT_CHARS, check_message_id, log_native
 from . import link, wire
-from .origin import REMOTE_ORIGIN_REFUSAL, Caller, OriginChecker
+from .origin import REMOTE_ORIGIN_REFUSAL, REMOTE_REPLY_REFUSAL, Caller, OriginChecker
 from .policy import ALIAS, DEFAULT_PORT, NetworkConfig, PeerGrant, PolicyError, load_network_config
 from .store import NetStore, NetStoreError
 from .transport import network_enabled
@@ -44,7 +44,7 @@ OUTSIDE_OUTBOUND_PLAIN = (
     "To allow it, ask your user to add the folder with agent-tabs net folders add --outbound."
 )
 PEER_REPLY_INVALID = "the peer's reply was not valid, so the outcome is unknown"
-OPEN_REFUSED_FIELDS = ("args", "env", "ide", "via", "focus")
+OPEN_REFUSED_FIELDS = ("args", "env", "ide", "via", "focus", "newWindow")
 
 _TARGET = re.compile(r"([A-Za-z0-9][A-Za-z0-9._-]{0,127})@([a-z0-9-]{1,32})")
 _NAMED_TARGET = re.compile(r"(.{1,160})@([a-z0-9-]{1,32})", re.DOTALL)
@@ -144,6 +144,19 @@ class Outbound:
         if not any(is_inside(caller.path, folder) for folder in config.outbound_folders):
             raise OutboundError(FOLDER_REFUSAL)
         return config
+
+    # A session that a peer machine started may answer that machine, and nothing else: the opener chose the tab's
+    # folder, so the outbound folder list doesn't apply to it.
+    def _admit_send(self, caller: Caller, label: str) -> PeerGrant:
+        if not self._origin.is_remote(caller):
+            self._admit(caller)
+            return self._peer(label)
+        if not network_enabled(link.load_config(self.home)):
+            raise OutboundError(NETWORK_OFF)
+        peer = self._peer(label)
+        if self._origin.opener(caller) != peer.device_id:
+            raise OutboundError(REMOTE_REPLY_REFUSAL)
+        return peer
 
     def _peer(self, label: str) -> PeerGrant:
         try:
@@ -248,8 +261,7 @@ class Outbound:
             except MailError as e:
                 raise OutboundError(str(e)) from e
         named, label = target
-        self._admit(caller)
-        peer = self._peer(label)
+        peer = self._admit_send(caller, label)
         remote = self._remote_id(peer, named)
         self._take_slot(caller.session)
         body: dict[str, Any] = {"to": remote, "text": text}
@@ -322,7 +334,14 @@ class Outbound:
         self._take_slot(caller.session)
         if model is not None:
             body["model"] = model
-        tab = _field(self._call(peer, "open", body, OPEN_TIMEOUT_S), "tab", _TAB_ID)
+        reply = self._reply(peer, "open", {**body, "from": self._sender(caller.session)}, OPEN_TIMEOUT_S)
+        if reply.get("ok") is not True:
+            if reply.get("reason") is not None:
+                raise OutboundError(_refusal_text(peer, reply, body))
+            # A peer on 0.14.6 or earlier refuses an open body that names its sender, with no reason. A refusal with a
+            # reason comes from a peer that read the body, so only a refusal without one goes again in the older form.
+            reply = self._call(peer, "open", body, OPEN_TIMEOUT_S)
+        tab = _field(reply, "tab", _TAB_ID)
         self._nudge_poller(peer)
         return {"remote": label, "tab": tab}
 
@@ -356,14 +375,20 @@ class Outbound:
 
     def remote_rows(self, caller: Caller, now_ms: int | None = None) -> list[dict[str, Any]]:
         config = link.load_config(self.home)
-        if not network_enabled(config) or not any(is_inside(caller.path, folder) for folder in config.outbound_folders):
+        if not network_enabled(config):
             return []
+        opener = self._origin.opener(caller) if self._origin.is_remote(caller) else None
         if self._origin.is_remote(caller):
+            if opener is None:
+                return []
+        elif not any(is_inside(caller.path, folder) for folder in config.outbound_folders):
             return []
         try:
             peers = sorted(link.effective_policy(self.home).peers, key=lambda p: p.label)
         except PolicyError:
             return []
+        if opener is not None:
+            peers = [peer for peer in peers if peer.device_id == opener]
         from . import poller
 
         now = self._now() if now_ms is None else now_ms

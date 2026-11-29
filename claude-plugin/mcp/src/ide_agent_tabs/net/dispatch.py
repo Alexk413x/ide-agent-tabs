@@ -504,7 +504,15 @@ class NetDispatcher:
         store.complete(peer, request_id, tab)
         store.record_remote_tab(tab, peer, self._now_ms())
         self._end_launch(store, peer, request_id)
-        self._deliver(f"{grant.label}-remote", tab, body.task, None, "task-not-delivered")
+        named = body.from_name is not None and body.from_name.strip() != ""
+        self._deliver(
+            f"{grant.label}-remote" if body.from_id is None else f"{body.from_id}@{grant.label}",
+            tab,
+            body.task,
+            None,
+            "task-not-delivered",
+            f"{body.from_name}@{grant.label}" if named else None,
+        )
         return {"tab": tab}
 
     def _end_launch(self, store: NetStore, peer: str, request_id: str) -> None:

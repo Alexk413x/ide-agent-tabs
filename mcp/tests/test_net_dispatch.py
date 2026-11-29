@@ -18,7 +18,7 @@ from ide_agent_tabs.net.dispatch import NetDispatcher, folder_problem, session_g
 from ide_agent_tabs.net.origin import Caller, OriginChecker
 from ide_agent_tabs.net.outbound import FOLDER_NOT_ALLOWED, PEER_REFUSED, Outbound, OutboundError
 from ide_agent_tabs.net.policy import FolderGrant, PeerGrant, Policy
-from ide_agent_tabs.net.remote_launch import FIRST_TURN
+from ide_agent_tabs.net.remote_launch import FIRST_TURN, REMOTE_ALLOWED_TOOLS
 from ide_agent_tabs.net.store import Launch, NetStore, Reservation
 from support import temp_home
 
@@ -113,6 +113,10 @@ def write_presence(home: str, session_id: str, agent: str = "claude", state: str
     if name is not None:
         value["nativeName"] = name
     update_presence(home, session_id, lambda _: value)
+
+
+def sender(value: Any) -> dict[str, Any]:
+    return {"from": value}
 
 
 class DispatchCase(unittest.TestCase):
@@ -242,7 +246,7 @@ class OpenTest(DispatchCase):
                 {
                     "path": self.folder,
                     "agent": "claude",
-                    "args": ["--permission-mode", "manual"],
+                    "args": ["--permission-mode", "manual", "--allowedTools=" + ",".join(REMOTE_ALLOWED_TOOLS)],
                     "prompt": FIRST_TURN.format(label="laptop"),
                 }
             ],
@@ -254,6 +258,33 @@ class OpenTest(DispatchCase):
         audit = self.last_audit()
         self.assertEqual((audit["decision"], audit["outcome"], audit["reason"], audit["tab"]), ("admitted", "completed", "ok", "tab-1"))
         self.assertEqual((audit["peer"], audit["id"], audit["op"], audit["generation"]), (PEER, "r1", "open", 0))
+
+    def test_an_open_that_names_its_sender_queues_the_task_from_that_session_on_the_peer(self) -> None:
+        reply = self.handle(self.open_request(**sender({"id": "remote-sess", "name": "plugins-9c [00b806]"})))
+        self.assertOk(reply, "r1", {"tab": "tab-1"})
+        mail = mail_to(self.home, "tab-1")
+        self.assertEqual([m["text"] for m in mail], [TASK])
+        self.assertEqual(mail[0]["from"], {"id": "remote-sess@laptop", "agent": "remote", "path": ""})
+        stored = stored_for(self.home, "tab-1", [])
+        self.assertEqual(stored[0]["from"]["name"], "plugins-9c [00b806]@laptop")
+
+    def test_an_open_whose_sender_has_no_name_is_delivered_by_id_only(self) -> None:
+        self.assertTrue(self.handle(self.open_request(**sender({"id": "remote-sess"})))["ok"])
+        self.assertEqual(mail_to(self.home, "tab-1")[0]["from"]["id"], "remote-sess@laptop")
+        stored = stored_for(self.home, "tab-1", [])
+        self.assertNotIn("name", stored[0]["from"])
+
+    def test_an_open_without_a_sender_is_delivered_from_the_peer_label_remote(self) -> None:
+        self.assertTrue(self.handle(self.open_request())["ok"])
+        self.assertEqual(mail_to(self.home, "tab-1")[0]["from"]["id"], "laptop-remote")
+        stored = stored_for(self.home, "tab-1", [])
+        self.assertNotIn("name", stored[0]["from"])
+
+    def test_an_open_with_a_malformed_sender_is_a_bad_request_and_opens_nothing(self) -> None:
+        for given in ({"id": "a b"}, {"name": "x"}, {"id": "s", "extra": 1}, {"id": "s", "name": "a\nb"}, "s"):
+            with self.subTest(sender=given):
+                self.assertRefused(self.handle(self.open_request("r9", **sender(given))), "r9", "bad-request")
+        self.assertEqual(self.service.opened, [])
 
     def test_codex_plan_and_a_granted_model(self) -> None:
         reply = self.handle(self.open_request(agent="codex", model="sonnet"))
@@ -918,13 +949,22 @@ class MemberOpenTest(MemberCase):
                 {
                     "path": self.inside,
                     "agent": "claude",
-                    "args": ["--permission-mode", "manual"],
+                    "args": ["--permission-mode", "manual", "--allowedTools=" + ",".join(REMOTE_ALLOWED_TOOLS)],
                     "prompt": FIRST_TURN.format(label="laptop"),
                 }
             ],
         )
         self.assertEqual([m["text"] for m in mail_to(self.home, "tab-1")], [TASK])
         self.assertEqual(self.dispatcher.is_remote_origin("tab-1"), PEER)
+
+    def test_a_member_open_that_names_its_sender_queues_the_task_from_that_session(self) -> None:
+        self.set_member(max_tabs=3)
+        reply = self.handle(self.member_open(self.inside, **sender({"id": "remote-sess", "name": "api [1]"})))
+        self.assertTrue(reply["ok"], self.last_audit())
+        self.assertEqual(mail_to(self.home, "tab-1")[0]["from"]["id"], "remote-sess@laptop")
+        self.assertEqual(stored_for(self.home, "tab-1", [])[0]["from"]["name"], "api [1]@laptop")
+        self.assertTrue(self.handle(self.member_open(self.inside, "r2"))["ok"])
+        self.assertEqual(mail_to(self.home, "tab-2")[0]["from"]["id"], "laptop-remote")
 
     def test_the_member_folder_itself_and_a_deeper_folder_are_inside(self) -> None:
         deeper = os.path.join(self.inside, "a", "b")
@@ -963,7 +1003,9 @@ class MemberOpenTest(MemberCase):
                 self.assertRefused(self.handle(self.member_open(self.inside, "r1", **extra)), "r1", "bad-request")
         self.assertEqual(self.service.opened, [])
         self.assertTrue(self.handle(self.member_open(self.inside, "r2"))["ok"])
-        self.assertEqual(self.service.opened[0]["args"], ["--permission-mode", "manual"])
+        self.assertEqual(
+            self.service.opened[0]["args"], ["--permission-mode", "manual", "--allowedTools=" + ",".join(REMOTE_ALLOWED_TOOLS)]
+        )
 
     def test_a_path_outside_the_member_folders_is_refused(self) -> None:
         outside = os.path.join(self.home, "outside")

@@ -38,7 +38,7 @@ handover.
 |---|---|---|
 | `list_agents` | none | Profiles (`name`, `label`, `command`, `installed`, `model`: `true` when the profile takes a model, and `ori: true` when Ori can launch it), the `default` agent, `launchVia`, and any warnings about your config files. With `showOriAgents` on, an `ori:<name>` row follows each profile Ori can launch, and `showOriAgents: true` follows `launchVia`. `codex-lmstudio` and `codex-ollama` appear under Codex only with `showLmStudioAgents` or `showOllamaAgents` on. See [Ori entries](#ori-entries). |
 | `list_tabs` | `ide` (optional) | Open tabs across all IDEs and terminals, or in one |
-| `open_tab` | `path`, and optional `agent`, `prompt`, `args`, `env`, `ide` (an id from `list-ides` or an IDE name), `model`, `via`, `focus`, `host` (a paired machine's label; `path` is then a folder alias that machine granted) | The tab `id`, where it opened (`ide`), the `agent`, the `reason` for the route, `via: "ori"` when the tab started through Ori, and a `note` when you need to act, such as attaching to tmux, or when the tab opened somewhere other than the named IDE. While a named IDE is still starting: `pending: true`, the `product` and a `note`, with no `id`. See [IDE names](#ide-names). |
+| `open_tab` | `path`, and optional `agent`, `prompt`, `args`, `env`, `ide` (an id from `list-ides` or an IDE name), `model`, `via`, `focus`, `newWindow` (`true` opens a new IDE window at `path`; see [New windows](#new-windows)), `host` (a paired machine's label; `path` is then a folder alias that machine granted) | The tab `id`, where it opened (`ide`), the `agent`, the `reason` for the route, `via: "ori"` when the tab started through Ori, and a `note` when you need to act, such as attaching to tmux, or when the tab opened somewhere other than the named IDE. While a named IDE is still starting: `pending: true`, the `product` and a `note`, with no `id`. See [IDE names](#ide-names). |
 | `start_lan_listener` | none | Starts the listener when LAN mode (`agent-tabs net lan on`) or Tailscale mode (`agent-tabs net tailscale on`) is already on; it refuses otherwise. See [Network](../docs/design.md#network). |
 | `close_tab` | `id` (optional) | The closed tab. With no `id`, it closes the caller's own tab through `IDE_AGENT_TABS_ID`. |
 | `list_sessions` | none | Live agent sessions in a fixed agent order: `name` and `shortName` (what Claude Code's `SendMessage` takes, in its native style: a Claude session's native name, else `<folder>-<id hex>`, such as `the-index-34`), `legacyName` (the older form, such as `codex-f99f`, which `send_message` still takes), `id`, `session` (the first 8 characters of `id`), `agent`, `harness` (the agent CLI, with ` via OpenRouter` for an Ori launch), `model` and `effort` (`null` when unknown), `route` (`native` or `agent-tabs`), `state`, `tab`, `where` (the IDE product or terminal app, from the live endpoint or the label stored when the tab opened; `null` when neither is known, never a raw host id), `host` (IDE and project, or terminal), `ide` (the host's id), `path` and `folder`, `nativeName` for a Claude session that has one, `via` when known and `startedAt`, with `handedOffTo` for a session that handed its work to another, and `self` for the caller |
@@ -55,6 +55,14 @@ Code window. A terminal's id is its name: `windows-terminal`, `ghostty`, `iterm2
 
 When an IDE refuses a request, the tool result is an error that holds the IDE's HTTP status and JSON reply
 unchanged.
+
+With `host`, `open_tab` sends the caller's session id, and its name when it has one, with the request. The tab on
+the other machine reads its task from `<session id>@<label>`, so it answers with `send_message` to the sender of
+that task. A tab that another machine opened can message the machine that opened it, wherever its folder is, and
+no other machine. `list_sessions` shows it that machine's sessions only. `open_tab` with `host`,
+`start_lan_listener` and the other network tools stay refused to it. A peer on 0.14.6 or earlier refuses the
+sender field, so the server sends the request once more without it, and the task then arrives from
+`<label>-remote`, which the tab can't answer. See [Network](../docs/design.md#network).
 
 ### Model and Ori
 
@@ -179,10 +187,14 @@ the new tab. The New Agent Tab button in an IDE always brings its tab to the fro
    own IDE, even when another IDE has the project open, or in a new tab of the caller's terminal window
    when the caller runs in an Agent Tabs terminal tab. A caller outside an Agent Tabs tab goes on to step 3.
 3. Otherwise, the tab opens in the IDE with an open project that contains `path`. The deepest project
-   wins; on a tie, the caller's own IDE, then the focused window, then the most recently started IDE.
+   wins. When several windows tie, the first of these decides: the caller's own window, a window that has
+   focus, the window that had focus last, then the most recently started window. The VS Code extension
+   reports the time its window last had focus as `focusedAt` in `info`, so "had focus last" holds while
+   another application, such as a terminal, has focus. `reason` names the rule that broke the tie.
 4. Otherwise, the tab opens in the caller's own IDE, when the caller runs in an Agent Tabs tab of a running
    IDE.
-5. Otherwise, the tab opens in the most recently started IDE that has a project open.
+5. Otherwise, the tab opens in the IDE with a project open that the same tie order ranks first: the focused
+   window, the window focused last, then the most recently started IDE.
 6. Otherwise, when `config.json` sets `"startIde"`, the server starts that IDE, as for an IDE name (see
    [IDE names](#ide-names)), and opens the tab there. When that IDE isn't installed, can't start or doesn't
    register in time, the tab opens in the caller's IDE or terminal, else in a terminal (steps 7 and 8),
@@ -210,8 +222,10 @@ such as `"Android Studio"`, or a key: `vscode`, `code-insiders`, `cursor`, `wind
 `pycharm`, `webstorm`, `goland`, `rider`, `clion`, `rustrover`, `phpstorm`, `rubymine`, `datagrip`,
 `dataspell`.
 
-1. A running copy takes the tab: the one with a project that contains `path`, else the most recently
-   started one.
+1. A running copy takes the tab. The window with the deepest project that contains `path` wins. When
+   several windows tie, or none holds the path, the same order breaks the tie as in step 3 above: the
+   caller's own window, a window that has focus, the window that had focus last, then the most recently
+   started window. `reason` names the rule. The server starts no second window of a running IDE.
 2. Otherwise the server starts an installed copy with `path` as its folder, waits for it to register, and
    opens the tab there. `list-ides` shows the installed IDEs under `installed`.
 3. If the IDE isn't installed, can't start, or doesn't register within `ideStartTimeoutSec`, the tab
@@ -226,6 +240,25 @@ extension is installed. `list-ides` and `agent-tabs setup` show which kind each 
 `open_tab` waits up to 40 s. If the IDE is still loading, it returns `pending: true` and a `note`, and
 the server opens the tab when the IDE loads. `handoff` and `resume_tab` wait the full
 `ideStartTimeoutSec`, and a handoff closes nothing unless its new tab opened.
+
+### New windows
+
+`open_tab` takes `newWindow: true` when the user asks for a new window. Without it, a tab goes to a
+window that is open and never starts a second window of an IDE that runs.
+
+With `newWindow: true`, the server picks the IDE in this order: the IDE that `ide` names, the caller's own
+IDE, the `startIde` setting, then the best-ranked running IDE (the order in step 3 above). With none of
+these, `open_tab` returns an error that asks for `ide` with an IDE name. `ide` can't name a terminal or an
+id from `list-ides` with `newWindow`.
+
+1. When a window of that IDE has exactly `path` open, the tab opens there and `note` says so, because
+   editors focus that window instead of opening a second one. When several windows have it open, the
+   same order as step 3 above picks one.
+2. Otherwise the server starts the IDE with `path` as its folder, waits for the new window to register,
+   and opens the tab there. The wait, the `pending` reply and the fallback work as for an IDE name. The
+   fallback never starts a window again.
+
+`newWindow` is refused when `host` is set.
 
 ### The setup report
 

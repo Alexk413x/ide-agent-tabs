@@ -227,8 +227,9 @@ the WSL link, which starts by itself.
 - The same command also lists `network.outboundFolders`: the folders whose sessions on this machine see and
   message sessions on other machines. `net folders add <absolute path> --outbound` and
   `net folders remove <absolute path> --outbound` change that list. A session outside it gets no rows for
-  other machines, and `list_sessions` returns a warning that names the setting and the command. Ask the user
-  before you run it.
+  other machines, and `list_sessions` returns a warning that names the setting and the command. A tab that
+  another machine opened is the exception: it can message and list the machine that opened it from any
+  folder. Ask the user before you run the command.
 - When a member asks to open a tab outside the list, this machine refuses with `folder-not-allowed`. Each
   local session gets a message that names the folder and the command `agent-tabs net folders add "<path>"`,
   at most one such message per member per hour. Ask the user before you run it. The requesting agent sees
@@ -269,6 +270,13 @@ A hub member has one role. There are no per-member levels. On this machine, a me
 A member can't run shell commands over the link, and its request can't name a permission mode, an
 argument or an environment variable. Members can also admit and remove other members, so a compromised
 member is a hub-wide risk. Revoke it at once.
+
+A remote Claude Code tab can use four of this plugin's tools without asking, so that it can read its task and answer:
+`read_messages`, `send_message`, `wait_for_message` and `list_sessions`. Every other tool waits for a person on that machine.
+The task arrives from `<session id>@<label>`, the session that called `open_tab`, and the tab answers with `send_message`
+to that address. A tab that another machine opened can message the machine that opened it, wherever its folder is, and
+no other machine. `list_sessions` shows it only that machine's sessions. `open_tab` with `host` and the other network
+tools stay refused to it. A peer on 0.14.6 or earlier sends the task from `<label>-remote`, which the tab can't answer.
 
 Treat each remote tab as unattended code. It starts with `--permission-mode manual` (or `default`) for
 Claude Code, and with `--sandbox workspace-write --ask-for-approval on-request` for Codex, not with this

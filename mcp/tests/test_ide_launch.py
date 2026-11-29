@@ -112,10 +112,17 @@ class Setup:
             return self.count
 
     def add_ide(
-        self, ide_id: str, product: str, projects: list[str], started_at: float | None = None, tabs: list[str] | None = None
+        self,
+        ide_id: str,
+        product: str,
+        projects: list[str],
+        started_at: float | None = None,
+        tabs: list[str] | None = None,
+        focused: bool = False,
+        focused_at: Any = None,
     ) -> None:
         started = now_ms() if started_at is None else started_at
-        self.ides[ide_id] = {"product": product, "projects": projects, "tabs": tabs or []}
+        self.ides[ide_id] = {"product": product, "projects": projects, "tabs": tabs or [], "focused": focused, "focusedAt": focused_at}
         endpoint = {
             "protocol": 1,
             "ide": "jetbrains",
@@ -134,8 +141,11 @@ class Setup:
         if ide is None:
             raise OSError(f"{endpoint.id} is gone")
         if route == "info":
-            projects = [{"name": os.path.basename(p), "path": p, "focused": False} for p in ide["projects"]]
-            return {"product": ide["product"], "projects": projects}
+            projects = [{"name": os.path.basename(p), "path": p, "focused": ide["focused"]} for p in ide["projects"]]
+            reply: dict[str, Any] = {"product": ide["product"], "projects": projects}
+            if ide["focusedAt"] is not None:
+                reply["focusedAt"] = ide["focusedAt"]
+            return reply
         if route == "list":
             return {"tabs": [{"id": t} for t in ide["tabs"]]}
         if route == "open":

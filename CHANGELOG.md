@@ -5,7 +5,7 @@ bundled IDE versions when they change. Tags are `ide-agent-tabs--v<version>`.
 
 ## 0.15.0
 
-Plugin and MCP server 0.15.0. The bundled IDE packages are unchanged (VS Code 0.1.38, JetBrains 0.4.20).
+Plugin and MCP server 0.15.0, with VS Code 0.1.39. JetBrains is unchanged (0.4.20).
 
 ### Added
 
@@ -40,9 +40,29 @@ Plugin and MCP server 0.15.0. The bundled IDE packages are unchanged (VS Code 0.
 - Ghostty in WSL starts on the NVIDIA adapter (`MESA_D3D12_DEFAULT_ADAPTER_NAME=NVIDIA`) when the distribution has
   one. WSL's default adapter is often an integrated GPU that offers OpenGL 4.1, and Ghostty needs 4.3. A value
   you set stays.
+- `newWindow` in `open_tab`. `true` opens a new IDE window at `path` and puts the tab there. The IDE is the one
+  that `ide` names, else the caller's IDE, else `startIde`, else the best-ranked running IDE. When a window of
+  that IDE already has exactly that folder open, the tab opens there and `note` says so, because editors focus
+  that window instead of opening a second one. A remote open with `host` refuses `newWindow`. Without
+  `newWindow`, `open_tab` never starts a second window of an IDE that runs.
 
 ### Fixed
 
+- A Claude Code tab that a hub member opens can read its task and answer. Its launch pre-allows four of
+  this plugin's tools (`read_messages`, `send_message`, `wait_for_message`, `list_sessions`), and every
+  other tool still asks. Before, the tab stopped at a permission prompt on `read_messages` and never read
+  the task. The tab may message the machine that opened it, and no other machine, and `list_sessions` shows it
+  that machine's sessions only. The outbound folder list doesn't apply to these messages. `open_tab` with `host`
+  and the other network tools stay refused to it. The `open` request carries the opener's session, so the task
+  arrives from an address the tab can answer, `<id>@<label>`, instead of `<label>-remote`. A peer on 0.14.6 or
+  earlier refuses that field, so the sender asks again without it, and the task then arrives from `<label>-remote`.
+- A tab for a project that is open in more than one window goes to the caller's window, then the focused
+  window, then the window focused last, then the most recently started one. Before, it went to the most
+  recently started window. This applies with and without `ide`. The deepest project that contains `path`
+  still comes first.
+- The VS Code extension reports the window focus as `focusedAt`, so the server can tell which window the user
+  used last while another application, such as a terminal, has focus. Before, `focused` was `false` for every
+  window then.
 - `open_tab` opens the platform's default terminal when `config.json` names a terminal that the server
   can't drive or that isn't available, and `reason` says so. Before, it returned an error. It still
   returns an error when no terminal is available.

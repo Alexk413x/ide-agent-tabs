@@ -197,6 +197,8 @@ class OpenRequestTest(unittest.TestCase):
             {"path": DIR, "agent": " "},
             {"path": DIR, "ide": ""},
             {"path": DIR, "focus": "yes"},
+            {"path": DIR, "newWindow": "yes"},
+            {"path": DIR, "newWindow": 1},
             {"path": DIR, "via": "teleport"},
         ]
         for given in bad:
@@ -271,6 +273,11 @@ class OpenRequestTest(unittest.TestCase):
         self.assertIsNone(validate_open({"path": DIR}).focus)
         self.assertIs(validate_open({"path": DIR, "focus": True}).focus, True)
         self.assertIs(validate_open({"path": DIR, "focus": False}).focus, False)
+
+    def test_new_window_is_false_unless_the_caller_passes_true(self) -> None:
+        self.assertIs(validate_open({"path": DIR}).new_window, False)
+        self.assertIs(validate_open({"path": DIR, "newWindow": False}).new_window, False)
+        self.assertIs(validate_open({"path": DIR, "newWindow": True}).new_window, True)
 
 
 if __name__ == "__main__":

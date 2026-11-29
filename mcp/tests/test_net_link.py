@@ -10,7 +10,7 @@ from collections.abc import Callable, Mapping
 from typing import Any, ClassVar
 from unittest import mock
 
-from ide_agent_tabs.messaging.store import mail_to
+from ide_agent_tabs.messaging.store import mail_to, stored_for
 from ide_agent_tabs.net import client as net_client
 from ide_agent_tabs.net import dispatch, link, link_host, wire, wsl
 from ide_agent_tabs.net.audit import audit_path
@@ -948,6 +948,30 @@ class OpenAndCloseTest(LinkCase):
         self.assertEqual(reply["body"], {"tab": "tab-1"})
         self.assertEqual([opened["path"] for opened in self.guest_service.opened], [self.gfolder])
         self.assertEqual(self.host_service.opened, [])
+
+    def test_a_host_open_in_the_guest_delivers_the_task_from_the_opener_on_windows(self) -> None:
+        self.link_up()
+        body = {"agent": "claude", "path": self.gfolder, "task": "do it", "from": {"id": "h1", "name": "hosty"}}
+        reply = link.send_request(self.host, "link:wsl-ubuntu", "open", body)
+        self.assertTrue(reply["ok"], reply)
+        (message,) = mail_to(self.guest, reply["body"]["tab"])
+        self.assertEqual((message["from"]["id"], message["text"]), ("h1@windows", "do it"))
+        self.assertEqual(stored_for(self.guest, reply["body"]["tab"], [])[0]["from"]["name"], "hosty@windows")
+
+    def test_a_host_open_in_the_guest_without_a_sender_comes_from_windows_remote(self) -> None:
+        self.link_up()
+        reply = link.send_request(self.host, "link:wsl-ubuntu", "open", {"agent": "claude", "path": self.gfolder, "task": "do it"})
+        self.assertTrue(reply["ok"], reply)
+        (message,) = mail_to(self.guest, reply["body"]["tab"])
+        self.assertEqual(message["from"]["id"], "windows-remote")
+
+    def test_a_guest_open_on_the_host_delivers_the_task_from_the_guest_label(self) -> None:
+        self.link_up()
+        body = {"agent": "claude", "path": self.hfolder, "task": "do it", "from": {"id": "g1"}}
+        reply = link.send_request(self.guest, HOST_PEER, "open", body)
+        self.assertTrue(reply["ok"], reply)
+        (message,) = mail_to(self.host, reply["body"]["tab"])
+        self.assertEqual(message["from"]["id"], "g1@wsl-ubuntu")
 
     def test_a_remote_close_is_forwarded_to_the_guest_that_owns_the_tab(self) -> None:
         self.link_up()

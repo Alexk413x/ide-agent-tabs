@@ -25,7 +25,7 @@ const revealed: string[] = [];
 let revealWorks = true;
 
 const host: Host = {
-  info: () => ({ ide: 'vscode', product: 'Test Code', version: '1.100.0', pid: 7, projects: [{ name: 'repo', path: dir, focused: true }] }),
+  info: () => ({ ide: 'vscode', product: 'Test Code', version: '1.100.0', pid: 7, focusedAt: 1700000000123, projects: [{ name: 'repo', path: dir, focused: true }] }),
   isInstalled: p => p.name === 'probe',
   open: (request, profile, launch, id) => {
     if (!folderOpen) return undefined;
@@ -88,7 +88,7 @@ test('info replies with the window and its folders', async () => {
   const { status, json, type } = await call('info', {});
   assert.equal(status, 200);
   assert.equal(type, 'application/json; charset=utf-8');
-  assert.deepEqual(json, { ok: true, ide: 'vscode', product: 'Test Code', version: '1.100.0', pid: 7, projects: [{ name: 'repo', path: dir, focused: true }] });
+  assert.deepEqual(json, { ok: true, ide: 'vscode', product: 'Test Code', version: '1.100.0', pid: 7, focusedAt: 1700000000123, projects: [{ name: 'repo', path: dir, focused: true }] });
   assert.equal((await call('info', undefined)).status, 200);
 });
 

@@ -46,6 +46,10 @@ If the result has `pending: true`, the IDE is still starting: tell the user the 
 loads, and don't call `open_tab` again for it. If the result has a `note`, pass it on, for example when
 the named IDE isn't installed and the tab opened in this IDE or terminal instead.
 
+A tab for a project goes to the window that holds the project, preferring the window of the tab that asks,
+then the focused window, then the window focused last. Pass `newWindow: true` only when the user asks for a
+new window, with `ide` when the user names the IDE. Otherwise leave `newWindow` out.
+
 Pass `focus: true` when the user asked for the tab, so it comes to the front. Leave `focus` out when you
 open a tab on your own, such as for a test, a peer session or delegated work. Without `focus`, the
 `focusNewTabs` setting decides, and by default the tab opens behind the current one. Some terminals,
