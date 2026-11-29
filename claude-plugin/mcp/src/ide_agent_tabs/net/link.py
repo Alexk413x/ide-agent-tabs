@@ -18,6 +18,7 @@ from .policy import DEFAULT_PORT, NetworkConfig, PeerGrant, Policy, load_network
 from .transport import network_enabled
 
 LINK_PATH = "/net/link"
+LINK_ORIGIN_REFUSAL = "refused: a peer machine started this process, and a process a peer started can't use the WSL link"
 ROLE_CACHE_S = 5.0
 PEERS_CACHE_S = 15.0
 GUESTS_CACHE_S = 5.0
@@ -159,7 +160,10 @@ def load_config(home: str) -> NetworkConfig:
 
 
 def host_label(labels: set[str]) -> str:
-    return wsl.HOST_LABEL if wsl.HOST_LABEL not in labels else f"{wsl.HOST_LABEL}-host"
+    label, number = wsl.HOST_LABEL, 1
+    while label in labels:
+        label, number = f"{wsl.HOST_LABEL}-host" + ("" if number == 1 else f"-{number}"), number + 1
+    return label
 
 
 def _guest_policy(home: str) -> Policy:
@@ -214,6 +218,12 @@ def effective_policy(home: str) -> Policy:
     return replace(policy, peers=policy.peers + extra)
 
 
+# A peer saved after a guest linked can hold the guest's label; the guest stays out of the policy then, and the label
+# names neither of them for sure.
+def guest_clash(home: str, label: str) -> bool:
+    return not is_guest(home) and label in connected_guests(home)
+
+
 def send_request(
     home: str,
     peer_device_id: str,
@@ -252,10 +262,17 @@ def _number(value: object, default: float) -> float:
 
 
 def handle_local(
-    home: str, payload: object, dispatch: Callable[[str, object], dict[str, Any]], log: Callable[[str], None]
+    home: str,
+    payload: object,
+    dispatch: Callable[[str, object], dict[str, Any]],
+    log: Callable[[str], None],
+    from_peer: Callable[[], bool] = lambda: False,
 ) -> dict[str, Any]:
     if not isinstance(payload, dict):
         return {"error": "send a JSON object"}
+    # The token is readable by every local process, a tab a peer opened among them, and the link reaches every peer.
+    if from_peer():
+        return {"error": LINK_ORIGIN_REFUSAL}
     op = payload.get("op")  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
     try:
         if op == "status":

@@ -49,7 +49,7 @@ _REQUEST_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
 
 
 class TabService(Protocol):
-    def open_tab(self, given: Mapping[str, Any]) -> dict[str, Any]: ...
+    def open_tab(self, given: Mapping[str, Any], *, start_ide: bool = True) -> dict[str, Any]: ...
 
     def close_tab(self, tab_id: str | None = None) -> dict[str, Any]: ...
 
@@ -119,6 +119,11 @@ def folder_problem(folder: FolderGrant) -> str | None:
     if any(_unsafe_component(part) for part in _ancestry(path)):
         return "link"
     return None
+
+
+# The host records a member's open in a guest under the guest's label, so the guest's tab id never reads as a host tab.
+def _guest_tab(label: str, tab: str) -> str:
+    return f"{guest_peer_id(label)}/{tab}"
 
 
 def _on_windows() -> bool:
@@ -299,7 +304,9 @@ class NetDispatcher:
                 return found
         return None
 
-    def _open_in_guest(self, trace: _Trace, grant: PeerGrant, request: object, body: wire.OpenBody) -> dict[str, Any] | None:
+    def _open_in_guest(
+        self, trace: _Trace, grant: PeerGrant, request_id: str, request: object, body: wire.OpenBody, max_global: int
+    ) -> dict[str, Any] | None:
         # A path that starts with one slash names a folder inside a WSL distribution, never one on the Windows host.
         if not _on_windows() or body.path is None or not body.path.startswith("/"):
             return None
@@ -308,7 +315,25 @@ class NetDispatcher:
             return None
         store = self._open_store()
         path = body.path.rstrip("/") + "/"
-        holding = [label for label in guests if any(path.startswith(f.rstrip("/") + "/") for f in self._guest_inventory(store, label)[1])]
+        inventories = {label: self._guest_inventory(store, label) for label in guests}
+        holding = [label for label in guests if any(path.startswith(f.rstrip("/") + "/") for f in inventories[label][1])]
+        # The host's limits count the tabs a member opens in every guest too, or each guest would add a budget of its own.
+        live = self._live_tab_ids() | {_guest_tab(label, s.id) for label in guests for s in inventories[label][0]}
+        generation = store.generation()
+        try:
+            reservation = store.reserve_open(
+                trace.peer, request_id, _digest(request), generation, self._now_ms(), grant.max_tabs, max_global, grant.opens_per_hour, live
+            )
+        except ConflictError:
+            raise _Refusal("id-conflict") from None
+        if reservation is None:
+            raise _Refusal("limit")
+        if reservation.replayed:
+            # A repeated open that went through goes to the guest again, which answers it from its own record.
+            if reservation.state != COMPLETED:
+                raise _Refusal(f"replay-{reservation.state}")
+        elif not store.dispatch_handoff(trace.peer, request_id, generation, lambda: True):
+            raise _Refusal("superseded")
         hub = link.hub_for(self.home)
         for label in holding or guests[:1]:
             try:
@@ -317,9 +342,13 @@ class NetDispatcher:
                 continue
             opened = reply.get("body")
             if reply.get("ok") is True and isinstance(opened, dict):
+                tab = opened.get("tab")  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
+                store.complete(trace.peer, request_id, _guest_tab(label, tab if isinstance(tab, str) else ""))
                 return opened  # pyright: ignore[reportUnknownVariableType]
+            store.refuse(trace.peer, request_id)
             # The guest already told its own sessions about a folder it refused, so only that reason passes through.
             raise _Refusal("folder-not-allowed" if reply.get("reason") == "folder-not-allowed" else "guest-refused")
+        store.refuse(trace.peer, request_id)
         raise _Refusal("guest-unreachable")
 
     def _granted_folder(self, grant: PeerGrant, body: wire.OpenBody) -> FolderGrant:
@@ -427,7 +456,7 @@ class NetDispatcher:
         max_global = config.max_remote_tabs
         if grant.member:
             self._check_refused_open_budget(grant)
-            opened_in_guest = self._open_in_guest(trace, grant, request, body)
+            opened_in_guest = self._open_in_guest(trace, grant, request_id, request, body, max_global)
             if opened_in_guest is not None:
                 trace.admitted = True
                 trace.effect = True
@@ -491,7 +520,7 @@ class NetDispatcher:
         trace.effect = True
         try:
             store.begin_launch(peer, request_id, os.path.realpath(folder.path), self._now_ms())
-            opened = self._tabs().open_tab(plan)
+            opened = self._tabs().open_tab(plan, start_ide=False)
             tab = opened.get("id")
             if not isinstance(tab, str) or not is_session_id(tab):
                 raise ValueError("no tab id")

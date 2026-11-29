@@ -1015,6 +1015,15 @@ class DefaultLabelTest(unittest.TestCase):
         self.assertEqual(label, "a" * 30 + "-2")
         self.assertEqual(len(label), 32)
 
+    def test_a_label_that_avoids_the_link_takes_no_wsl_or_windows_name(self) -> None:
+        empty = Policy()
+        self.assertEqual(default_label("WSL-Ubuntu", empty), "wsl-ubuntu")
+        for name, expected in (("WSL-Ubuntu", "peer-wsl-ubuntu"), ("wsl", "peer-wsl"), ("Windows", "peer-windows"), ("pc", "pc")):
+            with self.subTest(name=name):
+                self.assertEqual(default_label(name, empty, avoid_link=True), expected)
+        self.assertEqual(default_label("w" * 40, empty, avoid_link=True), "w" * 32)
+        self.assertEqual(len(default_label("wsl-" + "u" * 40, empty, avoid_link=True)), 32)
+
 
 class ConfirmTest(unittest.TestCase):
     def test_only_yes_confirms(self) -> None:

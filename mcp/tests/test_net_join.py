@@ -171,6 +171,16 @@ class JoinTest(unittest.TestCase):
         self.assertEqual((on_b.device_id, on_b.label, on_b.address), (device_of(self.a), "alpha", "127.0.0.1"))
         self.assertEqual(server.saved, [("bravo", "127.0.0.1")])
 
+    def test_a_joining_machine_named_like_a_wsl_guest_gets_another_label(self) -> None:
+        set_name(self.b, "wsl-ubuntu")
+        self.addCleanup(set_name, self.b, "bravo")
+        make_hub(self.b)
+        server = JoinServer(self, self.a)
+        dial(server, self.b)
+        server.wait_result()
+        (on_a,) = self.members(self.a)
+        self.assertEqual(on_a.label, "peer-wsl-ubuntu")
+
     def test_the_listener_with_a_hub_brings_it_to_a_dialer_without_one(self) -> None:
         key = make_hub(self.a)
         server = JoinServer(self, self.a)

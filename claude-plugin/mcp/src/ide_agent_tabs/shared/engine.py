@@ -8,6 +8,7 @@ from collections.abc import Mapping
 from typing import Any, Callable
 
 from .host import Binding, BoundSession, ToolHost
+from .hub import Identity
 
 CLIENT_NAME = "claude-code"
 HTTP_MAX_WAIT_S = 240
@@ -160,10 +161,20 @@ class Engine:
     def net_ingress(self, peer: str, request: object) -> dict[str, Any]:
         return self.net_dispatcher().handle(peer, request)
 
-    def net_link(self, payload: object) -> dict[str, Any]:
+    def net_link(self, payload: object, identity: Identity | None = None) -> dict[str, Any]:
         from ..net import link
+        from ..net.origin import Caller
+        from ..net.outbound import outbound_for
+        from .socket_owner import current_connection_pid
 
-        return link.handle_local(self.home, payload, self.net_ingress, self.log)
+        who = identity or Identity()
+
+        def from_peer() -> bool:
+            # The checker keeps a remote verdict by session name, so the name carries what the request claimed.
+            caller = Caller(f"link {who.tab} {who.pid}", "", who.tab, who.pid, who.pid_start, current_connection_pid())
+            return outbound_for(self.home).is_remote_origin(caller)
+
+        return link.handle_local(self.home, payload, self.net_ingress, self.log, from_peer)
 
     def sync_link(self) -> None:
         from ..net import link

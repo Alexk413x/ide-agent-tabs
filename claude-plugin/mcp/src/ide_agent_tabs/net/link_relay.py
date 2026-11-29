@@ -152,14 +152,15 @@ class Relay:
 
     def _call(self, message: Mapping[str, Any]) -> None:
         args = message.get("args")
-        payload = {**(args if isinstance(args, dict) else {}), "op": message.get("op"), "guest": self.guest}
+        payload = {**(args if isinstance(args, dict) else {}), "op": message.get("op"), "guest": self.guest, "session": self.session}
         reply = self._post(LINK_PATH, payload, CALL_TIMEOUT_MS)
         self._write(
             {"t": "res", "id": message.get("id"), "body": reply if reply is not None else {"error": "the Windows host did not answer"}}
         )
 
     def _answer(self, message: Mapping[str, Any]) -> None:
-        self._post(LINK_PATH, {"op": "reply", "guest": self.guest, "id": message.get("id"), "reply": message.get("reply")}, CALL_TIMEOUT_MS)
+        payload = {"op": "reply", "guest": self.guest, "session": self.session, "id": message.get("id"), "reply": message.get("reply")}
+        self._post(LINK_PATH, payload, CALL_TIMEOUT_MS)
 
     def run(self) -> int:
         if not self._hello():

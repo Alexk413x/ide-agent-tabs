@@ -184,19 +184,21 @@ class GuestRequestTest(RelayCase):
         self.assertEqual(relay.run(), 0)
         wait_for(self, lambda: len(self.sink.lines()) >= 2, "the res line")
         self.assertEqual(self.sink.lines()[1], {"t": "res", "id": 7, "body": {"peers": [], "generation": 3}})
-        self.assertEqual(self.post.ops("peers"), [{"op": "peers", "guest": GUEST, "x": 1}])
+        self.assertEqual(self.post.ops("peers"), [{"op": "peers", "guest": GUEST, "session": relay.session, "x": 1}])
 
-    def test_the_relay_sets_op_and_guest_over_anything_in_the_args(self) -> None:
-        relay = self.relay(self.lines_of({"t": "req", "id": 1, "op": "request", "args": {"guest": "someone-else", "op": "bye"}}))
+    def test_the_relay_sets_op_guest_and_session_over_anything_in_the_args(self) -> None:
+        args = {"guest": "someone-else", "op": "bye", "session": "0" * 16}
+        relay = self.relay(self.lines_of({"t": "req", "id": 1, "op": "request", "args": args}))
         relay.run()
         wait_for(self, lambda: len(self.sink.lines()) >= 2, "the res line")
-        self.assertEqual(self.post.ops("request"), [{"op": "request", "guest": GUEST}])
+        self.assertEqual(self.post.ops("request"), [{"op": "request", "guest": GUEST, "session": relay.session}])
         self.assertEqual(self.post.ops("bye")[0]["guest"], GUEST)
 
-    def test_a_req_without_args_posts_only_op_and_guest(self) -> None:
-        self.relay(self.lines_of({"t": "req", "id": 1, "op": "peers", "args": [1]})).run()
+    def test_a_req_without_args_posts_only_op_guest_and_session(self) -> None:
+        relay = self.relay(self.lines_of({"t": "req", "id": 1, "op": "peers", "args": [1]}))
+        relay.run()
         wait_for(self, lambda: bool(self.post.ops("peers")), "the call")
-        self.assertEqual(self.post.ops("peers"), [{"op": "peers", "guest": GUEST}])
+        self.assertEqual(self.post.ops("peers"), [{"op": "peers", "guest": GUEST, "session": relay.session}])
 
     def test_a_host_that_does_not_answer_gives_an_error_body(self) -> None:
         self.post.answers["peers"] = None
@@ -206,9 +208,10 @@ class GuestRequestTest(RelayCase):
 
     def test_a_res_line_posts_a_reply(self) -> None:
         reply = {"re": "r1", "ok": True, "body": {"id": "m-1"}}
-        self.relay(self.lines_of({"t": "res", "id": "c9", "reply": reply})).run()
+        relay = self.relay(self.lines_of({"t": "res", "id": "c9", "reply": reply}))
+        relay.run()
         wait_for(self, lambda: bool(self.post.ops("reply")), "the reply")
-        self.assertEqual(self.post.ops("reply"), [{"op": "reply", "guest": GUEST, "id": "c9", "reply": reply}])
+        self.assertEqual(self.post.ops("reply"), [{"op": "reply", "guest": GUEST, "session": relay.session, "id": "c9", "reply": reply}])
         self.assertEqual(len(self.sink.lines()), 1)
 
     def test_lines_that_are_not_requests_or_replies_are_ignored(self) -> None:

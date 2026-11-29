@@ -99,7 +99,7 @@ class FrontDeps(NamedTuple):
     on_shutdown: Callable[[], None]
     net_ingress: Callable[[str, object], dict[str, Any]] | None = None
     ingress_token: Callable[[], str | None] | None = None
-    net_link: Callable[[object], dict[str, Any]] | None = None
+    net_link: Callable[[object, Identity], dict[str, Any]] | None = None
     socket_owner: Callable[[socket.socket, Sequence[int]], int | None] | None = None
 
 
@@ -457,8 +457,9 @@ class Handler(socketserver.StreamRequestHandler):
         deps = self.front.deps
         reply: dict[str, Any] = {"error": "the link request failed"}
         if deps.net_link is not None:
-            with contextlib.suppress(Exception):
-                reply = deps.net_link(payload)
+            identity = self.identity()
+            with contextlib.suppress(Exception), connection_owner(lambda: self.connection_pid(identity.pid)):
+                reply = deps.net_link(payload, identity)
         self.send(200, reply)
 
     def _mcp_post(self) -> None:

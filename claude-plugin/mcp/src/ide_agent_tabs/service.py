@@ -432,7 +432,10 @@ class Service:
         except DRIVER_ERRORS:
             return []
 
-    def open_tab(self, given: Mapping[str, Any], wait: str = "full", on_progress: Progress | None = None) -> dict[str, Any]:
+    # A peer's open passes start_ide=False, so a remote request never starts the IDE that startIde names.
+    def open_tab(
+        self, given: Mapping[str, Any], wait: str = "full", on_progress: Progress | None = None, *, start_ide: bool = True
+    ) -> dict[str, Any]:
         try:
             request = validate_open(dict(given))
         except ValueError as e:
@@ -452,7 +455,7 @@ class Service:
             if endpoint is not None:
                 return self._open_in_ide(endpoint, request, "named by ide")
             return self._open_named(request.ide, request, endpoints, settings, wait, on_progress)
-        return self._route(request, endpoints, settings, wait, on_progress)
+        return self._route(request, endpoints, settings, wait, on_progress, start_ide)
 
     def _caller_host(self) -> tuple[str | None, str | None]:
         own = self.deps.env.get(TAB_ID_ENV)

@@ -67,6 +67,11 @@ def guest_label(env: Mapping[str, str] | None = None) -> str:
     return f"wsl-{name}"[:32].rstrip("-") if name else "wsl"
 
 
+# A guest links as wsl or wsl-<distro> and names its host windows, so a hub member saved later takes none of those labels.
+def link_label(label: str) -> bool:
+    return label in ("wsl", HOST_LABEL) or label.startswith("wsl-")
+
+
 def _tool(names: Sequence[str], fallback: Sequence[str]) -> str | None:
     for name in names:
         found = shutil.which(name)
