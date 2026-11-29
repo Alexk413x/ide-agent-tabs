@@ -20,8 +20,8 @@ from urllib.parse import parse_qsl, urlsplit
 
 from ..jsjson import parse, stringify
 from ..mcp_tools import catalog
-from .oauth import AuthError, AuthServer, authorization_server_metadata, connector_dir, protected_resource_metadata
 from . import switch
+from .oauth import AuthError, AuthServer, authorization_server_metadata, connector_dir, protected_resource_metadata
 from .sendlog import SendLog
 from .upstream import WAIT_CAP_S, Upstream, UpstreamError
 

@@ -129,7 +129,10 @@ def main(
         if not agreed:
             return fail("not turned on; nothing changed")
         switch.enable(home)
-        out(stringify({"enabled": True, "next": "agent-tabs connector serve --public-url https://<this machine>.<tailnet>.ts.net"}, 2) + "\n")
+        out(
+            stringify({"enabled": True, "next": "agent-tabs connector serve --public-url https://<this machine>.<tailnet>.ts.net"}, 2)
+            + "\n"
+        )
         return 0
     if action == "disable" and not rest:
         was = switch.disable(home)
