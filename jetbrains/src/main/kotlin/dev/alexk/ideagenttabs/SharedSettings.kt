@@ -17,6 +17,7 @@ private fun <T : Valued> List<T>.withValue(value: String?): T? = firstOrNull { i
 enum class TabRouting(override val value: String, val label: String) : Valued {
     PROJECT("project", "IDE that has the project open"),
     CALLER("caller", "IDE the request came from"),
+    FIXED("fixed", "Always the tab host"),
     ;
 
     companion object {
@@ -79,6 +80,7 @@ data class SharedSettings(
     val showOllamaAgents: Boolean = false,
     val focusNewTabs: FocusNewTabs = FocusNewTabs.AUTO_FOCUS,
     val claudeMod: Boolean = true,
+    val tabHost: String? = null,
 )
 
 data class DetectedTerminal(val id: String, val name: String)
@@ -109,6 +111,7 @@ fun readSharedSettings(text: String): SharedSettings {
         showOllamaAgents = root.booleanOrNull("showOllamaAgents") ?: false,
         focusNewTabs = FocusNewTabs.of(root.stringOrNull("focusNewTabs")) ?: FocusNewTabs.AUTO_FOCUS,
         claudeMod = root.stringOrNull("claudeMod") != CLAUDE_MOD_OFF,
+        tabHost = root.stringOrNull("tabHost")?.takeIf { it.isNotBlank() && it != AUTO },
     )
 }
 

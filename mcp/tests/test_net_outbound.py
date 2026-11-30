@@ -457,6 +457,101 @@ class OpenTest(NetCase):
         self.assertEqual(self.request.calls, [])
 
 
+class CloseTest(NetCase):
+    def close(self, **fields: Any) -> dict[str, Any]:
+        given: dict[str, Any] = {"host": "laptop", "id": "tab-77"}
+        given.update(fields)
+        return self.net.close_tab(self.messaging.caller(), given)
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.request.reply = {"re": "r", "ok": True, "body": {"closed": True}}
+
+    def test_a_remote_close_sends_the_tab_to_the_peer_and_reports_it_closed(self) -> None:
+        self.assertEqual(self.close(), {"id": "tab-77", "remote": "laptop", "closed": True})
+        call = self.request.calls[0]
+        self.assertEqual((call["peer"], call["op"], call["body"]), (PEER, "close", {"tab": "tab-77"}))
+        wire.parse_request({"id": "r1", "op": "close", "body": call["body"]})
+        self.assertEqual(self.nudges, [(self.home, PEER)])
+
+    def test_a_close_needs_a_peer_label_and_a_tab_id_and_refuses_close_window(self) -> None:
+        cases: tuple[dict[str, Any], ...] = (
+            {"host": "Laptop"},
+            {"host": None},
+            {"id": None},
+            {"id": ""},
+            {"id": "two words"},
+            {"id": "../etc"},
+            {"closeWindow": True},
+        )
+        for fields in cases:
+            with self.subTest(fields=repr(fields)), self.assertRaises(OutboundError):
+                self.close(**fields)
+        self.assertEqual(self.request.calls, [])
+
+    def test_the_outbound_checks_apply_to_a_close(self) -> None:
+        write_config(self.home, network="off")
+        with self.assertRaisesRegex(OutboundError, "network is off"):
+            self.close()
+        self.enable(outboundFolders=[])
+        with self.assertRaises(OutboundError) as caught:
+            self.close()
+        self.assertEqual(str(caught.exception), FOLDER_REFUSAL)
+        self.enable()
+        with self.assertRaisesRegex(OutboundError, "no trusted peer is labeled desk"):
+            self.close(host="desk")
+        self.record_remote_tab("tab-a")
+        with self.assertRaises(OutboundError) as caught:
+            self.close()
+        self.assertEqual(str(caught.exception), REMOTE_ORIGIN_REFUSAL)
+        self.assertEqual(self.request.calls, [])
+
+    def test_a_refused_close_is_an_error_and_is_not_retried_or_nudged(self) -> None:
+        self.request.reply = {"re": "r", "ok": False, "refused": True}
+        with self.assertRaises(OutboundError) as caught:
+            self.close()
+        self.assertEqual(str(caught.exception), PEER_REFUSED)
+        self.assertEqual(len(self.request.calls), 1)
+        self.assertEqual(self.nudges, [])
+
+    def test_a_transport_failure_is_an_error(self) -> None:
+        self.request.error = NetClientError("the peer did not answer")
+        with self.assertRaisesRegex(OutboundError, "the peer did not answer"):
+            self.close()
+
+    def test_closes_opens_and_sends_share_one_rate_limit(self) -> None:
+        self.request.reply = {"re": "r", "ok": True, "body": {"tab": "tab-77", "id": MESSAGE_ID, "closed": True}}
+        for _ in range(RATE_LIMIT // 2):
+            self.close()
+            self.net.send(self.messaging.caller(), {"to": "tab-r@laptop", "text": "x"})
+        with self.assertRaisesRegex(OutboundError, "last minute"):
+            self.close()
+
+    def test_the_tool_closes_remotely_with_host_and_locally_without_it(self) -> None:
+        failed, text = self.call("close_tab", {"host": "laptop", "id": "tab-77"})
+        self.assertFalse(failed, text)
+        self.assertEqual(json.loads(text), {"id": "tab-77", "remote": "laptop", "closed": True})
+        self.assertEqual(len(self.request.calls), 1)
+
+    def test_the_tool_refuses_close_window_and_a_missing_id_with_host(self) -> None:
+        for given, message in (
+            ({"host": "laptop", "id": "tab-77", "closeWindow": True}, "closeWindow can't be set"),
+            ({"host": "laptop"}, "id must be"),
+        ):
+            with self.subTest(given=given):
+                failed, text = self.call("close_tab", given)
+                self.assertTrue(failed)
+                self.assertIn(message, text)
+        self.assertEqual(self.request.calls, [])
+
+    def test_the_tool_without_host_closes_a_local_tab_and_sends_nothing(self) -> None:
+        failed, text = self.call("close_tab", {"id": "tab-9"})
+        self.assertFalse(failed, text)
+        self.assertEqual(json.loads(text), {"id": "tab-9", "closed": True})
+        self.assertEqual(self.service.closed, ["tab-9"])
+        self.assertEqual(self.request.calls, [])
+
+
 class RowsTest(NetCase):
     def seed(self, sessions: list[dict[str, str]], age_ms: int = 5000, peer: str = PEER) -> None:
         text = json.dumps({"sessions": sessions})

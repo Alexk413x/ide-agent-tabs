@@ -52,6 +52,11 @@ class FakeTerminal(TerminalDriver):
         self.typed.append((tab["id"], text))
 
 
+class FakeRex(FakeTerminal):
+    name = "rex"
+    label = "Rex"
+
+
 class FakeLauncher:
     def __init__(self, installs: list[IdeInstall], on_launch: Any = None) -> None:
         self.installs = installs

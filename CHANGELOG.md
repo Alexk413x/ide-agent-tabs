@@ -5,7 +5,18 @@ bundled IDE versions when they change. Tags are `ide-agent-tabs--v<version>`.
 
 ## 0.14.8
 
-Plugin and MCP server 0.14.8. The IDE versions don't change.
+Plugin and MCP server 0.14.8, with VS Code 0.1.40 and JetBrains 0.4.22.
+
+### Added
+
+- A fixed place for new tabs. `"tabRouting": "fixed"` with `"tabHost"` in `config.json` opens every new tab
+  in the terminal or IDE that `tabHost` names, such as `rex`, `ghostty` or `vscode`, unless the call names an
+  `ide`. A tab that another machine opens follows the same setting, so it no longer lands in whichever IDE
+  runs on the receiving machine. When the host can't take the tab, the `project` order applies and the
+  reply's `note` says so. The VS Code and JetBrains settings pages show **Tab host** above **Open new tabs
+  in**, which gains **Always the tab host**.
+- `close_tab` with `host` closes a tab that this machine opened on a trusted peer. The receiving machine
+  accepts the close only for tabs that the same machine opened.
 
 ### Fixed
 

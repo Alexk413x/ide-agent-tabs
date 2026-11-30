@@ -655,7 +655,7 @@ agent CLI starts it over stdio. See
 | `list_agents` | Lists profiles, which are installed, which take a model (`model`), which Ori can launch (`ori`), and the `launchVia` setting. With `showOriAgents` on, it adds an `ori:<name>` row after each agent Ori can launch. It lists `codex-lmstudio` and `codex-ollama` under Codex only with `showLmStudioAgents` or `showOllamaAgents` on. |
 | `list_tabs` | Lists tabs across all IDEs, or in one. |
 | `open_tab` | Opens a tab. Takes `path`, and optional `agent`, `prompt`, `args`, `env`, `ide`, `model`, `via`, `focus`. Returns `via: "ori"` for a tab started through Ori. |
-| `close_tab` | Closes a tab by `id`. With no `id`, closes the caller's own tab through `IDE_AGENT_TABS_ID`. With `closeWindow: true`, an IDE also closes the tab's window when no agent tab is left in it; the reply's `windowClosing` says whether it does. Refuses the old tab of a handoff until the handoff is confirmed (see [Handoff](#handoff)). |
+| `close_tab` | Closes a tab by `id`. With no `id`, closes the caller's own tab through `IDE_AGENT_TABS_ID`. With `host`, a peer label, it closes a tab that this machine opened on that trusted machine, and `id` is required. With `closeWindow: true`, an IDE also closes the tab's window when no agent tab is left in it; the reply's `windowClosing` says whether it does. Refuses the old tab of a handoff until the handoff is confirmed (see [Handoff](#handoff)). |
 | `close_window` | Closes an IDE window that holds no agent tab, named by the `path` of its open folder or project, with optional `ide`. The IDE checks that the window is empty first. |
 | `handoff` | Hands the caller's work to a new tab (see [Handoff](#handoff)). |
 | `closed_sessions` | Lists the sessions that ended in the last 7 days, newest first, grouped by folder (see [Resume](#resume)). |
@@ -696,6 +696,13 @@ server. Each command loads only the modules it needs.
    tmux, WezTerm, kitty, Ghostty, then Rex in WSL. When `config.json` names a terminal that this server can't drive or that
    isn't available, the first terminal in that order opens the tab, and `reason` says so. With no terminal
    available, `open_tab` returns an error.
+
+With `"tabRouting": "fixed"` and `tabHost` set, one target replaces rules 2 to 7: the terminal or IDE that
+`tabHost` names. A terminal takes the tab when the server can drive it on this machine. An IDE takes it when
+it runs, and otherwise the server starts it, as for an IDE name. When that host can't take the tab, rules 3 to
+7 apply and the reply's `note` says so. `"fixed"` without `tabHost` behaves as `"project"`, and reading
+`config.json` gives a warning. Rule 1 still comes first, so a call that names `ide` opens there. A tab that
+another machine opens names no `ide`, so it follows the same setting.
 
 The reply includes a `reason` that says which rule chose the target.
 
@@ -756,7 +763,8 @@ and **Terminal tabs**.
 | Group | Setting | Key | Values | Default |
 |---|---|---|---|---|
 | Agents | Use the Claude Code mod (in-process messaging) | `claudeMod` | `on`: Claude Code sessions message other agents with SendMessage and ListAgents and get their messages in-process. `off`: the 0.6.0 hooks, wake lines and tools. | `on` |
-| IDE tabs | Open new tabs in | `tabRouting` | `project`: the IDE that has the project open (rules 3 to 5). `caller`: the IDE the request came from (rule 2). | `project` |
+| IDE tabs | Tab host | `tabHost` | `auto` or absent: not set. Otherwise the place that `fixed` opens tabs in: a terminal id such as `rex`, `ghostty` or `windows-terminal`, or an IDE name such as `vscode`, `antigravity` or `idea`. | `auto` |
+| IDE tabs | Open new tabs in | `tabRouting` | `project`: the IDE that has the project open (rules 3 to 5). `caller`: the IDE the request came from (rule 2). `fixed`: always the tab host. | `project` |
 | IDE tabs | Bring new agent tabs to the front | `focusNewTabs` | `auto`: behind the current tab unless the call passes `focus: true`. `always`: to the front unless the call passes `focus: false`. `never`: behind unless the call passes `focus: true`. | `auto` |
 | Terminal tabs | Preferred terminal | `terminal` | `auto` or absent: the platform's order. Otherwise a terminal id from detection, such as `windows-terminal`, `wezterm`, `kitty`, `tmux`, `ghostty` or `iterm2`. | `auto` |
 | Terminal tabs | Shell (Windows only) | `shell` | `auto` or absent: the newest PowerShell 7 or later, else Windows PowerShell 5.1. Otherwise the absolute path of a shell executable, either a detected one or a custom path. | `auto` |

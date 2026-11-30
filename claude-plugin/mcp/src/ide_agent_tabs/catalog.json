@@ -125,17 +125,22 @@
     {
       "name": "close_tab",
       "title": "Close an agent tab",
-      "description": "Close an agent tab by id, which ends its session. Leave out id to close the caller's own tab (the session's IDE_AGENT_TABS_ID), and only when the user means this tab. Pass closeWindow: true to also close the tab's IDE window once no agent tab is left in it. Returns id, ide and closed: true, or closing: true for the caller's own tab, which closes half a second later. With closeWindow, windowClosing says whether the IDE window is closing, and note says why not. It closes only tabs Agent Tabs opened.",
+      "description": "Close an agent tab by id, which ends its session. Leave out id to close the caller's own tab (the session's IDE_AGENT_TABS_ID), and only when the user means this tab. Pass closeWindow: true to also close the tab's IDE window once no agent tab is left in it. Returns id, ide and closed: true, or closing: true for the caller's own tab, which closes half a second later. With closeWindow, windowClosing says whether the IDE window is closing, and note says why not. It closes only tabs Agent Tabs opened. With host, it closes a tab this machine opened on that trusted peer: id is required, closeWindow is refused, and it returns id, remote and closed: true.",
       "inputSchema": {
         "type": "object",
         "properties": {
           "id": {
-            "description": "Tab id from open_tab or list_tabs.",
+            "description": "Tab id from open_tab or list_tabs. Required when host is given: the tab id that open_tab returned for that peer.",
             "type": "string"
           },
           "closeWindow": {
             "description": "true also closes the IDE window the tab was in, once the IDE finds no other agent tab there. Pass it only when the user asked to close the window. A terminal window closes by itself with its last tab.",
             "type": "boolean"
+          },
+          "host": {
+            "description": "A peer label from a list_sessions remote row, such as laptop for laptop (remote). Closes a tab on that machine, and only one this machine opened there.",
+            "type": "string",
+            "pattern": "^[a-z0-9-]{1,32}$"
           }
         },
         "$schema": "http://json-schema.org/draft-07/schema#"

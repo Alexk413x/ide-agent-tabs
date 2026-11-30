@@ -91,6 +91,8 @@ To move this session's own work to a new tab and stop here, use the `handoff` sk
 - "Which tabs are open": call `list_tabs` and show agent, folder and where each tab is.
 - "Close that tab": call `close_tab` with its id. With no id, `close_tab` closes this session's own tab,
   so only omit it when the user means this tab.
+- "Close that tab on the other machine": call `close_tab` with the tab id that `open_tab` returned and
+  `host` set to the peer label. It closes only a tab that this machine opened there.
 - "Close that tab and its window": call `close_tab` with its id and `closeWindow: true`. The IDE closes
   the window only when no agent tab is left in it; tell the user the `note` when it stays open.
 - "Close the empty window": call `close_window` with the folder the window has open. It refuses a window

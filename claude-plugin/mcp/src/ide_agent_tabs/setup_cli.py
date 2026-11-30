@@ -193,6 +193,7 @@ def build_report(deps: SetupDeps) -> Report:
             "terminal": terminal.preferred_terminal,
             "startIde": terminal.start_ide,
             "windowsTerminalProfile": terminal.windows_terminal_profile,
+            "tabHost": terminal.tab_host,
             "tabRouting": terminal.tab_routing,
             "terminalWindow": terminal.terminal_window,
             "warnings": settings.warnings,
@@ -264,7 +265,10 @@ def render_text(report: Report) -> str:
     settings = report["settings"]
     lines += ["", "Settings (config.json)"]
     lines += _table(
-        [(key, _shown(settings[key])) for key in ("terminal", "startIde", "windowsTerminalProfile", "tabRouting", "terminalWindow")]
+        [
+            (key, _shown(settings[key]))
+            for key in ("terminal", "startIde", "windowsTerminalProfile", "tabHost", "tabRouting", "terminalWindow")
+        ]
     )
     lines += [f"  warning: {w}" for w in settings["warnings"]]
     net = report["network"]

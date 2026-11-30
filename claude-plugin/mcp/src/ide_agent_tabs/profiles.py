@@ -28,6 +28,7 @@ DEFAULT_IDE_START_TIMEOUT_SEC = 180
 MAX_IDE_START_TIMEOUT_SEC = 3600
 WT_PROFILE_KEY = "windowsTerminalProfile"
 START_IDE_KEY = "startIde"
+TAB_HOST_KEY = "tabHost"
 
 _WT_PROFILE = re.compile(r'[^\s\x00-\x1f\x7f-\x9f;"-][^\s\x00-\x1f\x7f-\x9f;"]{0,79}')
 _PROFILE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
@@ -583,6 +584,7 @@ class TerminalSettings(NamedTuple):
     shell: str | None = None
     windows_terminal_profile: str | None = None
     start_ide: str | None = None
+    tab_host: str | None = None
 
 
 def variant_settings(t: TerminalSettings) -> dict[str, bool]:
@@ -628,7 +630,7 @@ def _choice(config: dict[str, Any], key: str, values: tuple[str, ...], warnings:
 
 
 def read_terminal_settings(config: dict[str, Any], warnings: list[str]) -> TerminalSettings:
-    tab_routing = _choice(config, "tabRouting", ("project", "caller"), warnings)
+    tab_routing = _choice(config, "tabRouting", ("project", "caller", "fixed"), warnings)
     terminal_window = _choice(config, "terminalWindow", ("last", "dedicated"), warnings)
     launch_via = _choice(config, "launchVia", ("direct", "ori"), warnings)
     shared_transport = _choice(config, "sharedTransport", ("http", "pipe"), warnings, default="pipe")
@@ -671,6 +673,22 @@ def read_terminal_settings(config: dict[str, Any], warnings: list[str]) -> Termi
         start_ide = start_value
     elif start_value is not None:
         warnings.append(f"Ignoring {START_IDE_KEY} in {CONFIG_FILE}: it must be an IDE name such as vscode, antigravity or idea")
+    # Imported here: terminals imports this module.
+    from .terminals import TERMINAL_NAMES
+
+    tab_host: str | None = None
+    host_value = config.get(TAB_HOST_KEY)
+    if isinstance(host_value, str) and (_is_blank(host_value) or host_value == AUTO):
+        tab_host = None
+    elif isinstance(host_value, str) and (host_value in TERMINAL_NAMES or find_ide_entry(host_value) is not None):
+        tab_host = host_value
+    elif host_value is not None:
+        warnings.append(
+            f'Ignoring {TAB_HOST_KEY} in {CONFIG_FILE}: it must be "auto", a terminal ({", ".join(TERMINAL_NAMES)}), '
+            "or an IDE name such as vscode, antigravity or idea"
+        )
+    if tab_routing == "fixed" and tab_host is None:
+        warnings.append(f'tabRouting is "fixed" in {CONFIG_FILE} but {TAB_HOST_KEY} is not set; new tabs follow the project order')
     return TerminalSettings(
         tab_routing=tab_routing,
         terminal_window=terminal_window,
@@ -687,6 +705,7 @@ def read_terminal_settings(config: dict[str, Any], warnings: list[str]) -> Termi
         shell=shell or None,
         windows_terminal_profile=wt_profile,
         start_ide=start_ide,
+        tab_host=tab_host,
     )
 
 

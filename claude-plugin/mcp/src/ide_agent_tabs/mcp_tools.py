@@ -190,7 +190,7 @@ class Tools:
             "list_agents": lambda: service.list_agents(),
             "list_tabs": lambda: service.list_tabs(args.get("ide")),
             "open_tab": lambda: self._open_tab(deps, args, call),
-            "close_tab": lambda: self._close_tab(deps, args.get("id"), args.get("closeWindow") is True),
+            "close_tab": lambda: self._close_tab(deps, args),
             "close_window": lambda: self._local_only(deps, lambda: service.close_window(args["path"], args.get("ide"))),
             MOD_TOOL: lambda: self._mod(deps, args),
             "list_sessions": lambda: self._sessions(deps),
@@ -248,9 +248,14 @@ class Tools:
             raise ValueError("start_lan_listener needs the network, which this server does not offer")
         return deps.net.start_listener()
 
-    def _close_tab(self, deps: ToolDeps, tab_id: str | None, close_window: bool) -> Any:
+    def _close_tab(self, deps: ToolDeps, args: dict[str, Any]) -> Any:
+        if args.get("host") is not None:
+            if deps.net is None:
+                raise ValueError("host needs the network, which this server does not offer")
+            return deps.net.close_tab(args)
+        tab_id = args.get("id")
         deps.handoffs.check_close(tab_id, deps.messaging.id)
-        return deps.service.close_tab(tab_id, close_window)
+        return deps.service.close_tab(tab_id, args.get("closeWindow") is True)
 
     def _mod(self, deps: ToolDeps, given: dict[str, Any]) -> Any:
         messaging = deps.messaging

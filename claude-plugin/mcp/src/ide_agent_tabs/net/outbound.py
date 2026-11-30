@@ -355,6 +355,22 @@ class Outbound:
         self._nudge_poller(peer)
         return {"remote": label, "tab": tab}
 
+    def close_tab(self, caller: Caller, given: Mapping[str, Any]) -> dict[str, Any]:
+        label = given.get("host")
+        if not isinstance(label, str) or _LABEL.fullmatch(label) is None:
+            raise OutboundError("host must be a peer label")
+        if given.get("closeWindow"):
+            raise OutboundError("closeWindow can't be set when host is given; the peer closes its own windows")
+        tab = given.get("id")
+        if not isinstance(tab, str) or _TAB_ID.fullmatch(tab) is None:
+            raise OutboundError("id must be the peer's tab id when host is given")
+        self._admit(caller)
+        peer = self._peer(label)
+        self._take_slot(caller.session)
+        self._call(peer, "close", {"tab": tab}, SEND_TIMEOUT_S)
+        self._nudge_poller(peer)
+        return {"id": tab, "remote": label, "closed": True}
+
     def start_listener(self, caller: Caller) -> dict[str, Any]:
         config, _ = load_network_config(self.home)
         if not network_enabled(config) or config.bind is None:
@@ -506,6 +522,9 @@ class SessionNet:
 
     def open(self, given: Mapping[str, Any]) -> dict[str, Any]:
         return self.outbound.open(self._caller(), given)
+
+    def close_tab(self, given: Mapping[str, Any]) -> dict[str, Any]:
+        return self.outbound.close_tab(self._caller(), given)
 
     def start_listener(self) -> dict[str, Any]:
         return self.outbound.start_listener(self._caller())

@@ -302,14 +302,14 @@ test('shared settings default when config.json is missing or lacks the keys', ()
   assert.deepEqual(settings.shared(), SHARED_DEFAULTS);
   assert.deepEqual(settings.sharedFound(), {});
   write(CONFIG_FILE, '{"defaultAgent": "codex"}');
-  assert.deepEqual(settings.shared(), { tabRouting: 'project', terminal: 'auto', shell: 'auto', terminalWindow: 'last', launchVia: 'direct', closeAfterHandoff: true, allowResume: true, showOriAgents: false, showLmStudioAgents: false, showOllamaAgents: false, focusNewTabs: 'auto', claudeMod: 'on', sharedTransport: 'pipe' });
+  assert.deepEqual(settings.shared(), { tabRouting: 'project', tabHost: 'auto', terminal: 'auto', shell: 'auto', terminalWindow: 'last', launchVia: 'direct', closeAfterHandoff: true, allowResume: true, showOriAgents: false, showLmStudioAgents: false, showOllamaAgents: false, focusNewTabs: 'auto', claudeMod: 'on', sharedTransport: 'pipe' });
   assert.deepEqual(warnings, []);
 });
 
 test('shared settings read the seven keys and drop invalid values', () => {
   const { settings, write, warnings } = fixture();
   write(CONFIG_FILE, '{"tabRouting": "caller", "terminal": "wezterm", "shell": "/opt/pwsh", "terminalWindow": "dedicated", "launchVia": "ori"}');
-  assert.deepEqual(settings.shared(), { tabRouting: 'caller', terminal: 'wezterm', shell: '/opt/pwsh', terminalWindow: 'dedicated', launchVia: 'ori', closeAfterHandoff: true, allowResume: true, showOriAgents: false, showLmStudioAgents: false, showOllamaAgents: false, focusNewTabs: 'auto', claudeMod: 'on', sharedTransport: 'pipe' });
+  assert.deepEqual(settings.shared(), { tabRouting: 'caller', tabHost: 'auto', terminal: 'wezterm', shell: '/opt/pwsh', terminalWindow: 'dedicated', launchVia: 'ori', closeAfterHandoff: true, allowResume: true, showOriAgents: false, showLmStudioAgents: false, showOllamaAgents: false, focusNewTabs: 'auto', claudeMod: 'on', sharedTransport: 'pipe' });
   write(CONFIG_FILE, '{"tabRouting": "nowhere", "terminal": 3, "shell": " ", "terminalWindow": "", "launchVia": "both"}');
   assert.deepEqual(settings.sharedFound(), { shell: 'auto' });
   assert.deepEqual(settings.shared(), SHARED_DEFAULTS);
@@ -317,6 +317,25 @@ test('shared settings read the seven keys and drop invalid values', () => {
   assert.equal(settings.sharedFound(), undefined);
   assert.deepEqual(settings.shared(), SHARED_DEFAULTS);
   assert.equal(warnings.length, 2);
+});
+
+test('shared settings read tabRouting fixed and tabHost, and ignore an invalid tabHost', () => {
+  const { settings, write } = fixture();
+  write(CONFIG_FILE, '{"tabRouting": "fixed", "tabHost": "wezterm"}');
+  assert.deepEqual(settings.sharedFound(), { tabRouting: 'fixed', tabHost: 'wezterm' });
+  assert.equal(settings.shared().tabRouting, 'fixed');
+  assert.equal(settings.shared().tabHost, 'wezterm');
+  write(CONFIG_FILE, '{"tabHost": "android-studio"}');
+  assert.deepEqual(settings.sharedFound(), { tabHost: 'android-studio' });
+  write(CONFIG_FILE, '{"tabHost": "auto"}');
+  assert.deepEqual(settings.sharedFound(), { tabHost: 'auto' });
+  write(CONFIG_FILE, '{"tabRouting": "project"}');
+  assert.equal(settings.shared().tabHost, 'auto');
+  for (const junk of ['"emacs"', '""', '3', 'null', '["vscode"]']) {
+    write(CONFIG_FILE, `{"tabHost": ${junk}}`);
+    assert.deepEqual(settings.sharedFound(), {}, junk);
+    assert.equal(settings.shared().tabHost, 'auto', junk);
+  }
 });
 
 test('saving a shared setting keeps unknown keys', () => {
@@ -385,6 +404,8 @@ test('only the user-level value of a shared setting is shared; workspace values 
   assert.equal(userSettingValue('shell', workspace), 'auto');
   assert.equal(userSettingValue('terminal', { ...workspace, globalValue: 'wezterm' }), 'wezterm');
   assert.equal(userSettingValue('tabRouting', { workspaceValue: 'caller' }), 'project');
+  assert.equal(userSettingValue('tabHost', { workspaceValue: 'cursor' }), 'auto');
+  assert.equal(userSettingValue('tabHost', { globalValue: 'cursor', workspaceValue: 'kitty' }), 'cursor');
   assert.equal(userSettingValue('terminalWindow', { globalValue: ' ', workspaceValue: 'dedicated' }), 'last');
   assert.equal(userSettingValue('shell', undefined), 'auto');
 });

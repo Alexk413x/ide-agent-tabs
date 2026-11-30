@@ -9,6 +9,7 @@ from collections.abc import Callable, Collection, Mapping
 from typing import Any
 from unittest import mock
 
+from ide_agent_tabs.ide_client import ide_caller
 from ide_agent_tabs.messaging.db import MailError
 from ide_agent_tabs.messaging.sessions import update_presence
 from ide_agent_tabs.messaging.store import MAX_SENT_PER_MINUTE, mail_to, stored_for
@@ -20,7 +21,9 @@ from ide_agent_tabs.net.outbound import FOLDER_NOT_ALLOWED, PEER_REFUSED, Outbou
 from ide_agent_tabs.net.policy import FolderGrant, PeerGrant, Policy
 from ide_agent_tabs.net.remote_launch import FIRST_TURN, REMOTE_ALLOWED_TOOLS
 from ide_agent_tabs.net.store import Launch, NetStore, Reservation
+from ide_agent_tabs.service import Service, ServiceDeps
 from support import temp_home
+from test_service import FakeRex, FakeTerminal
 
 NOW = 1_800_000_000_000
 MINUTE = 60_000
@@ -453,6 +456,48 @@ class OpenTest(DispatchCase):
     def test_a_queued_task_waits_for_a_session_that_has_not_registered(self) -> None:
         self.open_ok()
         self.assertEqual([m["text"] for m in mail_to(self.home, "tab-1")], [TASK])
+
+
+class FixedHostTest(DispatchCase):
+    def real_service(self, **config: Any) -> tuple[Service, FakeRex, FakeTerminal]:
+        with open(os.path.join(self.home, "config.json"), "w", encoding="utf-8") as f:
+            json.dump({"network": {"network": "lan", "bind": "192.168.1.10"}, "terminal": "fake-term", **config}, f)
+        fixed, preferred = FakeRex(), FakeTerminal()
+        deps = ServiceDeps(
+            home=self.home,
+            scripts_dir=self.home,
+            platform="linux",
+            env={"PATH": ""},
+            call_ide=ide_caller(5_000),
+            drivers=[preferred, fixed],
+            is_alive=lambda _pid: True,
+        )
+        return Service(deps), fixed, preferred
+
+    def dispatcher_for(self, service: Service) -> NetDispatcher:
+        return NetDispatcher(
+            self.home, lambda: service, self.clock, self.logs.append, claude_help=lambda: self.help, alive=lambda _pid: True
+        )
+
+    def test_a_tab_a_peer_opens_lands_in_the_fixed_host(self) -> None:
+        service, fixed, preferred = self.real_service(tabRouting="fixed", tabHost="rex")
+        reply = self.dispatcher_for(service).handle(PEER, self.open_request())
+        self.assertTrue(reply["ok"], self.logs)
+        self.assertEqual([(spec.cwd, spec.agent) for spec, _title, _options in fixed.opened], [(self.folder, "claude")])
+        self.assertEqual(fixed.opened[0][0].id, reply["body"]["tab"])
+        self.assertEqual(preferred.opened, [])
+
+    def test_a_tab_a_peer_opens_follows_the_project_order_without_a_fixed_routing(self) -> None:
+        service, fixed, preferred = self.real_service(tabHost="rex")
+        reply = self.dispatcher_for(service).handle(PEER, self.open_request())
+        self.assertTrue(reply["ok"], self.logs)
+        self.assertEqual((len(fixed.opened), len(preferred.opened)), (0, 1))
+
+    def test_a_peer_opened_tab_follows_the_project_order_when_the_fixed_host_is_not_running(self) -> None:
+        service, fixed, preferred = self.real_service(tabRouting="fixed", tabHost="vscode")
+        reply = self.dispatcher_for(service).handle(PEER, self.open_request())
+        self.assertTrue(reply["ok"], self.logs)
+        self.assertEqual((len(fixed.opened), len(preferred.opened)), (0, 1))
 
 
 class LimitTest(DispatchCase):

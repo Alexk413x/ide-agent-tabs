@@ -4,7 +4,24 @@ export const DETECTED_FILE = 'detected.json';
 export const CONFIG_FILE = 'config.json';
 export const AUTO = 'auto';
 
-const TAB_ROUTINGS = ['project', 'caller'] as const;
+const TAB_ROUTINGS = ['project', 'caller', 'fixed'] as const;
+export const TAB_HOSTS = [
+  'auto',
+  'windows-terminal',
+  'ghostty',
+  'iterm2',
+  'kitty',
+  'wezterm',
+  'tmux',
+  'rex',
+  'vscode',
+  'cursor',
+  'windsurf',
+  'antigravity',
+  'idea',
+  'pycharm',
+  'android-studio',
+] as const;
 const TERMINAL_WINDOWS = ['last', 'dedicated'] as const;
 const LAUNCH_VIA = ['direct', 'ori'] as const;
 const FOCUS_NEW_TABS = ['auto', 'always', 'never'] as const;
@@ -12,6 +29,7 @@ const CLAUDE_MOD = ['on', 'off'] as const;
 const SHARED_TRANSPORT = ['pipe', 'http'] as const;
 
 type TabRouting = (typeof TAB_ROUTINGS)[number];
+type TabHost = (typeof TAB_HOSTS)[number];
 type TerminalWindow = (typeof TERMINAL_WINDOWS)[number];
 export type LaunchVia = (typeof LAUNCH_VIA)[number];
 type FocusNewTabs = (typeof FOCUS_NEW_TABS)[number];
@@ -20,6 +38,7 @@ export type SharedTransport = (typeof SHARED_TRANSPORT)[number];
 
 export interface SharedSettings {
   tabRouting: TabRouting;
+  tabHost: TabHost;
   terminal: string;
   shell: string;
   terminalWindow: TerminalWindow;
@@ -38,6 +57,7 @@ export type SyncedSetting = Exclude<keyof SharedSettings, 'launchVia' | 'sharedT
 
 export const SHARED_DEFAULTS: Readonly<SharedSettings> = Object.freeze({
   tabRouting: 'project',
+  tabHost: AUTO,
   terminal: AUTO,
   shell: AUTO,
   terminalWindow: 'last',
@@ -90,6 +110,8 @@ export function readSharedSettings(text: string): Partial<SharedSettings> {
   const found: Partial<SharedSettings> = {};
   const tabRouting = oneOf(TAB_ROUTINGS, root.tabRouting);
   if (tabRouting !== undefined) found.tabRouting = tabRouting;
+  const tabHost = oneOf(TAB_HOSTS, root.tabHost);
+  if (tabHost !== undefined) found.tabHost = tabHost;
   const terminal = pathOrAuto(root.terminal);
   if (terminal !== undefined) found.terminal = terminal;
   const shell = pathOrAuto(root.shell);

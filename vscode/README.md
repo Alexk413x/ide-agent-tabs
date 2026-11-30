@@ -92,7 +92,8 @@ workspace's default agent is never written to `~/.ide-agent-tabs/config.json`; o
 
 | Setting | Key | Values | Default |
 | --- | --- | --- | --- |
-| `ideAgentTabs.openNewTabsIn` | `tabRouting` | `project` (IDE that has the project open), `caller` (IDE the request came from) | `project` |
+| `ideAgentTabs.tabHost` | `tabHost` | `auto` (not set), a terminal (`windows-terminal`, `ghostty`, `iterm2`, `kitty`, `wezterm`, `tmux`, `rex`) or an IDE (`vscode`, `cursor`, `windsurf`, `antigravity`, `idea`, `pycharm`, `android-studio`). Used when `openNewTabsIn` is `fixed`. | `auto` |
+| `ideAgentTabs.openNewTabsIn` | `tabRouting` | `project` (IDE that has the project open), `caller` (IDE the request came from), `fixed` (always the tab host) | `project` |
 | `ideAgentTabs.focusNewTabs` | `focusNewTabs` | `auto` (bring an agent's tab to the front only when the agent says you asked for it), `always`, `never`. A request's `focus` field wins. The New Agent Tab button always brings its tab to the front. | `auto` |
 
 **Agent Tabs: Terminal tabs**

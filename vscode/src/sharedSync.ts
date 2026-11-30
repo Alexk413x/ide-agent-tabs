@@ -3,6 +3,7 @@ import { SHARED_DEFAULTS, SharedSettings, SyncedSetting } from './sharedSettings
 
 export const SHARED_SETTING_NAMES: Record<SyncedSetting, string> = {
   tabRouting: 'openNewTabsIn',
+  tabHost: 'tabHost',
   terminal: 'preferredTerminal',
   shell: 'windowsShell',
   terminalWindow: 'terminalWindow',

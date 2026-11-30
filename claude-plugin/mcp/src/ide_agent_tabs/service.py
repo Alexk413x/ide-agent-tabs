@@ -509,6 +509,47 @@ class Service:
         on_progress: Progress | None = None,
         start_ide: bool = True,
     ) -> dict[str, Any]:
+        host = settings.terminal.tab_host
+        if settings.terminal.tab_routing == "fixed" and host is not None:
+            fixed = self._open_fixed(host, request, endpoints, settings, wait, on_progress, start_ide)
+            if fixed is not None:
+                return fixed
+            routed = self._route_in_order(request, endpoints, settings, wait, on_progress, start_ide)
+            note = f"tabHost {host} isn't available here, so the tab opened by the usual order."
+            return {**routed, "note": note if routed.get("note") is None else f"{note} {routed['note']}"}
+        return self._route_in_order(request, endpoints, settings, wait, on_progress, start_ide)
+
+    def _open_fixed(
+        self,
+        host: str,
+        request: OpenRequest,
+        endpoints: Sequence[Endpoint],
+        settings: AgentSettings,
+        wait: str,
+        on_progress: Progress | None,
+        start_ide: bool,
+    ) -> dict[str, Any] | None:
+        driver = self._driver(host)
+        if driver is not None:
+            if not self._driver_available(driver):
+                return None
+            return self._open_in_terminal(driver, request, f"tabRouting is fixed; tabHost {host}")
+        if find_ide_entry(host) is None:
+            return None
+        if any(product_matches_name(e.product, host) for e in endpoints) or start_ide:
+            opened = self._open_named(host, request, endpoints, settings, wait, on_progress)
+            return {**opened, "reason": f"tabRouting is fixed; {opened['reason']}"}
+        return None
+
+    def _route_in_order(
+        self,
+        request: OpenRequest,
+        endpoints: Sequence[Endpoint],
+        settings: AgentSettings,
+        wait: str,
+        on_progress: Progress | None,
+        start_ide: bool,
+    ) -> dict[str, Any]:
         own, caller_host = self._caller_host()
         caller_terminal = self._driver(caller_host)
         if settings.terminal.tab_routing == "caller" and caller_terminal is not None and self._driver_available(caller_terminal):
