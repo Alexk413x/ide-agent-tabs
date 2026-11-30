@@ -331,7 +331,7 @@ handoff. An explicit request always wins: an `open_tab` call that names `ide`, a
 |---|---|---|---|
 | Tab host | `tabHost` | `auto` (not set), or a terminal such as `rex`, `ghostty` or `windows-terminal`, or an IDE name such as `vscode`, `antigravity` or `idea` | `auto` |
 | Open new tabs in | `tabRouting` | `project` (IDE that has the project open), `caller` (IDE the request came from), `fixed` (always the tab host) | `project` |
-| Rex hosts | `rexHosts` | A list of Rex host labels, such as `["Marbles Pc"]`, that `open_tab` and `close_tab` may use as `host` to open and close tabs on that machine through Rex. Set in `config.json` only. | none (off) |
+| Rex hosts | `rexHosts` | A list of Rex host labels, such as `["Office Pc"]`, that `open_tab` and `close_tab` may use as `host` to open and close tabs on that machine through Rex. Set in `config.json` only. | none (off) |
 | Start an IDE when none has the project | `startIde` | `auto` (none), or an IDE name such as `vscode`, `antigravity` or `idea` | `auto` |
 | Bring new agent tabs to the front | `focusNewTabs` | `auto` (when you asked for the tab), `always`, `never` | `auto` |
 

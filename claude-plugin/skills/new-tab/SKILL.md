@@ -66,8 +66,8 @@ model in LM Studio or Ollama. `list_agents` lists them under Codex only when the
 `showLmStudioAgents` or `showOllamaAgents`, but `open_tab` opens them either way. `codex-local` still
 opens `codex-ollama`.
 
-To open a tab on another machine that the user's `rexHosts` lists (a Rex host such as `Marbles Pc`), pass `host` set
-to its lowercase name with dashes, such as `marbles-pc`, `path` as an absolute folder path on that machine, `agent`
+To open a tab on another machine that the user's `rexHosts` lists (a Rex host such as `Office Pc`), pass `host` set
+to its lowercase name with dashes, such as `office-pc`, `path` as an absolute folder path on that machine, `agent`
 as `claude` or `codex`, and the task as `prompt`. It needs no Agent Tabs network. The tab runs with pinned
 permissions and takes no `args` or `env`. `send_message` doesn't reach it unless both machines share an Agent Tabs hub.
 

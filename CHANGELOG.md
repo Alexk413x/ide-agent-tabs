@@ -11,8 +11,8 @@ Plugin and MCP server 0.14.9. The IDE versions don't change.
 
 - Remote tabs through Rex. Agent Tabs can open, list and close agent tabs on another machine through the
   Rex connection between the two machines, with no Agent Tabs network. Add the Rex host labels to
-  `rexHosts` in `config.json`, such as `["Marbles Pc"]`, then call `open_tab` or `close_tab` with `host` set
-  to the lowercase label, such as `marbles-pc`. A trusted network peer with that label still wins while the
+  `rexHosts` in `config.json`, such as `["Office Pc"]`, then call `open_tab` or `close_tab` with `host` set
+  to the lowercase label, such as `office-pc`. A trusted network peer with that label still wins while the
   network is on. The tab runs Claude Code or Codex with a pinned permission mode, takes its task as the CLI
   prompt, and its message tools ask for permission. `list_tabs` shows these tabs with `remote` and
   `via: "rex"`, and marks a host that does not answer as `offline`. `agent-tabs setup` lists `rexHosts`.

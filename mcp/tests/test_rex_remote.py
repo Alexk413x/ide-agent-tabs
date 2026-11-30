@@ -11,7 +11,7 @@ from ide_agent_tabs.mcp_tools import REX_HINT, Call, ToolDeps, Tools
 from ide_agent_tabs.messaging.sessions import is_session_id
 from ide_agent_tabs.net.origin import REMOTE_ORIGIN_REFUSAL
 from ide_agent_tabs.net.outbound import NETWORK_OFF, RATE_LIMIT, RATE_REFUSAL, SessionNet
-from ide_agent_tabs.net.remote_launch import REMOTE_ALLOWED_TOOLS, plan_remote_open
+from ide_agent_tabs.net.remote_launch import REMOTE_ALLOWED_TOOLS, remote_args
 from ide_agent_tabs.processes import RunResult
 from ide_agent_tabs.profiles import resolve_settings, rex_host_name
 from ide_agent_tabs.service import Service, ServiceDeps
@@ -20,7 +20,7 @@ from ide_agent_tabs.terminals.rex_remote import REX_NOTE, parse_rex_open
 from outbound_support import NetCase, peer_grant, write_policy
 
 EXE = "/usr/local/bin/rex"
-HOST = "Marbles Pc"
+HOST = "Office Pc"
 OTHER_HOST = "Dev Box"
 SESSION = "session:01a21f97-1c06-7c1c-be35-c8037c63d3ec"
 OTHER_SESSION = "session:01a21f97-1c06-7c1c-be35-c8037c63d3ed"
@@ -141,7 +141,7 @@ class RexRemoteCase(NetCase):
         return bool(result.get("isError")), str(result["content"][0]["text"])
 
     def open(self, with_net: bool = True, **over: Any) -> dict[str, Any]:
-        given: dict[str, Any] = {"host": "marbles-pc", "path": "/work/app", "agent": "claude", "prompt": "fix the build"}
+        given: dict[str, Any] = {"host": "office-pc", "path": "/work/app", "agent": "claude", "prompt": "fix the build"}
         merged = {k: v for k, v in {**given, **over}.items() if v is not None}
         failed, text = self.run_tool("open_tab", merged, with_net)
         self.assertFalse(failed, text)
@@ -178,10 +178,10 @@ class ConfigTest(unittest.TestCase):
         self.assertEqual(self.hosts(None), ((), []))
 
     def test_labels_are_kept_in_order_and_unchanged(self) -> None:
-        self.assertEqual(self.hosts(["Marbles Pc", "devbox"]), (("Marbles Pc", "devbox"), []))
+        self.assertEqual(self.hosts(["Office Pc", "devbox"]), (("Office Pc", "devbox"), []))
 
     def test_a_value_that_is_not_a_list_warns_and_turns_the_feature_off(self) -> None:
-        for value in ("Marbles Pc", 3, {"a": 1}, True):
+        for value in ("Office Pc", 3, {"a": 1}, True):
             hosts, warnings = self.hosts(value)
             self.assertEqual(hosts, ())
             self.assertEqual(warnings, ["Ignoring rexHosts in config.json: it must be a list of Rex host labels"])
@@ -201,12 +201,12 @@ class ConfigTest(unittest.TestCase):
         )
 
     def test_two_labels_with_one_host_name_warn_and_keep_the_first(self) -> None:
-        hosts, warnings = self.hosts(["Marbles Pc", "marbles_pc", "Other"])
-        self.assertEqual(hosts, ("Marbles Pc", "Other"))
-        self.assertEqual(warnings, ['Ignoring "marbles_pc" in rexHosts in config.json: it names the same host as "Marbles Pc"'])
+        hosts, warnings = self.hosts(["Office Pc", "marbles_pc", "Other"])
+        self.assertEqual(hosts, ("Office Pc", "Other"))
+        self.assertEqual(warnings, ['Ignoring "marbles_pc" in rexHosts in config.json: it names the same host as "Office Pc"'])
 
     def test_a_host_name_is_lowercase_with_each_run_of_other_characters_as_one_dash(self) -> None:
-        self.assertEqual(rex_host_name("Marbles Pc"), "marbles-pc")
+        self.assertEqual(rex_host_name("Office Pc"), "office-pc")
         self.assertEqual(rex_host_name("  My__Dev.Box!! 2 "), "my-dev-box-2")
         self.assertEqual(rex_host_name("ssh://dev"), "ssh-dev")
         self.assertEqual(rex_host_name("---"), "")
@@ -215,21 +215,21 @@ class ConfigTest(unittest.TestCase):
 class ResolutionTest(RexRemoteCase):
     def test_a_rex_host_opens_through_rex_by_its_normalized_label(self) -> None:
         result = self.open()
-        self.assertEqual((result["remote"], result["via"]), ("marbles-pc", "rex"))
+        self.assertEqual((result["remote"], result["via"]), ("office-pc", "rex"))
         self.assertEqual(self.request.calls, [])
 
     def test_a_trusted_peer_with_the_same_label_wins_over_the_rex_host(self) -> None:
-        write_policy(self.home, [peer_grant(label="marbles-pc")])
+        write_policy(self.home, [peer_grant(label="office-pc")])
         self.request.reply = {"re": "r", "ok": True, "body": {"tab": "tab-r"}}
-        failed, text = self.run_tool("open_tab", {"host": "marbles-pc", "path": "proj", "agent": "claude", "prompt": "go"})
+        failed, text = self.run_tool("open_tab", {"host": "office-pc", "path": "proj", "agent": "claude", "prompt": "go"})
         self.assertFalse(failed, text)
-        self.assertEqual(json.loads(text), {"remote": "marbles-pc", "tab": "tab-r"})
+        self.assertEqual(json.loads(text), {"remote": "office-pc", "tab": "tab-r"})
         self.assertEqual(self.servers.calls, [])
 
     def test_a_peer_label_wins_for_close_too(self) -> None:
-        write_policy(self.home, [peer_grant(label="marbles-pc")])
+        write_policy(self.home, [peer_grant(label="office-pc")])
         self.request.reply = {"re": "r", "ok": True, "body": {}}
-        failed, _text = self.run_tool("close_tab", {"host": "marbles-pc", "id": "tab-77"})
+        failed, _text = self.run_tool("close_tab", {"host": "office-pc", "id": "tab-77"})
         self.assertFalse(failed)
         self.assertEqual(self.request.calls[0]["op"], "close")
         self.assertEqual(self.servers.calls, [])
@@ -254,7 +254,7 @@ class ResolutionTest(RexRemoteCase):
 
     def test_a_rex_host_is_not_used_unless_it_is_listed(self) -> None:
         self.config(rexHosts=[])
-        self.assertIn(REX_HINT, self.refused("open_tab", {"host": "marbles-pc", "path": "/w", "agent": "claude", "prompt": "go"}))
+        self.assertIn(REX_HINT, self.refused("open_tab", {"host": "office-pc", "path": "/w", "agent": "claude", "prompt": "go"}))
         self.assertEqual(self.servers.calls, [])
 
 
@@ -289,7 +289,7 @@ class OpenTest(RexRemoteCase):
             self.servers.calls.clear()
             self.open(agent=agent)
             argv = self.servers.sent("window", "new")[0]
-            pinned = plan_remote_open(agent, "/work/app", lambda: MANUAL_HELP, "laptop")["args"]
+            pinned = remote_args(agent, "/work/app", lambda: MANUAL_HELP)
             sent = argv[argv.index("--") + 2 : -1]
             self.assertEqual(sent, [a for a in pinned if not a.startswith("--allowedTools")])
 
@@ -297,7 +297,7 @@ class OpenTest(RexRemoteCase):
         self.open()
         argv = self.servers.sent("window", "new")[0]
         self.assertFalse(any("allowedTools" in a for a in argv))
-        self.assertIn(ALLOWED, plan_remote_open("claude", "/work/app", lambda: MANUAL_HELP, "laptop")["args"])
+        self.assertIn(ALLOWED, remote_args("claude", "/work/app", lambda: MANUAL_HELP))
 
     def test_the_command_line_goes_to_rex_as_separate_arguments_without_a_shell_string(self) -> None:
         self.open(prompt="two words")
@@ -335,7 +335,7 @@ class OpenTest(RexRemoteCase):
         self.assertIn("can't pin the permissions of Claude Code", self.refused("open_tab", self.given()))
 
     def given(self, **over: Any) -> dict[str, Any]:
-        return {"host": "marbles-pc", "path": "/work/app", "agent": "claude", "prompt": "go", **over}
+        return {"host": "office-pc", "path": "/work/app", "agent": "claude", "prompt": "go", **over}
 
     def test_codex_needs_no_claude_probe(self) -> None:
         self.help = "no permission option here"
@@ -361,7 +361,7 @@ class OpenTest(RexRemoteCase):
         result = self.open()
         self.assertEqual(
             result,
-            {"remote": "marbles-pc", "tab": "00000000-0000-4000-8000-000000000001", "via": "rex", "agent": "claude", "note": REX_NOTE},
+            {"remote": "office-pc", "tab": "00000000-0000-4000-8000-000000000001", "via": "rex", "agent": "claude", "note": REX_NOTE},
         )
         self.assertNotIn(BLOCK, json.dumps(result))
         self.service = Service(self.service.deps._replace(new_id=None))
@@ -400,7 +400,7 @@ class OpenTest(RexRemoteCase):
     def test_a_failed_open_stores_nothing_and_names_the_host(self) -> None:
         self.servers.down.add(HOST)
         text = self.refused("open_tab", self.given())
-        self.assertIn("Rex: rex ls on Marbles Pc failed", text)
+        self.assertIn("Rex: rex ls on Office Pc failed", text)
         self.assertEqual(self.records(), [])
 
     def test_args_env_ide_via_and_new_window_are_refused_with_the_network_texts(self) -> None:
@@ -415,7 +415,7 @@ class OpenTest(RexRemoteCase):
     def test_other_agents_and_a_missing_agent_are_refused(self) -> None:
         for agent in ("agy", "copilot", "ori:claude", "codex-ollama"):
             self.assertIn("agent must be one of claude, codex", self.refused("open_tab", self.given(agent=agent)))
-        failed, text = self.run_tool("open_tab", {"host": "marbles-pc", "path": "/work/app", "prompt": "go"})
+        failed, text = self.run_tool("open_tab", {"host": "office-pc", "path": "/work/app", "prompt": "go"})
         self.assertTrue(failed)
         self.assertIn("agent must be one of claude, codex", text)
         self.assertEqual(self.servers.calls, [])
@@ -450,7 +450,7 @@ class OpenTest(RexRemoteCase):
 
 
 class ListTest(RexRemoteCase):
-    def row(self, tab: str, host: str = "marbles-pc", **extra: Any) -> dict[str, Any]:
+    def row(self, tab: str, host: str = "office-pc", **extra: Any) -> dict[str, Any]:
         return {"id": tab, "agent": "claude", "path": "/work/app", "ide": "rex", "remote": host, "via": "rex", **extra}
 
     def test_an_open_tab_on_a_host_that_answers_is_listed_with_its_host(self) -> None:
@@ -533,7 +533,7 @@ class ListTest(RexRemoteCase):
         remote = self.open()["tab"]
         self.servers.calls.clear()
         tabs = self.listed()["tabs"]
-        self.assertEqual([(t["id"], t.get("remote")) for t in tabs], [("local-1", None), (remote, "marbles-pc")])
+        self.assertEqual([(t["id"], t.get("remote")) for t in tabs], [("local-1", None), (remote, "office-pc")])
         self.assertEqual(self.servers.sent("block", "ls", server=None), [["block", "ls", "--json", "-s", SESSION]])
         self.assertEqual(len(self.servers.sent("block", "ls")), 1)
 
@@ -546,28 +546,28 @@ class CloseTest(RexRemoteCase):
     def test_an_id_alone_closes_the_tab_on_its_host_and_forgets_it(self) -> None:
         tab = self.open()["tab"]
         self.servers.calls.clear()
-        self.assertEqual(self.close(id=tab), {"id": tab, "remote": "marbles-pc", "via": "rex", "closed": True})
+        self.assertEqual(self.close(id=tab), {"id": tab, "remote": "office-pc", "via": "rex", "closed": True})
         self.assertEqual(self.servers.calls, [(HOST, ["block", "close", BLOCK])])
         self.assertEqual(self.records(), [])
 
     def test_a_matching_host_closes_it_too(self) -> None:
         tab = self.open()["tab"]
-        self.assertEqual(self.close(id=tab, host="marbles-pc")["closed"], True)
+        self.assertEqual(self.close(id=tab, host="office-pc")["closed"], True)
         self.assertEqual(self.servers.sent("block", "close"), [["block", "close", BLOCK]])
 
     def test_a_mismatched_host_closes_nothing(self) -> None:
         self.config(rexHosts=[HOST, OTHER_HOST])
         tab = self.open()["tab"]
         self.servers.calls.clear()
-        self.assertEqual(self.refused("close_tab", {"id": tab, "host": "dev-box"}), f"tab {tab} is on marbles-pc, not dev-box")
+        self.assertEqual(self.refused("close_tab", {"id": tab, "host": "dev-box"}), f"tab {tab} is on office-pc, not dev-box")
         self.assertEqual(self.servers.calls, [])
         self.assertEqual(len(self.records()), 1)
 
     def test_a_rex_host_with_no_record_for_the_id_is_refused(self) -> None:
-        text = self.refused("close_tab", {"id": "tab-unknown", "host": "marbles-pc"})
-        self.assertIn("id must be a tab that this machine opened on marbles-pc through Rex", text)
+        text = self.refused("close_tab", {"id": "tab-unknown", "host": "office-pc"})
+        self.assertIn("id must be a tab that this machine opened on office-pc through Rex", text)
         self.assertNotIn(REX_HINT, text)
-        self.assertIn("id must be", self.refused("close_tab", {"host": "marbles-pc"}))
+        self.assertIn("id must be", self.refused("close_tab", {"host": "office-pc"}))
         self.assertEqual(self.servers.calls, [])
 
     def test_close_window_is_refused_for_a_remote_tab(self) -> None:
@@ -584,13 +584,13 @@ class CloseTest(RexRemoteCase):
     def test_a_pane_that_is_gone_reports_it_and_keeps_the_record_for_the_listing_to_prune(self) -> None:
         tab = self.open()["tab"]
         self.servers.blocks[HOST][SESSION].clear()
-        self.assertIn("Marbles Pc has no pane", self.refused("close_tab", {"id": tab}))
+        self.assertIn("Office Pc has no pane", self.refused("close_tab", {"id": tab}))
         self.assertEqual(len(self.records()), 1)
 
     def test_a_host_that_does_not_answer_keeps_the_record(self) -> None:
         tab = self.open()["tab"]
         self.servers.down.add(HOST)
-        self.assertIn("Rex: rex block close on Marbles Pc failed", self.refused("close_tab", {"id": tab}))
+        self.assertIn("Rex: rex block close on Office Pc failed", self.refused("close_tab", {"id": tab}))
         self.assertEqual(len(self.records()), 1)
 
     def test_a_tab_on_a_host_removed_from_rex_hosts_is_not_closed(self) -> None:
@@ -614,12 +614,12 @@ class GuardTest(RexRemoteCase):
         self.record_remote_tab("tab-a")
         self.assertEqual(self.refused("open_tab", self.opening()), REMOTE_ORIGIN_REFUSAL)
         self.assertEqual(self.refused("close_tab", {"id": tab}), REMOTE_ORIGIN_REFUSAL)
-        self.assertEqual(self.refused("close_tab", {"id": tab, "host": "marbles-pc"}), REMOTE_ORIGIN_REFUSAL)
+        self.assertEqual(self.refused("close_tab", {"id": tab, "host": "office-pc"}), REMOTE_ORIGIN_REFUSAL)
         self.assertEqual(self.servers.calls, [])
         self.assertEqual(len(self.records()), 1)
 
     def opening(self) -> dict[str, Any]:
-        return {"host": "marbles-pc", "path": "/work/app", "agent": "claude", "prompt": "go"}
+        return {"host": "office-pc", "path": "/work/app", "agent": "claude", "prompt": "go"}
 
     def test_a_refused_request_takes_no_rate_limit_slot(self) -> None:
         for _ in range(RATE_LIMIT + 2):
@@ -658,7 +658,7 @@ class NoNetworkTest(RexRemoteCase):
         failed, text = self.run_tool("list_tabs", {}, with_net=False)
         self.assertFalse(failed, text)
         self.assertEqual([t["id"] for t in json.loads(text)["tabs"]], [tab])
-        self.assertEqual(self.close(with_net=False, id=tab, host="marbles-pc")["closed"], True)
+        self.assertEqual(self.close(with_net=False, id=tab, host="office-pc")["closed"], True)
         self.assertEqual(self.records(), [])
 
     def test_a_plain_close_with_no_network_object_still_reaches_the_local_service(self) -> None:

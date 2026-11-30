@@ -818,7 +818,7 @@ Seven more settings in `config.json` don't depend on where a tab opens:
 | Close the old tab after a handoff | `closeAfterHandoff` | `true`: the new session closes the old tab. `false`: the old tab stays open, marked `handedOffTo`. See [Handoff](#handoff). | `true` |
 | Allow resuming closed sessions | `allowResume` | `true`: `resume_tab` reopens closed sessions. `false`: it refuses every call. See [Resume](#resume). | `true` |
 | Wait for a started IDE | `ideStartTimeoutSec` | Seconds to wait for an IDE that `open_tab`, `handoff` or `resume_tab` started by name to register, above 0 and at most 3600. After that the tab opens in the fallback. Only `config.json` sets it. | `180` |
-| Rex hosts | `rexHosts` | A list of Rex host labels, such as `["Marbles Pc"]`, that `open_tab` and `close_tab` may use as `host`. See [Remote tabs through Rex](#remote-tabs-through-rex). Only `config.json` sets it. | none: off |
+| Rex hosts | `rexHosts` | A list of Rex host labels, such as `["Office Pc"]`, that `open_tab` and `close_tab` may use as `host`. See [Remote tabs through Rex](#remote-tabs-through-rex). Only `config.json` sets it. | none: off |
 
 VS Code shows the first five in the **Agent Tabs** section, as `ideAgentTabs.showOriAgents`, `ideAgentTabs.showLmStudioAgents`, `ideAgentTabs.showOllamaAgents`,
 `ideAgentTabs.closeAfterHandoff` and `ideAgentTabs.allowResume`. JetBrains shows them on the Agent Tabs
@@ -3785,15 +3785,15 @@ server uses the connection that `rex hosts` lists and runs `rex -S "<host label>
 `--autostart=false`, as the Rex driver does. The other machine needs Rex running, and the agent CLI installed
 and logged in.
 
-- **Consent.** `rexHosts` in `config.json` is a list of Rex host labels, such as `["Marbles Pc"]`. Absent or
+- **Consent.** `rexHosts` in `config.json` is a list of Rex host labels, such as `["Office Pc"]`. Absent or
   empty turns the feature off. A label in the list lets agent sessions on this machine open agent tabs on that
   host, in any absolute folder there, with the permissions below. Network folders and grants don't apply: the
   user's choice to list the host is the consent, and the network can stay off. The tab runs as the account that
   runs the Rex server on the host. An invalid value gives a warning and is ignored. Two labels that give the same
   host name give a warning, and the second is ignored.
 - **Naming a host.** `open_tab` and `close_tab` take the label as `host`. The host name is the label in lowercase,
-  with each run of characters outside `a-z` and `0-9` replaced by one `-`, trimmed of `-`: `Marbles Pc` is
-  `marbles-pc`. The server resolves `host` in this order: a trusted network peer with that label, which needs the
+  with each run of characters outside `a-z` and `0-9` replaced by one `-`, trimmed of `-`: `Office Pc` is
+  `office-pc`. The server resolves `host` in this order: a trusted network peer with that label, which needs the
   network on, then a `rexHosts` entry. With neither, the error is the unknown-peer error, followed by "A Rex
   host must be listed in rexHosts in config.json."
 - **Open.** `open_tab` with a Rex host runs `rex -S "<label>" window new <title> --json -s <session> -c <path>

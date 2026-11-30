@@ -76,8 +76,8 @@ sender field, so the server sends the request once more without it, and the task
 
 ### Remote tabs through Rex
 
-With `"rexHosts": ["Marbles Pc"]` in `config.json`, `open_tab` with `host: "marbles-pc"` opens a tab on that Rex host
-with `rex -S "Marbles Pc" window new`, and needs no Agent Tabs network. A trusted network peer with the same label
+With `"rexHosts": ["Office Pc"]` in `config.json`, `open_tab` with `host: "office-pc"` opens a tab on that Rex host
+with `rex -S "Office Pc" window new`, and needs no Agent Tabs network. A trusted network peer with the same label
 wins. The other machine needs Rex running and the agent CLI installed.
 
 - `path` is an absolute folder path on that machine. `agent` is `claude` or `codex`. `prompt` is the CLI's first
@@ -655,7 +655,7 @@ All files live in `~/.ide-agent-tabs/`. Set `IDE_AGENT_TABS_HOME` to use another
 |---|---|---|
 | `tabHost` | `"auto"`, or the place that `"tabRouting": "fixed"` opens tabs in: a terminal id such as `rex`, `ghostty` or `windows-terminal`, or an IDE name such as `vscode`, `antigravity` or `idea` | `"auto"`: not set |
 | `tabRouting` | `"project"`: the IDE that has the project open. `"caller"`: the IDE or terminal window the request came from. `"fixed"`: always the terminal or IDE that `tabHost` names; when it can't take the tab, the `"project"` order applies and the reply's `note` says so. | `"project"` |
-| `rexHosts` | A list of Rex host labels from `rex hosts`, such as `["Marbles Pc"]`. `open_tab` and `close_tab` accept the label as `host`, in lowercase with each run of other characters as `-` (`marbles-pc`), and run the tab on that machine through Rex. Absent or empty: off. See [Remote tabs through Rex](#remote-tabs-through-rex). | `[]`: off |
+| `rexHosts` | A list of Rex host labels from `rex hosts`, such as `["Office Pc"]`. `open_tab` and `close_tab` accept the label as `host`, in lowercase with each run of other characters as `-` (`office-pc`), and run the tab on that machine through Rex. Absent or empty: off. See [Remote tabs through Rex](#remote-tabs-through-rex). | `[]`: off |
 | `terminal` | `"auto"`, or a terminal id such as `windows-terminal`, `wezterm`, `kitty`, `tmux`, `ghostty`, `iterm2` or `rex` | `"auto"`: the platform's order |
 | `startIde` | `"auto"`, or an IDE name such as `vscode`, `antigravity` or `idea` (see [IDE names](#ide-names)). When no running IDE has the project, an `open_tab` call without `ide` starts this IDE before it falls back to a terminal. | `"auto"`: no IDE starts |
 | `shell` | Windows only. `"auto"`, or the absolute path of a PowerShell executable | `"auto"`: the newest PowerShell 7 or later, else Windows PowerShell 5.1 |
