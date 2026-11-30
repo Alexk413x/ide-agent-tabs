@@ -183,7 +183,7 @@ class FakeRexB:
 
     @property
     def rex(self) -> str:
-        return os.path.join(self.root, rexlink.REMOTE_PREFIX)
+        return os.path.join(self.root, *rexlink.REMOTE_PREFIX.split("/"))
 
     def enable(self) -> None:
         for name in ("in", "out", "to", "ack"):
@@ -223,7 +223,7 @@ class FakeRexB:
         return self._download(first[1:], second, recursive)
 
     def _upload(self, local: str, remote: str) -> RunResult:
-        target = os.path.join(self.root, remote)
+        target = os.path.join(self.root, *remote.split("/"))
         if not os.path.isdir(os.path.dirname(target)):
             return RunResult(1, "", f"Error: not found: {target}")
         shutil.copyfile(local, target)
@@ -243,7 +243,7 @@ class FakeRexB:
                 f.write(rexlink.encode_reply(reply))
 
     def _download(self, remote: str, local: str, recursive: bool) -> RunResult:
-        source = os.path.join(self.root, remote)
+        source = os.path.join(self.root, *remote.split("/"))
         if not os.path.exists(source):
             return RunResult(1, "", f"Error: not found: {source}")
         if recursive:
