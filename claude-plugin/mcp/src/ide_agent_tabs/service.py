@@ -57,11 +57,12 @@ from .terminals import default_terminal_name, terminal_platform
 from .terminals.driver import OpenOptions, TerminalContext, TerminalDriver, TerminalTab
 from .terminals.powershell import ShellProbe, list_power_shells, pick_power_shell, system_probe
 from .terminals.rex import REX, Rex
-from .terminals.rex_remote import REX_NOTE, is_rex_remote, parse_rex_open, remote_command
+from .terminals.rex_remote import REX_NOTE, RexOpen, is_rex_link, is_rex_remote, parse_rex_open, remote_command
 from .wsl_editors import REMOTE_KIND, remote_wsl_launch, wsl_installs
 
 if TYPE_CHECKING:
     from .closed import TranscriptDirs
+    from .net.rex_transport import RexTransport
 
 SPEC_MAX_AGE_MS = 60 * 60 * 1000
 FRESH_TAB_START_MS = 10_000
@@ -69,6 +70,8 @@ IDE_POLL_MS = 500
 IDE_SYNC_WAIT_MS = 40_000
 IDE_PROGRESS_MS = 5_000
 SELF_CLOSE_DELAY_MS = 500
+LINK_TAB_GRACE_MS = 120_000
+LINK_TAB_LIFETIME_MS = 24 * 60 * 60 * 1000
 
 
 def random_uuid() -> str:
@@ -122,6 +125,7 @@ class ServiceDeps(NamedTuple):
     presence: PresenceOps | None = None
     user_home: str | None = None
     claude_help: Callable[[], str] | None = None
+    rex_link: RexTransport | None = None
 
 
 class SystemIdes:
@@ -1001,6 +1005,7 @@ class Service:
             errors.extend(terminal_errors)
             if driver is None or driver.name == REX:
                 tabs.extend(self._rex_remote_rows())
+                tabs.extend(self._rex_link_rows())
         result: dict[str, Any] = {"tabs": tabs}
         if errors:
             result["errors"] = errors
@@ -1021,13 +1026,63 @@ class Service:
             raise ToolError(f"terminal rex is not available on this machine: {unavailable_reason(driver, self.ctx)}")
         return driver
 
-    def open_rex_tab(self, label: str, given: Mapping[str, Any], admit: Callable[[], None]) -> dict[str, Any]:
+    def rex_link(self) -> RexTransport:
+        if self.deps.rex_link is not None:
+            return self.deps.rex_link
+        from .net.rex_transport import transport_for
+
+        return transport_for(self.deps.home)
+
+    # The link request needs a task and carries no focus, so an open without a prompt or with focus set takes the direct route.
+    def _open_through_link(self, label: str, request: RexOpen, sender: Mapping[str, str] | None) -> dict[str, Any] | None:
+        from .messaging.sessions import SESSION_ID
+        from .net.client import NetClientError
+        from .net.outbound import PEER_REPLY_INVALID, refusal_text
+        from .net.rex_transport import NoInbox
+
+        if request.prompt is None or request.focus is not None:
+            return None
+        body: dict[str, Any] = {"agent": request.agent, "path": request.path, "task": request.prompt}
+        if request.model is not None:
+            body["model"] = request.model
+        if sender is not None:
+            body["from"] = dict(sender)
+        try:
+            reply = self.rex_link().request(label, "open", body)
+        except NoInbox:
+            return None
+        except NetClientError as e:
+            raise ToolError(f"Rex: {error_text(e)}") from e
+        name = rex_host_name(label)
+        if reply.get("ok") is not True:
+            raise ToolError(refusal_text(name, reply, body))
+        answered = reply.get("body")
+        tab_id = answered.get("tab") if isinstance(answered, dict) else None  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
+        if not isinstance(tab_id, str) or SESSION_ID.fullmatch(tab_id) is None:
+            raise ToolError(PEER_REPLY_INVALID)
+        self.store.add(
+            {
+                "id": tab_id,
+                "terminal": REX,
+                "agent": request.agent,
+                "path": request.path,
+                "createdAt": now_ms(),
+                "rexHost": label,
+                "rexLink": True,
+            }
+        )
+        return {"remote": name, "tab": tab_id, "via": "rex-link"}
+
+    def open_rex_tab(self, label: str, given: Mapping[str, Any], admit: Callable[[], Mapping[str, str] | None]) -> dict[str, Any]:
         try:
             request = parse_rex_open(given)
         except ValueError as e:
             raise ToolError(error_text(e)) from e
-        admit()
+        sender = admit()
         driver = self._rex_driver()
+        linked = self._open_through_link(label, request, sender)
+        if linked is not None:
+            return linked
         try:
             argv = remote_command(request, self.deps.claude_help or claude_help_text)
         except ValueError as e:
@@ -1058,7 +1113,27 @@ class Service:
         self.store.add(tab)
         return {"remote": rex_host_name(label), "tab": tab_id, "via": "rex", "agent": request.agent, "note": REX_NOTE}
 
-    def close_rex_tab(self, record: TerminalTab, host: str | None, close_window: bool, admit: Callable[[], None]) -> dict[str, Any]:
+    def _close_through_link(self, record: TerminalTab, label: str) -> dict[str, Any]:
+        from .net.client import NetClientError
+        from .net.outbound import refusal_text
+        from .net.rex_transport import NoInbox
+
+        name = rex_host_name(label)
+        body = {"tab": record["id"]}
+        try:
+            reply = self.rex_link().request(label, "close", body)
+        except NoInbox as e:
+            raise ToolError(f"{error_text(e)}. Close tab {record['id']} on that machine.") from e
+        except NetClientError as e:
+            raise ToolError(f"Rex: {error_text(e)}") from e
+        if reply.get("ok") is not True:
+            raise ToolError(refusal_text(name, reply, body))
+        self.store.remove({record["id"]})
+        return {"id": record["id"], "remote": name, "via": "rex-link", "closed": True}
+
+    def close_rex_tab(
+        self, record: TerminalTab, host: str | None, close_window: bool, admit: Callable[[], Mapping[str, str] | None]
+    ) -> dict[str, Any]:
         label = record["rexHost"]
         name = rex_host_name(label)
         if host is not None and host != name:
@@ -1068,6 +1143,8 @@ class Service:
         if label not in self.settings().terminal.rex_hosts:
             raise ToolError(f"{label} is not in rexHosts in config.json, so this server doesn't use it")
         admit()
+        if is_rex_link(record):
+            return self._close_through_link(record, label)
         driver = self._rex_driver()
         try:
             driver.close_remote(self.ctx, label, record)
@@ -1078,7 +1155,7 @@ class Service:
 
     def _rex_remote_rows(self) -> list[dict[str, Any]]:
         hosts = set(self.settings().terminal.rex_hosts)
-        remote = [t for t in self.store.read() if is_rex_remote(t) and t["rexHost"] in hosts]
+        remote = [t for t in self.store.read() if is_rex_remote(t) and not is_rex_link(t) and t["rexHost"] in hosts]
         if not remote:
             return []
         driver = self._driver(REX)
@@ -1106,6 +1183,47 @@ class Service:
                 "via": "rex",
             }
             if answered is None:
+                row["offline"] = True
+            rows.append(row)
+        if gone:
+            self.store.remove(gone)
+        return rows
+
+    def _rex_link_rows(self) -> list[dict[str, Any]]:
+        from .net.client import NetClientError
+
+        hosts = set(self.settings().terminal.rex_hosts)
+        linked = [t for t in self.store.read() if is_rex_link(t) and t["rexHost"] in hosts]
+        if not linked:
+            return []
+        link = self.rex_link()
+        labels = list(dict.fromkeys(t["rexHost"] for t in linked))
+
+        def listed(label: str) -> set[str] | None:
+            try:
+                return {s.id for s in link.inventory(label).sessions}
+            except NetClientError:
+                return None
+
+        found = dict(zip(labels, run_all([lambda label=label: listed(label) for label in labels])))
+        now = now_ms()
+        rows: list[dict[str, Any]] = []
+        gone: set[str] = set()
+        for t in linked:
+            age = now - t["createdAt"]
+            ids = found[t["rexHost"]]
+            if age >= (LINK_TAB_LIFETIME_MS if ids is None else LINK_TAB_GRACE_MS) and (ids is None or t["id"] not in ids):
+                gone.add(t["id"])
+                continue
+            row: dict[str, Any] = {
+                "id": t["id"],
+                "agent": t["agent"],
+                "path": t["path"],
+                "ide": REX,
+                "remote": rex_host_name(t["rexHost"]),
+                "via": "rex-link",
+            }
+            if ids is None:
                 row["offline"] = True
             rows.append(row)
         if gone:

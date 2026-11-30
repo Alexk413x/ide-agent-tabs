@@ -5,21 +5,22 @@ import os
 import threading
 import unittest
 from typing import Any
-from unittest import mock
 
 from ide_agent_tabs.mcp_tools import REX_HINT, Call, ToolDeps, Tools
 from ide_agent_tabs.messaging.sessions import is_session_id
+from ide_agent_tabs.net import wire
 from ide_agent_tabs.net.origin import REMOTE_ORIGIN_REFUSAL
-from ide_agent_tabs.net.outbound import NETWORK_OFF, RATE_LIMIT, RATE_REFUSAL, SessionNet
+from ide_agent_tabs.net.outbound import FOLDER_NOT_ALLOWED, NETWORK_OFF, PEER_REFUSED, RATE_LIMIT, RATE_REFUSAL, SessionNet
 from ide_agent_tabs.net.remote_launch import REMOTE_ALLOWED_TOOLS, remote_args
+from ide_agent_tabs.net.rex_transport import INVENTORY_TTL_MS, NO_INBOX_MS
 from ide_agent_tabs.processes import RunResult
 from ide_agent_tabs.profiles import resolve_settings, rex_host_name
 from ide_agent_tabs.service import Service, ServiceDeps
 from ide_agent_tabs.terminals import rex
 from ide_agent_tabs.terminals.rex_remote import REX_NOTE, parse_rex_open
-from outbound_support import NetCase, peer_grant, write_policy
+from outbound_support import MESSAGE_ID, REX_EXE, RexNetCase, peer_grant, reply_ok, write_policy
 
-EXE = "/usr/local/bin/rex"
+EXE = REX_EXE
 HOST = "Office Pc"
 OTHER_HOST = "Dev Box"
 SESSION = "session:01a21f97-1c06-7c1c-be35-c8037c63d3ec"
@@ -98,13 +99,10 @@ class Servers:
         return [rest for host, rest in self.calls if host == server and rest[: len(words)] == list(words)]
 
 
-class RexRemoteCase(NetCase):
+class RexRemoteCase(RexNetCase):
     def setUp(self) -> None:
         super().setUp()
         self.servers = Servers()
-        for patch in (mock.patch.object(rex, "_find_rex", lambda _ctx: EXE), mock.patch.object(rex, "is_wsl", lambda *_a, **_k: False)):
-            patch.start()
-            self.addCleanup(patch.stop)
         self.help = MANUAL_HELP
         self.service = self.make_service()
         self.config(rexHosts=[HOST])
@@ -120,6 +118,7 @@ class RexRemoteCase(NetCase):
                 drivers=[rex.Rex(self.servers)],
                 new_id=new_id if new_id is not None else ids(),
                 claude_help=lambda: self.help,
+                rex_link=self.rex_link,
             )
         )
 
@@ -664,6 +663,468 @@ class NoNetworkTest(RexRemoteCase):
     def test_a_plain_close_with_no_network_object_still_reaches_the_local_service(self) -> None:
         text = self.refused("close_tab", {"id": "tab-unknown"}, with_net=False)
         self.assertIn("no open agent tab", text)
+
+
+REMOTE_TAB = "tab-remote-9"
+REMOTE_NAMED = "tab-remote-1"
+SENDER = {"id": "tab-a"}
+
+
+class Brain:
+    """Answers the requests of machine A the way the receiving machine would."""
+
+    def __init__(self) -> None:
+        self.sessions = [
+            wire.RemoteSession(REMOTE_NAMED, "restless-mesa", "claude", "idle"),
+            wire.RemoteSession(REMOTE_TAB, "new-tab", "codex", "busy"),
+        ]
+        self.refusing = False
+        self.reason: str | None = None
+        self.seen: list[dict[str, Any]] = []
+
+    def __call__(self, _sender: str, request: dict[str, Any]) -> dict[str, Any]:
+        self.seen.append(request)
+        if self.refusing:
+            return wire.refused_reply(request["id"], self.reason)
+        bodies: dict[str, dict[str, Any]] = {
+            "open": {"tab": REMOTE_TAB},
+            "close": {"closed": True},
+            "send": {"id": MESSAGE_ID},
+            "inventory": wire.inventory_body(self.sessions),
+        }
+        return wire.ok_reply(request["id"], bodies[request["op"]])
+
+    def refuse_with(self, reason: str | None) -> None:
+        self.refusing, self.reason = True, reason
+
+    def ops(self, op: str) -> list[dict[str, Any]]:
+        return [r for r in self.seen if r["op"] == op]
+
+
+class LinkCase(RexRemoteCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.brain = Brain()
+        self.rex_b.enable()
+        self.rex_b.responder = self.brain
+
+    def linked(self, **over: Any) -> dict[str, Any]:
+        return self.open(**over)
+
+    def given(self, **over: Any) -> dict[str, Any]:
+        return {"host": "office-pc", "path": "/work/app", "agent": "claude", "prompt": "go", **over}
+
+    def send(self, to: str, text: str = "hi", with_net: bool = True, **extra: Any) -> tuple[bool, str]:
+        return self.run_tool("send_message", {"to": to, "text": text, **extra}, with_net)
+
+    def sessions(self) -> dict[str, Any]:
+        failed, text = self.run_tool("list_sessions", {})
+        self.assertFalse(failed, text)
+        return json.loads(text)
+
+    def remote_rows(self) -> list[dict[str, Any]]:
+        return [r for r in self.sessions()["sessions"] if r.get("route") == "remote"]
+
+
+class LinkOpenTest(LinkCase):
+    def test_an_open_goes_through_the_link_and_returns_the_other_machines_tab_id(self) -> None:
+        self.assertEqual(self.linked(), {"remote": "office-pc", "tab": REMOTE_TAB, "via": "rex-link"})
+        (request,) = self.brain.ops("open")
+        self.assertEqual(request["body"], {"agent": "claude", "path": "/work/app", "task": "fix the build", "from": SENDER})
+        self.assertEqual(self.servers.calls, [])
+
+    def test_the_model_and_the_sender_name_pass_through(self) -> None:
+        self.linked(model="opus")
+        body = self.brain.ops("open")[0]["body"]
+        self.assertEqual((body["model"], body["from"]["id"]), ("opus", "tab-a"))
+
+    def test_the_open_is_stored_as_a_link_record_with_its_host(self) -> None:
+        self.linked()
+        (record,) = self.records()
+        self.assertEqual(
+            {k: v for k, v in record.items() if k != "createdAt"},
+            {"id": REMOTE_TAB, "terminal": "rex", "agent": "claude", "path": "/work/app", "rexHost": HOST, "rexLink": True},
+        )
+
+    def test_a_refusal_from_the_other_machine_is_final_and_the_direct_route_is_not_tried(self) -> None:
+        self.brain.refuse_with("folder-not-allowed")
+        text = self.refused("open_tab", self.given())
+        self.assertEqual(text, FOLDER_NOT_ALLOWED.format(label="office-pc", path="/work/app"))
+        self.assertEqual((self.servers.calls, self.records()), ([], []))
+
+    def test_a_refusal_with_no_reason_is_final_too(self) -> None:
+        self.brain.refuse_with(None)
+        self.assertEqual(self.refused("open_tab", self.given()), PEER_REFUSED)
+        self.assertEqual(self.servers.calls, [])
+
+    def test_a_host_with_no_inbox_takes_the_direct_route(self) -> None:
+        self.rex_b.responder = None
+        self.rex_b.down = False
+        os_remove_inbox(self.rex_b)
+        result = self.open()
+        self.assertEqual((result["via"], result["remote"]), ("rex", "office-pc"))
+        self.assertEqual(len(self.servers.sent("window", "new")), 1)
+
+    def test_a_host_that_never_answers_takes_the_direct_route_after_the_timeout_and_then_fails_fast(self) -> None:
+        self.rex_b.responder = None
+        started = self.clock.at
+        self.assertEqual(self.open()["via"], "rex")
+        self.assertGreaterEqual(self.clock.at - started, 30_000)
+        calls = len(self.rex_b.calls)
+        started = self.clock.at
+        self.assertEqual(self.open()["via"], "rex")
+        self.assertEqual((len(self.rex_b.calls), self.clock.at), (calls, started))
+        self.clock.at += NO_INBOX_MS
+        self.rex_b.responder = self.brain
+        self.assertEqual(self.open()["via"], "rex-link")
+
+    def test_an_open_without_a_prompt_or_with_focus_takes_the_direct_route_without_asking_the_other_machine(self) -> None:
+        self.assertEqual(self.open(prompt=None)["via"], "rex")
+        self.assertEqual(self.open(focus=True)["via"], "rex")
+        self.assertEqual(self.brain.seen, [])
+
+    def test_the_guards_run_before_the_link(self) -> None:
+        self.record_remote_tab("tab-a")
+        self.assertEqual(self.refused("open_tab", self.given()), REMOTE_ORIGIN_REFUSAL)
+        self.assertEqual(self.brain.seen, [])
+
+    def test_an_open_counts_against_the_rate_limit_once(self) -> None:
+        for _ in range(RATE_LIMIT):
+            self.open()
+        self.assertEqual(self.refused("open_tab", self.given()), RATE_REFUSAL)
+        self.assertEqual(len(self.brain.ops("open")), RATE_LIMIT)
+
+    def test_a_trusted_peer_with_the_label_still_wins(self) -> None:
+        write_policy(self.home, [peer_grant(label="office-pc")])
+        self.request.reply = {"re": "r", "ok": True, "body": {"tab": "tab-r"}}
+        failed, text = self.run_tool("open_tab", {"host": "office-pc", "path": "proj", "agent": "claude", "prompt": "go"})
+        self.assertFalse(failed, text)
+        self.assertEqual(json.loads(text), {"remote": "office-pc", "tab": "tab-r"})
+        self.assertEqual(self.brain.seen, [])
+
+    def test_the_link_works_while_the_network_is_off_and_with_no_network_object(self) -> None:
+        self.config(network={"network": "off"})
+        self.assertEqual(self.open()["via"], "rex-link")
+        self.assertEqual(self.open(with_net=False)["via"], "rex-link")
+        self.assertEqual(self.brain.ops("open")[1]["body"].get("from"), None)
+
+    def test_a_bad_reply_body_stores_nothing(self) -> None:
+        self.rex_b.responder = reply_ok({"tab": "a b"})
+        self.assertIn("reply was not valid", self.refused("open_tab", self.given()))
+        self.assertEqual(self.records(), [])
+
+
+def os_remove_inbox(b: Any) -> None:
+    import shutil
+
+    shutil.rmtree(b.rex, ignore_errors=True)
+
+
+class LinkCloseTest(LinkCase):
+    def test_an_id_alone_closes_the_tab_through_the_link_and_forgets_it(self) -> None:
+        tab = self.linked()["tab"]
+        self.assertEqual(self.close(id=tab), {"id": tab, "remote": "office-pc", "via": "rex-link", "closed": True})
+        self.assertEqual(self.brain.ops("close")[0]["body"], {"tab": REMOTE_TAB})
+        self.assertEqual((self.records(), self.servers.calls), ([], []))
+
+    def test_a_matching_host_closes_it_too_and_a_mismatched_host_closes_nothing(self) -> None:
+        self.config(rexHosts=[HOST, OTHER_HOST])
+        tab = self.linked()["tab"]
+        self.assertEqual(self.refused("close_tab", {"id": tab, "host": "dev-box"}), f"tab {tab} is on office-pc, not dev-box")
+        self.assertEqual(self.close(id=tab, host="office-pc")["via"], "rex-link")
+
+    def test_a_refusal_keeps_the_record(self) -> None:
+        tab = self.linked()["tab"]
+        self.brain.refuse_with(None)
+        self.assertEqual(self.refused("close_tab", {"id": tab}), PEER_REFUSED)
+        self.assertEqual(len(self.records()), 1)
+
+    def test_a_host_that_no_longer_answers_keeps_the_record_and_says_where_to_close_the_tab(self) -> None:
+        tab = self.linked()["tab"]
+        self.rex_b.responder = None
+        text = self.refused("close_tab", {"id": tab})
+        self.assertIn("has no Agent Tabs inbox", text)
+        self.assertIn(f"Close tab {tab} on that machine", text)
+        self.assertEqual(len(self.records()), 1)
+
+    def test_a_direct_route_tab_closes_through_rex_even_when_the_other_machine_has_an_inbox(self) -> None:
+        self.rex_b.responder = None
+        os_remove_inbox(self.rex_b)
+        tab = self.open()["tab"]
+        self.rex_b.enable()
+        self.rex_b.responder = self.brain
+        self.clock.at += NO_INBOX_MS
+        self.assertEqual(self.close(id=tab)["via"], "rex")
+        self.assertEqual(self.brain.seen, [])
+
+    def test_the_guards_and_close_window_apply_to_a_link_tab(self) -> None:
+        tab = self.linked()["tab"]
+        self.assertIn("closeWindow can't be set", self.refused("close_tab", {"id": tab, "closeWindow": True}))
+        self.record_remote_tab("tab-a")
+        self.assertEqual(self.refused("close_tab", {"id": tab}), REMOTE_ORIGIN_REFUSAL)
+        self.assertEqual(self.brain.ops("close"), [])
+
+    def test_a_tab_on_a_host_removed_from_rex_hosts_is_not_closed(self) -> None:
+        tab = self.linked()["tab"]
+        self.config(rexHosts=[])
+        self.assertIn("is not in rexHosts", self.refused("close_tab", {"id": tab}))
+
+    def test_the_service_closes_a_link_record_too(self) -> None:
+        tab = self.linked()["tab"]
+        self.assertEqual(self.service.close_tab(tab)["via"], "rex-link")
+
+    def test_close_works_with_no_network_object(self) -> None:
+        tab = self.linked()["tab"]
+        self.assertEqual(self.close(with_net=False, id=tab)["closed"], True)
+
+
+class LinkSendTest(LinkCase):
+    def test_a_message_to_an_id_and_the_host_goes_through_the_link_with_the_sender(self) -> None:
+        failed, text = self.send(f"{REMOTE_NAMED}@office-pc")
+        self.assertFalse(failed, text)
+        self.assertEqual(json.loads(text), {"id": MESSAGE_ID, "delivery": "remote"})
+        (request,) = self.brain.ops("send")
+        self.assertEqual(request["body"], {"to": REMOTE_NAMED, "text": "hi", "from": SENDER})
+        self.assertEqual(self.request.calls, [])
+
+    def test_the_reply_to_id_is_passed_on(self) -> None:
+        self.send(f"{REMOTE_NAMED}@office-pc", replyTo="m-aaaaaaaaaaaaaaaa")
+        self.assertEqual(self.brain.ops("send")[0]["body"]["replyTo"], "m-aaaaaaaaaaaaaaaa")
+
+    def test_the_name_a_row_shows_resolves_through_the_inventory(self) -> None:
+        failed, text = self.send("restless-mesa@office-pc")
+        self.assertFalse(failed, text)
+        self.assertEqual(self.brain.ops("send")[0]["body"]["to"], REMOTE_NAMED)
+
+    def test_an_unknown_name_and_an_ambiguous_name_are_refused(self) -> None:
+        self.brain.sessions.append(wire.RemoteSession("tab-remote-2", "restless-mesa", "claude", "idle"))
+        self.assertIn("2 sessions on office-pc are named restless-mesa", self.send("restless-mesa@office-pc")[1])
+        self.assertIn("no session on office-pc is named other name", self.send("other name@office-pc")[1])
+        self.assertEqual(self.brain.ops("send"), [])
+
+    def test_a_reply_grant_lets_the_other_machine_answer_the_message(self) -> None:
+        self.send(f"{REMOTE_NAMED}@office-pc")
+        grant = self.store().find_reply_grant("rex:office-pc", "tab-a", self.session_generation(), MESSAGE_ID, self.clock())
+        self.assertEqual(grant, REMOTE_NAMED)
+
+    def session_generation(self) -> str:
+        from ide_agent_tabs.messaging.sessions import read_presence
+        from ide_agent_tabs.net.dispatch import session_generation
+
+        presence = read_presence(self.home, "tab-a")
+        assert presence is not None
+        found = session_generation(presence)
+        assert found is not None
+        return found
+
+    def test_a_trusted_peer_with_the_label_wins_over_the_rex_host(self) -> None:
+        write_policy(self.home, [peer_grant(label="office-pc")])
+        failed, text = self.send("tab-r@office-pc")
+        self.assertFalse(failed, text)
+        self.assertEqual(self.request.calls[0]["op"], "send")
+        self.assertEqual(self.brain.seen, [])
+
+    def test_a_label_that_is_no_rex_host_keeps_the_existing_error(self) -> None:
+        failed, text = self.send("tab-r@desk")
+        self.assertTrue(failed)
+        self.assertEqual(text, "no trusted peer is labeled desk")
+        self.assertEqual(self.brain.seen, [])
+
+    def test_a_session_another_machine_opened_may_not_send_through_the_link(self) -> None:
+        self.record_remote_tab("tab-a")
+        self.assertEqual(self.send(f"{REMOTE_NAMED}@office-pc")[1], REMOTE_ORIGIN_REFUSAL)
+        self.assertEqual(self.brain.seen, [])
+
+    def test_the_rate_limit_is_ten_requests_a_minute_and_counts_only_checked_sends(self) -> None:
+        self.assertIn("text is empty", self.send(f"{REMOTE_NAMED}@office-pc", "  ")[1])
+        for _ in range(RATE_LIMIT):
+            self.assertFalse(self.send(f"{REMOTE_NAMED}@office-pc")[0])
+        self.assertEqual(self.send(f"{REMOTE_NAMED}@office-pc")[1], RATE_REFUSAL)
+        self.assertEqual(len(self.brain.ops("send")), RATE_LIMIT)
+        self.clock.at += 61_000
+        self.assertFalse(self.send(f"{REMOTE_NAMED}@office-pc")[0])
+
+    def test_the_text_limit_is_the_wire_limit(self) -> None:
+        failed, text = self.run_tool("send_message", {"to": f"{REMOTE_NAMED}@office-pc", "text": "x" * 32001})
+        self.assertTrue(failed)
+        self.assertIn("Invalid arguments", text)
+        self.assertEqual(self.brain.seen, [])
+        self.assertFalse(self.send(f"{REMOTE_NAMED}@office-pc", "x" * 32000)[0])
+
+    def test_a_refusal_from_the_other_machine_is_reported(self) -> None:
+        self.brain.refuse_with(None)
+        self.assertEqual(self.send(f"{REMOTE_NAMED}@office-pc")[1], PEER_REFUSED)
+
+    def test_a_host_with_no_inbox_reports_it_and_sends_nothing_by_another_route(self) -> None:
+        self.rex_b.responder = None
+        failed, text = self.send(f"{REMOTE_NAMED}@office-pc")
+        self.assertTrue(failed)
+        self.assertIn("has no Agent Tabs inbox", text)
+        self.assertEqual(self.servers.calls, [])
+
+    def test_a_send_works_while_the_network_is_off(self) -> None:
+        self.config(network={"network": "off"})
+        failed, text = self.send(f"{REMOTE_NAMED}@office-pc")
+        self.assertFalse(failed, text)
+
+    def test_a_send_with_no_network_object_takes_the_local_path_and_is_refused_there(self) -> None:
+        failed, _text = self.send(f"{REMOTE_NAMED}@office-pc", with_net=False)
+        self.assertTrue(failed)
+        self.assertEqual(self.brain.seen, [])
+
+    def test_a_host_outside_rex_hosts_is_not_asked(self) -> None:
+        self.config(rexHosts=[])
+        self.assertTrue(self.send(f"{REMOTE_NAMED}@office-pc")[0])
+        self.assertEqual(self.brain.seen, [])
+
+
+class LinkSessionsTest(LinkCase):
+    def activate(self) -> None:
+        self.rex_link.mark_active(HOST)
+
+    def test_a_host_nobody_uses_is_not_asked_and_adds_no_rows(self) -> None:
+        self.assertEqual(self.remote_rows(), [])
+        self.assertEqual(self.brain.seen, [])
+
+    def test_an_active_host_adds_its_sessions_as_remote_rows(self) -> None:
+        self.activate()
+        rows = self.remote_rows()
+        self.assertEqual([r["id"] for r in rows], [f"{REMOTE_NAMED}@office-pc", f"{REMOTE_TAB}@office-pc"])
+        row = rows[0]
+        self.assertEqual(
+            (row["name"], row["route"], row["state"], row["agent"], row["path"], row["tab"]),
+            ("restless-mesa@office-pc", "remote", "idle", "claude", None, None),
+        )
+        self.assertEqual(row["remote"], {"label": "office-pc", "ageMs": 0, "offline": False, "via": "rex-link"})
+
+    def test_the_inventory_is_cached_for_thirty_seconds(self) -> None:
+        self.activate()
+        self.remote_rows()
+        self.remote_rows()
+        self.assertEqual(len(self.brain.ops("inventory")), 1)
+        self.clock.at += INVENTORY_TTL_MS + 1
+        rows = self.remote_rows()
+        self.assertEqual(len(self.brain.ops("inventory")), 2)
+        self.assertEqual(rows[0]["remote"]["ageMs"], 0)
+
+    def test_a_host_that_stops_answering_keeps_its_cached_rows_as_offline(self) -> None:
+        self.activate()
+        self.remote_rows()
+        self.rex_b.responder = None
+        self.rex_b.down = True
+        self.clock.at += INVENTORY_TTL_MS + 5000
+        rows = self.remote_rows()
+        self.assertEqual(len(rows), 2)
+        self.assertEqual((rows[0]["remote"]["offline"], rows[0]["remote"]["ageMs"]), (True, INVENTORY_TTL_MS + 5000))
+
+    def test_a_host_that_never_answered_adds_no_rows_and_no_error(self) -> None:
+        self.activate()
+        self.rex_b.down = True
+        self.assertEqual(self.remote_rows(), [])
+
+    def test_a_host_stays_active_for_thirty_minutes_after_its_last_request(self) -> None:
+        self.activate()
+        self.clock.at += 29 * 60_000
+        self.assertEqual(len(self.remote_rows()), 2)
+
+    def test_a_host_that_nobody_asked_for_thirty_minutes_is_not_asked_again(self) -> None:
+        self.activate()
+        self.clock.at += 31 * 60_000
+        self.assertEqual(self.remote_rows(), [])
+        self.assertEqual(self.brain.seen, [])
+
+    def test_an_open_link_tab_keeps_the_host_active(self) -> None:
+        self.linked()
+        self.clock.at += 31 * 60_000
+        self.assertEqual(len(self.remote_rows()), 2)
+
+    def test_a_session_another_machine_opened_sees_no_rex_rows(self) -> None:
+        self.activate()
+        self.record_remote_tab("tab-a")
+        self.assertEqual([r for r in self.sessions()["sessions"] if r.get("route") == "remote"], [])
+
+    def test_a_trusted_peer_with_the_label_hides_the_rex_rows(self) -> None:
+        self.activate()
+        write_policy(self.home, [peer_grant(label="office-pc")])
+        self.assertEqual(self.remote_rows(), [])
+        self.assertEqual(self.brain.seen, [])
+
+    def test_the_rows_do_not_need_the_network_and_no_network_object_lists_the_local_sessions_only(self) -> None:
+        self.activate()
+        self.config(network={"network": "off"})
+        self.assertEqual(len(self.remote_rows()), 2)
+        failed, text = self.run_tool("list_sessions", {}, with_net=False)
+        self.assertFalse(failed, text)
+        self.assertEqual([r for r in json.loads(text)["sessions"] if r.get("route") == "remote"], [])
+
+
+class LinkTabsTest(LinkCase):
+    def row(self, **extra: Any) -> dict[str, Any]:
+        return {"id": REMOTE_TAB, "agent": "claude", "path": "/work/app", "ide": "rex", "remote": "office-pc", "via": "rex-link", **extra}
+
+    def age(self, ms: int) -> None:
+        self.service.store.update(lambda tabs: [{**t, "createdAt": t["createdAt"] - ms} for t in tabs])
+
+    def test_a_tab_that_the_inventory_lists_is_listed_as_open(self) -> None:
+        self.linked()
+        self.age(10 * 60_000)
+        self.assertEqual(self.listed(), {"tabs": [self.row()]})
+
+    def test_a_fresh_tab_stays_listed_before_its_session_registers(self) -> None:
+        self.linked()
+        self.brain.sessions = []
+        self.assertEqual(self.listed(), {"tabs": [self.row()]})
+
+    def test_an_old_tab_that_the_inventory_no_longer_lists_is_dropped_with_its_record(self) -> None:
+        self.linked()
+        self.age(10 * 60_000)
+        self.brain.sessions = []
+        self.assertEqual(self.listed(), {"tabs": []})
+        self.assertEqual(self.records(), [])
+
+    def test_a_host_that_does_not_answer_keeps_a_young_tab_as_offline(self) -> None:
+        self.linked()
+        self.age(23 * 3_600_000)
+        self.rex_b.responder = None
+        self.rex_b.down = True
+        self.assertEqual(self.listed(), {"tabs": [self.row(offline=True)]})
+        self.assertEqual(len(self.records()), 1)
+
+    def test_a_tab_older_than_a_day_is_dropped_when_the_host_does_not_answer(self) -> None:
+        self.linked()
+        self.age(25 * 3_600_000)
+        self.rex_b.down = True
+        self.assertEqual(self.listed(), {"tabs": []})
+        self.assertEqual(self.records(), [])
+
+    def test_a_link_tab_and_a_direct_tab_are_both_listed_with_their_own_via(self) -> None:
+        link = self.linked()["tab"]
+        self.rex_b.responder = None
+        os_remove_inbox(self.rex_b)
+        self.clock.at += NO_INBOX_MS
+        direct = self.open()["tab"]
+        self.servers.blocks[HOST][SESSION].add(BLOCK)
+        vias = {t["id"]: t["via"] for t in self.listed()["tabs"]}
+        self.assertEqual(vias, {link: "rex-link", direct: "rex"})
+
+    def test_one_inventory_serves_every_tab_of_a_host(self) -> None:
+        self.linked()
+        self.linked()
+        self.listed()
+        self.assertEqual(len(self.brain.ops("inventory")), 1)
+
+    def test_a_host_removed_from_rex_hosts_is_neither_listed_nor_asked(self) -> None:
+        self.linked()
+        self.config(rexHosts=[])
+        self.brain.seen.clear()
+        self.assertEqual(self.listed(), {"tabs": []})
+        self.assertEqual(self.brain.seen, [])
+
+    def test_the_listing_works_with_no_network_object(self) -> None:
+        self.linked()
+        failed, text = self.run_tool("list_tabs", {}, with_net=False)
+        self.assertFalse(failed, text)
+        self.assertEqual([t["id"] for t in json.loads(text)["tabs"]], [REMOTE_TAB])
 
 
 if __name__ == "__main__":

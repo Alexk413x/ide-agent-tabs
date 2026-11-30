@@ -145,7 +145,7 @@ def _peer_host(deps: ToolDeps, host: str) -> bool:
     return deps.net is not None and deps.net.has_peer(host)
 
 
-def _admit_rex(deps: ToolDeps) -> Callable[[], None]:
+def _admit_rex(deps: ToolDeps) -> Callable[[], Mapping[str, str] | None]:
     return deps.net.admit_rex if deps.net is not None else (lambda: None)
 
 
@@ -252,8 +252,11 @@ class Tools:
     def _send(self, deps: ToolDeps, given: Mapping[str, Any]) -> Any:
         to = given.get("to")
         if deps.net is not None and isinstance(to, str) and "@" in to:
-            from .net.outbound import parse_remote_target
+            from .net.outbound import parse_remote_name, parse_remote_target
 
+            target = parse_remote_target(to) or parse_remote_name(to)
+            if target is not None and not deps.net.has_peer(target[1]) and deps.service.rex_host(target[1]) is not None:
+                return deps.net.send_rex(given)
             if parse_remote_target(to) is not None or deps.net.names_peer(to):
                 return deps.net.send(given)
         # A session that a peer machine started runs these tools without a prompt, so it reaches the machine that
@@ -264,10 +267,22 @@ class Tools:
 
     def _sessions(self, deps: ToolDeps) -> Any:
         listed = deps.messaging.list_sessions()
-        if deps.net is None or not deps.net.is_remote_origin():
+        if deps.net is None:
             return listed
+        if not deps.net.is_remote_origin():
+            return self._with_rex_rows(deps, listed)
         rows = [row for row in listed.get("sessions", []) if row.get("self") is True or row.get("route") == "remote"]
         return {**listed, "sessions": rows}
+
+    def _with_rex_rows(self, deps: ToolDeps, listed: dict[str, Any]) -> dict[str, Any]:
+        try:
+            rows = deps.net.rex_rows()
+        except Exception as e:  # noqa: BLE001 - a failing Rex host must not hide the local sessions
+            return {
+                **listed,
+                "warnings": [*listed.get("warnings", []), f"the sessions on the Rex hosts could not be listed: {error_text(e)}"],
+            }
+        return {**listed, "sessions": [*listed.get("sessions", []), *rows]} if rows else listed
 
     def _start_lan_listener(self, deps: ToolDeps) -> Any:
         if deps.net is None:

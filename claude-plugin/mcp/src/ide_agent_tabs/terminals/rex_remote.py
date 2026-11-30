@@ -11,7 +11,10 @@ from ..net.remote_launch import REFUSED_FIELD, RemoteLaunchError, remote_args
 from ..profiles import BUILTIN_PROFILES
 
 REX_REFUSED_FIELDS = ("args", "env", "ide", "via", "newWindow")
-REX_NOTE = "The task is the agent's first prompt. send_message reaches this tab only when both machines share an Agent Tabs hub."
+REX_NOTE = (
+    "The task is the agent's first prompt. send_message reaches this tab only when both machines share an Agent Tabs hub "
+    "or the other machine turned on rexInbox."
+)
 _ALLOWED_CONTROLS = "\t\n\r"
 
 
@@ -25,6 +28,10 @@ class RexOpen(NamedTuple):
 
 def is_rex_remote(tab: Mapping[str, Any]) -> bool:
     return isinstance(tab.get("rexHost"), str)
+
+
+def is_rex_link(tab: Mapping[str, Any]) -> bool:
+    return is_rex_remote(tab) and tab.get("rexLink") is True
 
 
 def _unsafe_prompt_char(prompt: str) -> str | None:

@@ -11,7 +11,7 @@ from typing import Any, Callable, NamedTuple
 from ..clock import now_ms
 from ..files import write_new_private_file
 from ..jsjson import parse
-from ..net.wsl import DISTRO_ENV, is_wsl
+from ..net.wsl import DISTRO_ENV, Paths, is_wsl
 from ..processes import RunResult, platform_name, run, terminal_environment
 from ..profiles import rex_host_name, rex_label_problem
 from ..spec import LaunchSpec, check_posix_env_names, posix_spec, power_shell_spec
@@ -176,8 +176,9 @@ class Rex(TerminalDriver):
     capabilities = caps("tab", "yes", "yes")
     can_input = True
 
-    def __init__(self, runner: Runner = run) -> None:
+    def __init__(self, runner: Runner = run, paths: Paths | None = None) -> None:
         self._run = runner
+        self._paths = paths if paths is not None else Paths()
 
     def available(self, ctx: TerminalContext) -> bool:
         return _find_rex(ctx) is not None
@@ -286,6 +287,26 @@ class Rex(TerminalDriver):
             return parse_hosts(result.stdout) if result.code == 0 else []
         except (OSError, RuntimeError, TimeoutError, TypeError, RecursionError):
             return []
+
+    # A Windows rex reads and writes Windows paths, so in WSL the folder of the local file goes through wslpath. The
+    # folder is a fixed one, which keeps the path cache of Paths small.
+    def _near_path(self, env: Mapping[str, str], path: str) -> str:
+        if not is_wsl(env):
+            return path
+        folder, name = os.path.split(path)
+        translated = self._paths.to_windows(folder or os.sep)
+        if translated is None:
+            raise RuntimeError(f"cannot turn {folder} into a Windows path for rex")
+        return ntpath.join(translated, name) if name else translated
+
+    def copy(
+        self, ctx: TerminalContext, host: str, local: str, remote: str, *, upload: bool, recursive: bool, timeout_s: float
+    ) -> RunResult:
+        exe = _rex_path(ctx)
+        env = terminal_environment(ctx.env)
+        near, far = self._near_path(env, local), f":{remote}"
+        args = ["--timeout", f"{timeout_s:g}s", "cp", *(["-r"] if recursive else []), *((near, far) if upload else (far, near))]
+        return self._call(exe, args, env, (timeout_s + 5) * 1000, host)
 
     def remote_blocks(self, ctx: TerminalContext, host: str, session: str) -> set[str] | None:
         if _SESSION.fullmatch(session) is None:

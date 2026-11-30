@@ -6,7 +6,7 @@ import sqlite3
 import threading
 from collections import deque
 from collections.abc import Callable, Mapping
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from ..clock import iso
 from ..clock import now_ms as current_ms
@@ -15,13 +15,17 @@ from ..liveness import pid_alive
 from ..messaging.db import MailError
 from ..messaging.sessions import SESSION_ID, SESSIONS_DIR, Presence, live_session, read_presence
 from ..messaging.store import MAX_TEXT_CHARS, check_message_id, log_native
-from . import link, wire
+from ..profiles import rex_host_name
+from . import link, rex_inbox, rexlink, wire
 from .link_host import is_link_peer
 from .origin import REMOTE_ORIGIN_REFUSAL, REMOTE_REPLY_REFUSAL, Caller, OriginChecker
 from .policy import ALIAS, DEFAULT_PORT, NetworkConfig, PeerGrant, PolicyError, load_network_config
 from .remote_launch import REFUSED_FIELD
 from .store import NetStore, NetStoreError
 from .transport import network_enabled
+
+if TYPE_CHECKING:
+    from .rex_transport import RexTransport
 
 RATE_LIMIT = 10
 WINDOW_MS = 60_000
@@ -106,8 +110,10 @@ class Outbound:
         start: Callable[[Any], int] | None = None,
         server_port: int | None = None,
         alive: Callable[[int], bool] = pid_alive,
+        rex_link: RexTransport | None = None,
     ) -> None:
         self.home = home
+        self._rex_link = rex_link
         self._alive = alive
         self.server_port = server_port
         self._now = now_ms
@@ -152,6 +158,17 @@ class Outbound:
             raise OutboundError(FOLDER_REFUSAL)
         return config
 
+    def _rex_send_peer(self, caller: Caller, label: str) -> PeerGrant | None:
+        grant = rex_inbox.rex_peer_grant(self.home, label)
+        if grant is None or self.has_peer(label):
+            return None
+        if self._origin.is_remote(caller):
+            if self._origin.opener(caller) != grant.device_id:
+                raise OutboundError(REMOTE_REPLY_REFUSAL)
+        elif not any(is_inside(caller.path, folder) for folder in link.load_config(self.home).outbound_folders):
+            raise OutboundError(FOLDER_REFUSAL)
+        return grant
+
     # A session that a peer machine started may answer that machine, and nothing else: the opener chose the tab's
     # folder, so the outbound folder list doesn't apply to it.
     def _admit_send(self, caller: Caller, label: str) -> PeerGrant:
@@ -185,9 +202,10 @@ class Outbound:
         except PolicyError:
             return False
 
-    def admit_rex(self, caller: Caller) -> None:
+    def admit_rex(self, caller: Caller) -> dict[str, str]:
         self.require_local_origin(caller)
         self._take_slot(caller.session)
+        return self._sender(caller.session)
 
     def names_peer(self, to: object) -> bool:
         target = parse_remote_name(to)
@@ -231,6 +249,8 @@ class Outbound:
         return {"id": session} if name is None else {"id": session, "name": wire.clean_name(name)}
 
     def _reply(self, peer: PeerGrant, op: str, body: Mapping[str, Any], timeout: float) -> dict[str, Any]:
+        if rexlink.is_rex_peer(peer.device_id):
+            return rex_inbox.queue_send(self.home, peer, op, body, self._now)
         from .client import NetClientError
 
         try:
@@ -241,7 +261,7 @@ class Outbound:
     def _call(self, peer: PeerGrant, op: str, body: Mapping[str, Any], timeout: float) -> dict[str, Any]:
         reply = self._reply(peer, op, body, timeout)
         if reply.get("ok") is not True:
-            raise OutboundError(_refusal_text(peer, reply, body))
+            raise OutboundError(refusal_text(peer.label, reply, body))
         return reply
 
     def _nudge_poller(self, peer: PeerGrant) -> None:
@@ -252,9 +272,7 @@ class Outbound:
 
         nudge(self.home, peer.device_id)
 
-    def send(self, caller: Caller, given: Mapping[str, Any]) -> dict[str, Any]:
-        from .dispatch import session_generation
-
+    def _send_fields(self, given: Mapping[str, Any]) -> tuple[str, str, str, str | None]:
         target = parse_remote_target(given.get("to")) or parse_remote_name(given.get("to"))
         text = given.get("text")
         reply_to = given.get("replyTo")
@@ -269,8 +287,11 @@ class Outbound:
                 check_message_id(reply_to, "replyTo")
             except MailError as e:
                 raise OutboundError(str(e)) from e
-        named, label = target
-        peer = self._admit_send(caller, label)
+        return target[0], target[1], text, reply_to
+
+    def send(self, caller: Caller, given: Mapping[str, Any]) -> dict[str, Any]:
+        named, label, text, reply_to = self._send_fields(given)
+        peer = self._rex_send_peer(caller, label) or self._admit_send(caller, label)
         remote = self._remote_id(peer, named)
         self._take_slot(caller.session)
         body: dict[str, Any] = {"to": remote, "text": text}
@@ -283,18 +304,108 @@ class Outbound:
             # so a refused send goes once more in the older form. A refusal never delivers, so this can't send twice.
             reply = self._call(peer, "send", body, SEND_TIMEOUT_S)
         message_id = _field(reply, "id", wire.MESSAGE_ID)
-        result: dict[str, Any] = {"id": message_id, "delivery": "remote"}
+        delivery = "queued" if rexlink.is_rex_peer(peer.device_id) else "remote"
+        result = self._sent(caller, sender, peer.device_id, remote, label, text, message_id, delivery)
+        self._nudge_poller(peer)
+        return result
+
+    def _sent(
+        self, caller: Caller, sender: Mapping[str, str], peer: str, remote: str, label: str, text: str, message_id: str, delivery: str
+    ) -> dict[str, Any]:
+        from .dispatch import session_generation
+
+        result: dict[str, Any] = {"id": message_id, "delivery": delivery}
         presence = read_presence(self.home, caller.session)
         if not self._record_sent(sender, presence, f"{remote}@{label}", text, message_id):
             result["note"] = "the message went out, but it could not be added to this session's message history"
         generation = None if presence is None else session_generation(presence)
         if generation is not None:
             try:
-                self._db().add_reply_grant(caller.session, generation, peer.device_id, remote, message_id, self._now())
+                self._db().add_reply_grant(caller.session, generation, peer, remote, message_id, self._now())
             except (NetStoreError, sqlite3.Error, OSError):
                 result["note"] = "the message went out, but the reply grant could not be recorded, so the peer can't answer it"
-        self._nudge_poller(peer)
         return result
+
+    def _rex(self) -> RexTransport:
+        if self._rex_link is None:
+            from .rex_transport import transport_for
+
+            self._rex_link = transport_for(self.home)
+        return self._rex_link
+
+    def _rex_host(self, name: str) -> str:
+        from .rex_transport import configured_hosts
+
+        host = next((h for h in configured_hosts(self.home) if rex_host_name(h) == name), None)
+        if host is None:
+            raise NoRoute(f"no Rex host is named {name}")
+        return host
+
+    def _rex_remote_id(self, link: RexTransport, host: str, named: str) -> str:
+        from .client import NetClientError
+
+        name = rex_host_name(host)
+        try:
+            sessions = link.inventory(host).sessions
+        except NetClientError as e:
+            if SESSION_ID.fullmatch(named) is not None:
+                return named
+            raise OutboundError(str(e)) from e
+        if any(session.id == named for session in sessions):
+            return named
+        matches = [session.id for session in sessions if named in (session.name, wire.escape_display(session.name))]
+        if len(matches) == 1:
+            return matches[0]
+        if len(matches) > 1:
+            raise OutboundError(f"{len(matches)} sessions on {name} are named {named}; use an id from list_sessions")
+        if SESSION_ID.fullmatch(named) is None:
+            raise OutboundError(f"no session on {name} is named {named}; use a name or an id from list_sessions")
+        return named
+
+    def send_rex(self, caller: Caller, given: Mapping[str, Any]) -> dict[str, Any]:
+        from .client import NetClientError
+
+        named, name, text, reply_to = self._send_fields(given)
+        host = self._rex_host(name)
+        self.require_local_origin(caller)
+        link = self._rex()
+        remote = self._rex_remote_id(link, host, named)
+        self._take_slot(caller.session)
+        body: dict[str, Any] = {"to": remote, "text": text, "from": self._sender(caller.session)}
+        if reply_to is not None:
+            body["replyTo"] = reply_to
+        try:
+            reply = link.request(host, "send", body)
+        except NetClientError as e:
+            raise OutboundError(str(e)) from e
+        if reply.get("ok") is not True:
+            raise OutboundError(refusal_text(name, reply, body))
+        message_id = _field(reply, "id", wire.MESSAGE_ID)
+        return self._sent(caller, body["from"], rexlink.peer_id(name), remote, name, text, message_id, "remote")
+
+    def rex_rows(self) -> list[dict[str, Any]]:
+        from .client import NetClientError
+        from .rex_transport import configured_hosts
+
+        hosts = sorted(configured_hosts(self.home), key=rex_host_name)
+        if not hosts:
+            return []
+        link = self._rex()
+        rows: list[dict[str, Any]] = []
+        for host in hosts:
+            name = rex_host_name(host)
+            if self.has_peer(name) or not link.is_active(host):
+                continue
+            offline = False
+            try:
+                found = link.inventory(host)
+            except NetClientError:
+                found, offline = link.cached_inventory(host), True
+            if found is None:
+                continue
+            age = max(0, link.now_ms() - found.fetched_ms)
+            rows.extend(_row(name, s, age, offline or age > OFFLINE_AFTER_MS, found.folders, via="rex-link") for s in found.sessions)
+        return rows
 
     def _record_sent(self, sender: Mapping[str, str], presence: Mapping[str, Any] | None, to: str, text: str, message_id: str) -> bool:
         me: dict[str, Any] = {**sender, "agent": "", "path": ""}
@@ -346,7 +457,7 @@ class Outbound:
         reply = self._reply(peer, "open", {**body, "from": self._sender(caller.session)}, OPEN_TIMEOUT_S)
         if reply.get("ok") is not True:
             if reply.get("reason") is not None:
-                raise OutboundError(_refusal_text(peer, reply, body))
+                raise OutboundError(refusal_text(peer.label, reply, body))
             # A peer on 0.14.6 or earlier drops an open body that names its sender, which the client reports as a
             # refusal with no reason. A refusal with a reason comes from a peer that read the body, so only a refusal
             # without one goes again in the older form.
@@ -439,23 +550,27 @@ def live_presences(home: str, alive: Callable[[int], bool], now: float) -> list[
     return [p for p in (live_session(home, n[:-5], alive, now) for n in files) if p is not None]
 
 
-def _refusal_text(peer: PeerGrant, reply: Mapping[str, Any], body: Mapping[str, Any]) -> str:
+def refusal_text(label: str, reply: Mapping[str, Any], body: Mapping[str, Any]) -> str:
     try:
         reason = wire.parse_reply(reply).reason
     except wire.WireError:
         return PEER_REFUSED
     path = body.get("path")
     if reason == "folder-not-allowed" and wire.valid_path(path):
-        return FOLDER_NOT_ALLOWED.format(label=peer.label, path=path)
+        return FOLDER_NOT_ALLOWED.format(label=label, path=path)
     return PEER_REFUSED
 
 
-def _row(label: str, session: wire.RemoteSession, age_ms: int, offline: bool, folders: list[str] | None = None) -> dict[str, Any]:
+def _row(
+    label: str, session: wire.RemoteSession, age_ms: int, offline: bool, folders: list[str] | None = None, via: str | None = None
+) -> dict[str, Any]:
     from ..messaging.messaging import harness_of
 
     remote: dict[str, Any] = {"label": label, "ageMs": age_ms, "offline": offline}
     if folders is not None:
         remote["folders"] = folders
+    if via is not None:
+        remote["via"] = via
 
     name = f"{wire.escape_display(session.name) or session.id}@{label}"
     where = f"{label} (remote)"
@@ -523,8 +638,14 @@ class SessionNet:
     def has_peer(self, label: str) -> bool:
         return self.outbound.has_peer(label)
 
-    def admit_rex(self) -> None:
-        self.outbound.admit_rex(self._caller())
+    def admit_rex(self) -> dict[str, str]:
+        return self.outbound.admit_rex(self._caller())
+
+    def send_rex(self, given: Mapping[str, Any]) -> dict[str, Any]:
+        return self.outbound.send_rex(self._caller(), given)
+
+    def rex_rows(self) -> list[dict[str, Any]]:
+        return self.outbound.rex_rows()
 
     def send(self, given: Mapping[str, Any]) -> dict[str, Any]:
         return self.outbound.send(self._caller(), given)

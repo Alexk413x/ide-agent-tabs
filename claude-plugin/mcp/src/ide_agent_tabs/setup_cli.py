@@ -220,6 +220,7 @@ def build_report(deps: SetupDeps) -> Report:
             "tabHost": terminal.tab_host,
             "tabRouting": terminal.tab_routing,
             "rexHosts": list(terminal.rex_hosts),
+            "rexInbox": terminal.rex_inbox,
             "terminalWindow": terminal.terminal_window,
             "warnings": settings.warnings,
         },
@@ -233,6 +234,8 @@ def _table(rows: list[tuple[str, ...]], indent: str = "  ") -> list[str]:
 
 
 def _shown(value: object) -> str:
+    if isinstance(value, bool):
+        return "true" if value else "false"
     if isinstance(value, list):
         return ", ".join(cast("list[str]", value)) or "unset"
     return "unset" if value is None else str(value)
@@ -304,7 +307,7 @@ def render_text(report: Report) -> str:
     lines += _table(
         [
             (key, _shown(settings[key]))
-            for key in ("terminal", "startIde", "windowsTerminalProfile", "tabHost", "tabRouting", "rexHosts", "terminalWindow")
+            for key in ("terminal", "startIde", "windowsTerminalProfile", "tabHost", "tabRouting", "rexHosts", "rexInbox", "terminalWindow")
         ]
     )
     lines += [f"  warning: {w}" for w in settings["warnings"]]

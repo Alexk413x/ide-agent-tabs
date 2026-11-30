@@ -22,6 +22,14 @@ Plugin and MCP server 0.14.9, with VS Code 0.1.41 and JetBrains 0.4.23.
   `host` value to pass to `open_tab` and whether `rexHosts` lists each host. The VS Code extension has the
   `ideAgentTabs.rexHosts` setting and the command Choose Rex Hosts…, and the JetBrains settings page has a
   Rex hosts row with a check box for each host. Listing a host in `rexHosts` stays the user's choice.
+- The Rex link: messages and the session list between machines that share only Rex. The other machine sets
+  `"rexInbox": true` in `config.json`, and this machine lists it in `rexHosts`. `open_tab` with a prompt then
+  goes through the other machine's own Agent Tabs, which applies its member folders, its pinned launch and its
+  remote-origin record; `send_message` and replies travel both ways, and `list_sessions` shows the other
+  machine's sessions. Agent Tabs carries the existing peer requests as files with `rex cp`, and the calling
+  machine does all the copying, because a Rex host connection runs in one direction. A message arrives within
+  about 3 to 15 seconds. When the other machine has no inbox, `open_tab` and `close_tab` fall back to the
+  direct Rex route; a refusal that the other machine answers is final. `rexInbox` is off by default.
 - Registered agents connect through the stdio bridge. Antigravity CLI, OpenCode, Grok Build, Pi, Hermes,
   Qwen Code, Goose, and a Codex or Copilot CLI session registered outside a tab now run the bridge to the
   shared server in place of a standalone server. Each session costs one small process, about 20 MB

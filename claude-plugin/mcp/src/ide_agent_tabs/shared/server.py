@@ -121,6 +121,7 @@ class SharedServer:
         self._poller: Any = None
         self._net_closed = False
         self._poller_lock = threading.Lock()
+        self.rex_inbox: Any = None
         use_port = getattr(host, "use_port", None)
         if use_port is not None:
             use_port(port)
@@ -253,6 +254,18 @@ class SharedServer:
         self._quietly("starting the network poller", self.sync_net)
         every(self._timers, idle_s, self.check_idle_and_net, "idle-exit", self.log)
         every(self._timers, state_s, self.check_state, "state-check", self.log)
+        self.start_rex_inbox()
+
+    def start_rex_inbox(self) -> None:
+        dispatch = getattr(self.host, "net_ingress", None)
+        if dispatch is None:
+            return
+        from ..net.rex_inbox import POLL_S, RexInboxService
+        from ..net.rex_transport import start_pull_loop
+
+        self.rex_inbox = RexInboxService(self.home, dispatch, self.log)
+        every(self._timers, POLL_S, self.rex_inbox.tick, "rex-inbox", self.log)
+        start_pull_loop(self.home, self._timers, dispatch, self.log)
 
     def stop_soon(self, why: str) -> None:
         threading.Thread(target=self.stop, args=(why,), name="stop", daemon=True).start()
@@ -270,6 +283,8 @@ class SharedServer:
             poller, self._poller = self._poller, None
         if poller is not None:
             self._quietly("stopping the network poller", poller.stop)
+        if self.rex_inbox is not None:
+            self._quietly("closing the Rex inbox", self.rex_inbox.close)
         close_link = getattr(self.host, "close_link", None)
         if close_link is not None:
             self._quietly("closing the WSL link", close_link)

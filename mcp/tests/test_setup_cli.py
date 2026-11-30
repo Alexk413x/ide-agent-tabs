@@ -258,6 +258,7 @@ class SettingsReportTest(unittest.TestCase):
                 "tabHost": None,
                 "tabRouting": "project",
                 "rexHosts": [],
+                "rexInbox": False,
                 "terminalWindow": "last",
                 "warnings": [],
             },
@@ -300,6 +301,21 @@ class SettingsReportTest(unittest.TestCase):
         _code, text = setup.run()
         lines = [line for line in text.splitlines() if line.startswith("  rexHosts")]
         self.assertEqual([line.split(None, 1)[1] for line in lines], ["Office Pc, devbox"])
+
+    def test_the_settings_list_rex_inbox_directly_below_rex_hosts(self) -> None:
+        setup = Setup(self, config={"rexInbox": True})
+        settings = setup.report()["settings"]
+        keys = list(settings)
+        self.assertEqual(keys.index("rexHosts") + 1, keys.index("rexInbox"))
+        self.assertIs(settings["rexInbox"], True)
+        _code, text = setup.run()
+        lines = [line for line in text.splitlines() if line.startswith("  rexInbox")]
+        self.assertEqual([line.split(None, 1)[1] for line in lines], ["true"])
+
+    def test_a_rex_inbox_that_is_not_true_or_false_warns_and_stays_off(self) -> None:
+        settings = Setup(self, config={"rexInbox": "yes"}).report()["settings"]
+        self.assertIs(settings["rexInbox"], False)
+        self.assertEqual(settings["warnings"], ["Ignoring rexInbox in config.json: it must be true or false"])
 
     def test_a_fixed_tab_routing_with_no_tab_host_warns(self) -> None:
         settings = Setup(self, config={"tabRouting": "fixed"}).report()["settings"]

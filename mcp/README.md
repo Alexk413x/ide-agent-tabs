@@ -90,8 +90,15 @@ wins. The other machine needs Rex running and the agent CLI installed. The serve
 - The result is `remote`, `tab` (an Agent Tabs tab id), `via: "rex"` and `agent`. `list_tabs` lists the tab, and
   `close_tab` with that id closes it. A session that another machine opened can't open or close these tabs, and they
   share the per-session rate limit with network opens.
-- `send_message` reaches the tab only when both machines also share an Agent Tabs hub. The task goes in as the
-  prompt.
+- `send_message` reaches the tab only when both machines also share an Agent Tabs hub, or the other machine turned
+  on `rexInbox` (next bullet). The task goes in as the prompt.
+- When the other machine has `"rexInbox": true`, the Rex link carries requests and messages as files that Rex
+  copies. `open_tab` with a prompt then goes through it first and returns `via: "rex-link"` with that machine's tab
+  id, `close_tab` closes such a tab by its id, `send_message` takes `<session id>@office-pc` or the name a row shows,
+  and `list_sessions` adds that machine's sessions after you opened a tab there or sent it a request in the last 30
+  minutes. A message from the other machine arrives within about 3 to 15 seconds. The machine's own folder rules
+  apply, and a refusal from it is final. With no inbox, `open_tab` uses the direct route above. The other machine's
+  Agent Tabs home must be the default folder. See [Rex link](../docs/design.md#rex-link).
 
 See [Remote tabs through Rex](../docs/design.md#remote-tabs-through-rex).
 
@@ -304,7 +311,7 @@ IDE, server or `wt.exe` process. When Rex is installed, it runs `rex hosts --jso
 | An `open_tab` with no `ide` | The terminal that the call would use when no running IDE has the project, and why. It names `startIde` and whether that IDE is installed. |
 | IDEs | Installed IDEs with their kind and launcher, and the running IDEs. Run `agent-tabs list-ides` for each running IDE's open folders. |
 | Rex hosts | The hosts that `rex hosts` lists, except this machine, each with its label, the `host` value to pass to `open_tab`, and `listed`, `not listed` or, for a `rexHosts` label that `rex hosts` doesn't list, `listed, not found by rex hosts`. One line says so when Rex isn't installed. |
-| Settings | `terminal`, `startIde`, `windowsTerminalProfile`, `tabHost`, `tabRouting`, `rexHosts` and `terminalWindow`, and the warnings from reading `config.json`. |
+| Settings | `terminal`, `startIde`, `windowsTerminalProfile`, `tabHost`, `tabRouting`, `rexHosts`, `rexInbox` and `terminalWindow`, and the warnings from reading `config.json`. |
 | Network | The `network` mode. In WSL, whether the WSL link is on. Run `agent-tabs net wsl status` for the link itself. |
 
 In WSL, the IDE search runs `cmd.exe` once to read the Windows profile folder. Nothing else starts.
@@ -657,6 +664,7 @@ All files live in `~/.ide-agent-tabs/`. Set `IDE_AGENT_TABS_HOME` to use another
 | `tabHost` | `"auto"`, or the place that `"tabRouting": "fixed"` opens tabs in: a terminal id such as `rex`, `ghostty` or `windows-terminal`, or an IDE name such as `vscode`, `antigravity` or `idea` | `"auto"`: not set |
 | `tabRouting` | `"project"`: the IDE that has the project open. `"caller"`: the IDE or terminal window the request came from. `"fixed"`: always the terminal or IDE that `tabHost` names; when it can't take the tab, the `"project"` order applies and the reply's `note` says so. | `"project"` |
 | `rexHosts` | A list of Rex host labels from `rex hosts`, such as `["Office Pc"]`. `open_tab` and `close_tab` accept the label as `host`, in lowercase with each run of other characters as `-` (`office-pc`), and run the tab on that machine through Rex. Absent or empty: off. See [Remote tabs through Rex](#remote-tabs-through-rex). | `[]`: off |
+| `rexInbox` | `true` or `false`. `true`: the shared server answers requests that another machine copies into this machine's `rex/` folder through Rex, and queues messages for that machine, with the rights of a hub member. The other machine lists this one in its `rexHosts`. See [Rex link](../docs/design.md#rex-link). | `false`: off |
 | `terminal` | `"auto"`, or a terminal id such as `windows-terminal`, `wezterm`, `kitty`, `tmux`, `ghostty`, `iterm2` or `rex` | `"auto"`: the platform's order |
 | `startIde` | `"auto"`, or an IDE name such as `vscode`, `antigravity` or `idea` (see [IDE names](#ide-names)). When no running IDE has the project, an `open_tab` call without `ide` starts this IDE before it falls back to a terminal. | `"auto"`: no IDE starts |
 | `shell` | Windows only. `"auto"`, or the absolute path of a PowerShell executable | `"auto"`: the newest PowerShell 7 or later, else Windows PowerShell 5.1 |

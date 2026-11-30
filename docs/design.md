@@ -819,6 +819,7 @@ Seven more settings in `config.json` don't depend on where a tab opens:
 | Allow resuming closed sessions | `allowResume` | `true`: `resume_tab` reopens closed sessions. `false`: it refuses every call. See [Resume](#resume). | `true` |
 | Wait for a started IDE | `ideStartTimeoutSec` | Seconds to wait for an IDE that `open_tab`, `handoff` or `resume_tab` started by name to register, above 0 and at most 3600. After that the tab opens in the fallback. Only `config.json` sets it. | `180` |
 | Rex hosts | `rexHosts` | A list of Rex host labels, such as `["Office Pc"]`, that `open_tab` and `close_tab` may use as `host`. See [Remote tabs through Rex](#remote-tabs-through-rex). Only `config.json` sets it. | none: off |
+| Rex inbox | `rexInbox` | `true`: the shared server serves requests and messages that another machine copies into this machine's `rex/` folder through Rex. `false`: it serves none. See [Rex link](#rex-link). Only `config.json` sets it. | `false` |
 
 VS Code shows the first five in the **Agent Tabs** section, as `ideAgentTabs.showOriAgents`, `ideAgentTabs.showLmStudioAgents`, `ideAgentTabs.showOllamaAgents`,
 `ideAgentTabs.closeAfterHandoff` and `ideAgentTabs.allowResume`. JetBrains shows them on the Agent Tabs
@@ -3805,6 +3806,9 @@ and logged in.
   `office-pc`. The server resolves `host` in this order: a trusted network peer with that label, which needs the
   network on, then a `rexHosts` entry. With neither, the error is the unknown-peer error, followed by "A Rex
   host must be listed in rexHosts in config.json."
+- **Link first.** When the other machine has an Agent Tabs inbox, `open_tab` with a prompt and `close_tab` for a
+  tab opened that way go through the Rex link instead (see [Rex link](#rex-link)). The rest of this section
+  describes the direct route that applies without an inbox.
 - **Open.** `open_tab` with a Rex host runs `rex -S "<label>" window new <title> --json -s <session> -c <path>
   [--focus=false] -- <command> <arguments>`, and reads the block id from the JSON. `path` is an absolute POSIX
   or Windows drive path on the host. The server doesn't check that it exists. The session is the first one that
@@ -3844,10 +3848,149 @@ and logged in.
   route. Opens and closes take a slot of the same per-session rate limit as network opens and sends. The route
   works with the network off.
 - **Limits.** A Rex tab gets its task as the CLI's prompt. `send_message` reaches it only when both machines also
-  share an Agent Tabs hub, and no message transport runs over Rex. The other machine's Agent Tabs didn't start
+  share an Agent Tabs hub or the other machine turned on `rexInbox` (see [Rex link](#rex-link)), which carries
+  messages as files. This direct route types no message into a pane. The other machine's Agent Tabs didn't start
   the tab, so it keeps no launch record and treats the session as local. For that reason the command passes no
   `--allowedTools`, and a task injected through the prompt can't message that machine's sessions without a
   permission prompt. Other agents are refused until their effective permissions are confirmed, as for the network route.
+
+### Rex link
+
+Rex has no message feature for agents. It runs a command on another machine, types into a pane, forwards a TCP
+port and copies files. The Rex link carries the Agent Tabs peer requests `inventory`, `open`, `close` and `send`
+as files that Rex copies, so two machines that share only Rex can list sessions, open and close tabs and message
+each other. The link uses the same wire requests, dispatcher, mailbox and wake rules as the network. Only the
+transport differs, and nothing is typed into a pane.
+
+**Receiving side.** Machine B is the machine that Rex reaches. Its user lists B's Rex host label in `rexHosts` on
+machine A. B has no host entry for A, so B can't start a connection to A. A does all the copying: it writes
+request files into B's Agent Tabs folder and reads replies and messages from there. B only reads and writes
+files in its own home.
+
+- **Consent.** `"rexInbox": true` in `config.json` turns the inbox on. Absent or `false` turns it off, and then
+  B creates no `rex/` folder, reads no request file and refuses every request from a `rex:` peer. A value that
+  isn't `true` or `false` gives a warning and is ignored. The shared server reads the file once a second, so
+  changing the value takes effect without a restart. `agent-tabs setup` shows it after `rexHosts`. The setting
+  is off by default because it lets another machine start agents on this one. It needs no network setting, no
+  certificate and no entry in `policy.json`.
+- **Trust basis.** A machine that can copy files into this user's home through Rex can already run commands as
+  this user through Rex. The inbox adds no power over that, and the setting only decides whether this machine
+  starts agents on request. A custom `IDE_AGENT_TABS_HOME` on B is not supported by this link, because A
+  addresses the folder as `.ide-agent-tabs/rex/` relative to B's home folder.
+- **Where it runs.** The service runs in the shared server only, as a thread that wakes once a second. It never
+  starts in the standalone stdio server. It doesn't start in a server that a peer machine started (a server whose
+  process descends from a tab that a peer opened, found with the launch records of Remote tabs), because such a
+  process would give that machine standing access. Restart the server from a local session to turn it on. While
+  the setting is off, the thread reads the file's modification time and nothing else.
+- **Files.** Everything lives under `rex/` in the home folder, in folders private to the user. Every file is
+  UTF-8 JSON, at most 65,536 bytes, with `"v": 1`, and A writes it by copying a complete file. B ignores a name
+  that doesn't match the patterns below, and never follows a symbolic link: it deletes a link that has a
+  matching name, and a folder that is a link stops the service for that pass.
+
+  | Path under `rex/` | Writer | Content |
+  |---|---|---|
+  | `in/<request id>.json` | A | `{"v":1,"from":{"id":<A id>,"name":<A name>},"request":<wire request>}` |
+  | `out/<A id>/<request id>.json` | B | `{"v":1,"reply":<wire reply>}` |
+  | `to/<A id>/<time>-<request id>.json` | B | `{"v":1,"request":<wire send request>}`: a message for a session on A. `<time>` is 13 digits of milliseconds, so names sort by time. |
+  | `ack/<A id>.json` | A | `{"v":1,"got":[<file name>, …]}`: the files of `to/<A id>/` that A has processed |
+  | `peers.json` | B | `{<A id>: <label>}` |
+  | `id` | A | A's own id, which A creates once. B doesn't read it. |
+
+  The request id is the wire request id. `<A id>` is 32 lowercase hex characters, random and created once on A.
+  `<A name>` is 1 to 32 characters of `a-z`, `0-9` and `-`. B refuses a file with another version, an unknown key,
+  a request that `net/wire.py` rejects, an operation other than `open`, `close`, `send` or `inventory`, or a
+  request id that differs from the file name.
+- **Claims, not proofs.** The id and the name in an envelope are claims. B uses the id, which it validates as
+  32 hex characters, in file paths and as the peer's identity. B never uses the name in a path or an access
+  decision. It becomes the peer's label, which B shows with the same display escaping as any peer label.
+- **Handling a request.** About once a second B lists `in/` with one directory scan and spawns no process. For
+  each file that matches `<request id>.json`, B reads it, deletes it, validates the envelope and the request, and
+  hands the request to the dispatcher as peer `rex:<A id>`. It writes the dispatcher's reply to
+  `out/<A id>/<request id>.json`. An invalid envelope gets no reply, and B deletes the file. A file that is
+  invalid and younger than 5 seconds stays, because a copy in progress can look invalid. The dispatcher's request
+  store drops a request id it has seen, so a copy that A repeats gives the first reply. B works on at most 8
+  requests at once and takes at most 32 files per pass.
+- **Peer label.** The first request from an id records its label in `peers.json`: the name, or `<name>-<first 4
+  characters of the id>` when another id or a trusted network peer already holds the name (the name is cut so
+  the label stays within 32 characters). A label never changes after that. Sessions on B address sessions on A as
+  `<session id>@<label>`. The table holds at most 64 peers, and B ignores a request from a new id beyond that.
+- **Rights.** A `rex:<A id>` peer has the rights of a hub member, through the member code path of the
+  dispatcher. It reads the inventory, sends to any session, opens tabs only inside `network.memberFolders`
+  (refusal reason `folder-not-allowed`), and closes only tabs it opened. It has the limits of a member: 4 open
+  tabs, 30 opens an hour and 60 messages a minute. A tab it opens gets the remote-origin launch record, the pinned
+  launch plan of Remote tabs and its task in the mailbox, with the sender `<A session id>@<label>`. The session
+  can answer that address. A rex peer can't send hub operations. The audit log records each request with the peer
+  `rex:<A id>`.
+- **Messages to A.** When a session on B sends to `<session id>@<label of a rex peer>`, B can't connect to A, so
+  it writes the wire `send` request into `to/<A id>/` and returns `delivery` `queued`. The body's `from` names the
+  B session by id and name, so A can show who sent it and route the reply. The same rules as for a network peer
+  apply: the session's folder must be in `network.outboundFolders`, and a session that a rex peer opened may
+  message only that peer. A trusted network peer with the same label wins over a rex peer. B refuses a send when
+  `to/<A id>/` holds 200 files, with the error that names the full queue. When `ack/<A id>.json` appears, B deletes
+  the files it lists from `to/<A id>/`, then the ack file. B reads `ack/` every 5 seconds.
+- **Housekeeping.** Once a minute B deletes files in `out/` older than 10 minutes, files in `to/` older than 24
+  hours, and files in `in/` and `ack/` older than 10 minutes. The work is bounded: a folder has at most one
+  reply per request and at most 200 queued messages per peer.
+
+**Calling side.** Machine A is the machine whose `rexHosts` lists B. It copies a request to B, polls for the
+reply, and polls B for messages. A needs no `rexInbox`, no network setting and no certificate.
+
+- **Routing order.** For `open_tab`, `close_tab` and `send_message` targets, A takes the first route that
+  applies: a trusted network peer with the host name, while the network is on; then the Rex link to a `rexHosts`
+  entry; then, for `open_tab` and `close_tab` only, the direct Rex route of Remote tabs. The link needs no
+  network and no network setting on A. A session that another machine opened can't use it, and each request
+  takes a slot of the per-session rate limit, the same as the network route.
+- **Round trip.** `net/rex_transport.py` writes the envelope to `rex/tmp/<request id>.json` in A's home and runs
+  `rex -S "<label>" cp` to put it in `.ide-agent-tabs/rex/in/<request id>.json` on B. Then it runs `rex cp` of
+  `out/<A id>/<request id>.json` every 0.5 seconds until the reply arrives or the time runs out: 30 seconds for
+  `open`, 8 seconds for `inventory`, `send` and `close`. Each copy has a Rex timeout of 5 seconds. The reply
+  must name the request id, or A rejects it. A deletes its temporary files. The result has the shape that a
+  network request returns, so callers handle errors as they do for the network. In WSL the Windows `rex` reads
+  and writes Windows paths, so the folder of the local file goes through `wslpath -w` and the file name joins
+  the result. The home folder is the one that Agent Tabs already uses, so the translation is cached per folder.
+- **No inbox.** A copy that fails, or no reply in time, raises the error "no inbox" and says what Rex reported.
+  After a timeout, A fails fast for that host for 5 minutes and doesn't copy again. A failed copy isn't
+  remembered, because a host that is away may be back at once. A reply clears the memory. For `open_tab`, "no
+  inbox" falls back to the direct route of Remote tabs, unchanged. For `send_message`, `list_sessions` and a
+  tab opened through the link, there is no direct route, so the error stands.
+- **A refusal is final.** When B answers a request with a refusal, such as `folder-not-allowed` for a folder
+  outside `network.memberFolders`, A reports it and tries nothing else. The direct route would start the same
+  agent without B's folder rules, so it never runs after B has answered. A request that times out can still run
+  on B later, because B may have been slow, and a direct open after it can start a second tab.
+- **Open and close.** `open_tab` with a `host` that is a `rexHosts` label sends an `open` request with the agent,
+  path, task (the prompt), model and the sender. The result is `{"remote", "tab", "via": "rex-link"}`, where
+  `tab` is B's tab id. A stores a record in `terminal-tabs.json` with `terminal` `rex`, the host label as
+  `rexHost` and `rexLink` `true`, so `close_tab` by id alone works. The link request needs a task and has no
+  focus field, so an open with no prompt or with `focus` set takes the direct route. `close_tab` sends a `close`
+  request with B's tab id, then drops the record. `closeWindow` is refused. A tab opened by the direct route
+  closes by the direct route.
+- **Send.** `send_message` to `<session id>@<host name>`, or to the name a remote row shows, sends a `send`
+  request with the sender (`from`: id and name) as the network route does. The same checks apply as for a network
+  send: the remote-origin guard, the limit of 10 requests a minute per session, and the text limits. A name
+  resolves through B's inventory. The outbound folder list doesn't apply, because the user's choice to list the
+  host is the consent. A reply grant lets B's session answer the message.
+- **Sessions and tabs.** `list_sessions` adds rows for B's sessions from an `inventory` request, cached for 30
+  seconds: `route` `remote`, `remote.via` `rex-link`, `remote.offline` `true` when the request fails and an older
+  inventory is shown. A host is asked only while it is active: while A holds an open link tab on it, or has
+  sent it a request that B answered in the last 30 minutes. A host nobody uses is never polled. `list_tabs` lists
+  a link tab with `via` `rex-link`. The tab counts as open while B's inventory lists a session with its tab id;
+  a tab younger than 2 minutes stays listed, because its session registers after the agent starts. When the
+  inventory can't be fetched, the tab stays listed as `offline: true` for 24 hours, then leaves the store.
+- **Pull loop.** The shared server runs a loop for each `rexHosts` entry while the host is active, started with
+  the server when `rexHosts` isn't empty and never in the stdio server or a server that a peer machine started.
+  Every 3 seconds, or every 15 seconds after 2 minutes with no news (no message, no request), it runs `rex cp -r`
+  of `to/<A id>/` on B into `rex/pull/<host name>/` and hands each `send` request, oldest first, to A's own
+  dispatcher as peer `rex:<host name>`. The mailbox, wake rules and the framing of a peer's request apply, and the
+  sender shows as `<B session name>@<host name>`. Then it writes `ack/<A id>.json` on B with the files it has
+  processed. A keeps the last 500 processed names for each host in `rex/seen/<host name>.json` and handles each
+  name once, even when an ack is lost, in which case it writes the ack again. A folder that doesn't exist, a host
+  that is away and a failed copy are not errors: the loop tries again later, after 30 seconds for a copy that
+  failed. A message that is no valid `send` request is dropped and acknowledged. A dispatch that raises is
+  retried up to 5 times.
+- **Limits.** A message from B arrives within about 3 to 15 seconds. B's Agent Tabs home must be the default
+  folder, because A addresses it as `.ide-agent-tabs/` in B's home folder. A starts the loop with the server, so
+  a `rexHosts` entry added later takes effect after a restart. A host with no inbox supports `open_tab`,
+  `list_tabs` and `close_tab` through the direct route only.
 
 ### Trust boundary
 

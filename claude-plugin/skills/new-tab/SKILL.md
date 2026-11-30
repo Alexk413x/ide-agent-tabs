@@ -69,7 +69,9 @@ opens `codex-ollama`.
 To open a tab on another machine that the user's `rexHosts` lists (a Rex host such as `Office Pc`), pass `host` set
 to its lowercase name with dashes, such as `office-pc`, `path` as an absolute folder path on that machine, `agent`
 as `claude` or `codex`, and the task as `prompt`. It needs no Agent Tabs network. The tab runs with pinned
-permissions and takes no `args` or `env`. `send_message` doesn't reach it unless both machines share an Agent Tabs hub.
+permissions and takes no `args` or `env`. When the other machine turned on `rexInbox`, the open goes through its Agent Tabs
+inbox (`via` is `rex-link`), its own folder rules apply, and `send_message` reaches the tab. Otherwise `send_message`
+doesn't reach it unless both machines share an Agent Tabs hub.
 
 Report the folder, where the tab opened (IDE and project, or terminal), the agent, the model when you
 passed one, `via` when it is `ori`, and the tab id.
@@ -89,7 +91,7 @@ To move this session's own work to a new tab and stop here, use the `handoff` sk
 - "Close that tab": call `close_tab` with its id.
 - "Close that tab on the other machine": call `close_tab` with the tab id that `open_tab` returned and
   `host` set to the peer label. A tab on a Rex host closes by its id alone, and `list_tabs` shows it with
-  `remote` set to the host name.
+  `remote` set to the host name and `via` set to `rex` or `rex-link`.
 - "Close that tab and its window": call `close_tab` with its id and `closeWindow: true`. Tell the user the
   `note` when the window stays open.
 - "Close the empty window": call `close_window` with the folder the window has open. It refuses a window

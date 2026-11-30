@@ -30,6 +30,7 @@ WT_PROFILE_KEY = "windowsTerminalProfile"
 START_IDE_KEY = "startIde"
 TAB_HOST_KEY = "tabHost"
 REX_HOSTS_KEY = "rexHosts"
+REX_INBOX_KEY = "rexInbox"
 MAX_HOST_CHARS = 32
 
 _WT_PROFILE = re.compile(r'[^\s\x00-\x1f\x7f-\x9f;"-][^\s\x00-\x1f\x7f-\x9f;"]{0,79}')
@@ -590,6 +591,7 @@ class TerminalSettings(NamedTuple):
     start_ide: str | None = None
     tab_host: str | None = None
     rex_hosts: tuple[str, ...] = ()
+    rex_inbox: bool = False
 
 
 def variant_settings(t: TerminalSettings) -> dict[str, bool]:
@@ -732,6 +734,7 @@ def read_terminal_settings(config: dict[str, Any], warnings: list[str]) -> Termi
         warnings,
     )
     rex_hosts = _rex_hosts(config, warnings)
+    rex_inbox = _flag(config, REX_INBOX_KEY, False, warnings)
     if tab_routing == "fixed" and tab_host is None:
         warnings.append(f'tabRouting is "fixed" in {CONFIG_FILE} but {TAB_HOST_KEY} is not set; new tabs follow the project order')
     return TerminalSettings(
@@ -752,6 +755,7 @@ def read_terminal_settings(config: dict[str, Any], warnings: list[str]) -> Termi
         start_ide=start_ide,
         tab_host=tab_host,
         rex_hosts=rex_hosts,
+        rex_inbox=rex_inbox,
     )
 
 
