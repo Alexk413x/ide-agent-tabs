@@ -9,7 +9,16 @@ import sys
 from typing import Any, NamedTuple
 
 from .clock import now_ms
-from .files import ensure_private_dir, file_lock, mtime_ms, read_bytes, read_text_if_exists, remove_tree, write_atomically
+from .files import (
+    ensure_private_dir,
+    file_lock,
+    mtime_ms,
+    read_bytes,
+    read_text_if_exists,
+    remove_file,
+    remove_tree,
+    write_atomically,
+)
 from .jsjson import parse, stringify
 from .mcp_tools import SERVER_NAME
 from .version import PACKAGE_VERSION, compare_versions
@@ -24,9 +33,11 @@ PYTHON_FILE = "python.json"
 SERVER_ENTRY = "mcp_server.py"
 HOOK_ENTRY = "agent_hook.py"
 HEADERS_ENTRY = "headers.py"
+BRIDGE_ENTRY = "bridge.py"
 PORT_FILE = "port.json"
 COPILOT_FILE = "copilot-http.json"
-STUB_ENTRIES = (SERVER_ENTRY, HOOK_ENTRY, HEADERS_ENTRY)
+COPILOT_BRIDGE_FILE = "copilot-bridge.json"
+STUB_ENTRIES = (SERVER_ENTRY, HOOK_ENTRY, HEADERS_ENTRY, BRIDGE_ENTRY)
 TEMP_MAX_AGE_MS = 60 * 60 * 1000
 _TERMINAL_SCRIPT = re.compile(r"agent-launch\.[A-Za-z0-9]+\Z")
 _VERSION_SAFE = re.compile(r"[^0-9A-Za-z.+-]")
@@ -95,6 +106,10 @@ def hook_copy_path(home: str, platform: str) -> str:
 
 def headers_copy_path(home: str, platform: str) -> str:
     return slashes(os.path.join(copy_dir(home), LAUNCH_DIR, HEADERS_ENTRY), platform)
+
+
+def bridge_copy_path(home: str, platform: str) -> str:
+    return slashes(os.path.join(copy_dir(home), LAUNCH_DIR, BRIDGE_ENTRY), platform)
 
 
 def source_files(source: Source) -> list[tuple[str, str]]:
@@ -275,4 +290,38 @@ def copilot_config_port(home: str) -> int | None:
     url = entry.get("url") if isinstance(entry, dict) else None
     match = re.fullmatch(r"http://127\.0\.0\.1:([0-9]{1,5})/mcp", url) if isinstance(url, str) else None
     port = int(match.group(1)) if match else 0
+    return port if 0 < port <= 65535 else None
+
+
+def copilot_bridge_config_path(home: str, platform: str) -> str:
+    return slashes(os.path.join(copy_root(home), COPILOT_BRIDGE_FILE), platform)
+
+
+def copilot_bridge_config(python: str, stub: str, port: int, home: str) -> dict[str, Any]:
+    env = {name: f"${{{name}}}" for name in ("IDE_AGENT_TABS_ID", "IDE_AGENT_TABS_AGENT", "IDE_AGENT_TABS_CWD")}
+    args = ["-I", "-S", stub, "--port", str(port), "--home", home, "--cwd-from", "IDE_AGENT_TABS_CWD"]
+    return {"mcpServers": {SERVER_NAME: {"type": "local", "command": python, "args": args, "env": env, "tools": ["*"]}}}
+
+
+def write_copilot_bridge_config(home: str, port: int) -> None:
+    from .profiles import copilot_bridge_paths
+
+    windows = sys.platform == "win32"
+    path = os.path.join(copy_root(home), COPILOT_BRIDGE_FILE)
+    paths = copilot_bridge_paths(home, windows)
+    if paths is None:
+        remove_file(path)
+        return
+    text = stringify(copilot_bridge_config(paths[0], paths[1], port, home), 2) + "\n"
+    if read_text_if_exists(path) != text:
+        write_atomically(path, text)
+
+
+def copilot_bridge_config_port(home: str) -> int | None:
+    servers = (_read_json(os.path.join(copy_root(home), COPILOT_BRIDGE_FILE)) or {}).get("mcpServers")
+    entry = servers.get(SERVER_NAME) if isinstance(servers, dict) else None
+    args = entry.get("args") if isinstance(entry, dict) else None
+    at = args.index("--port") if isinstance(args, list) and "--port" in args else -1
+    value = args[at + 1] if isinstance(args, list) and 0 <= at < len(args) - 1 else None
+    port = int(value) if isinstance(value, str) and re.fullmatch(r"[0-9]{1,5}", value) else 0
     return port if 0 < port <= 65535 else None

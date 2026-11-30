@@ -7,6 +7,7 @@ import os
 import socket
 import struct
 import sys
+import threading
 import time
 from collections.abc import Iterable, Iterator, Sequence
 from typing import Any, Callable, NamedTuple
@@ -185,30 +186,6 @@ def _port(field: int) -> int:
     return ((field & 0xFF) << 8) | ((field >> 8) & 0xFF)
 
 
-def parse_owner_pid_table(buffer: bytes, v6: bool) -> list[TcpRow]:
-    if len(buffer) < 4:
-        return []
-    (count,) = struct.unpack_from("<I", buffer, 0)
-    rows: list[TcpRow] = []
-    # MIB_TCPTABLE_OWNER_PID and MIB_TCP6TABLE_OWNER_PID hold a count and then rows of bytes and 4-byte fields, so
-    # the rows start right after the count. Each port is in network order in the low half of its field.
-    layout = _V6_ROW if v6 else _V4_ROW
-    for index in range(count):
-        offset = 4 + index * layout.size
-        if offset + layout.size > len(buffer):
-            break
-        if v6:
-            local_ip, _, local_port, remote_ip, _, remote_port, state, pid = layout.unpack_from(buffer, offset)
-            local = (_unmapped(socket.inet_ntop(socket.AF_INET6, local_ip)), _port(local_port))
-            remote = (_unmapped(socket.inet_ntop(socket.AF_INET6, remote_ip)), _port(remote_port))
-        else:
-            state, local_ip, local_port, remote_ip, remote_port, pid = layout.unpack_from(buffer, offset)
-            local = (socket.inet_ntoa(struct.pack("<I", local_ip)), _port(local_port))
-            remote = (socket.inet_ntoa(struct.pack("<I", remote_ip)), _port(remote_port))
-        rows.append(TcpRow(local, remote, str(state), int(pid)))
-    return rows
-
-
 def _windows_table(v6: bool) -> bytes | None:
     if sys.platform != "win32":
         return None
@@ -232,12 +209,103 @@ def _windows_table(v6: bool) -> bytes | None:
     return None
 
 
-def windows_owner(client: Address, server: Address, table: Callable[[bool], bytes | None] = _windows_table) -> int | None:
-    for v6 in (False, True):
-        buffer = table(v6)
-        for row in parse_owner_pid_table(buffer or b"", v6):
-            if _matches(row, client, server) and row.state != str(_MIB_TCP_STATE_LISTEN) and row.owner > 0:
-                return row.owner
+def _packed(address: Address, v6: bool) -> tuple[bytes, int] | None:
+    ip, port = address
+    try:
+        if not v6:
+            raw = socket.inet_aton(ip) if "." in ip else None
+        else:
+            raw = socket.inet_pton(socket.AF_INET6, f"::ffff:{ip}" if "." in ip else ip)
+    except OSError:
+        return None
+    return None if raw is None else (raw, ((port & 0xFF) << 8) | ((port >> 8) & 0xFF))
+
+
+# MIB_TCPTABLE_OWNER_PID and MIB_TCP6TABLE_OWNER_PID hold a count and then rows of bytes and 4-byte fields, so the
+# rows start right after the count. Each port is in network order in the low half of its field, and the high half
+# can hold anything.
+def find_owner_pid(buffer: bytes, v6: bool, client: Address, server: Address) -> int | None:
+    local, remote = _packed(client, v6), _packed(server, v6)
+    if local is None or remote is None or len(buffer) < 4:
+        return None
+    layout = _V6_ROW if v6 else _V4_ROW
+    (count,) = struct.unpack_from("<I", buffer, 0)
+    rows = memoryview(buffer)[4 : 4 + min(count, (len(buffer) - 4) // layout.size) * layout.size]
+    if v6:
+        for local_ip, _, local_port, remote_ip, _, remote_port, state, pid in layout.iter_unpack(rows):
+            same = local_port & 0xFFFF == local[1] and remote_port & 0xFFFF == remote[1] and local_ip == local[0] and remote_ip == remote[0]
+            if same and state != _MIB_TCP_STATE_LISTEN and pid > 0:
+                return int(pid)
+        return None
+    local_ip4, remote_ip4 = struct.unpack("<I", local[0])[0], struct.unpack("<I", remote[0])[0]
+    for state, local_ip, local_port, remote_ip, remote_port, pid in layout.iter_unpack(rows):
+        same = local_port & 0xFFFF == local[1] and remote_port & 0xFFFF == remote[1] and local_ip == local_ip4 and remote_ip == remote_ip4
+        if same and state != _MIB_TCP_STATE_LISTEN and pid > 0:
+            return int(pid)
+    return None
+
+
+# Lookups that wait while one table is read share it. A lookup may use only a read that began after the lookup did:
+# its connection was open by then, so that read holds it. Reads are numbered, because the clock is too coarse to
+# order a read against a lookup that began in the same tick.
+class TableSnapshots:
+    def __init__(self, table: Callable[[bool], bytes | None] = _windows_table) -> None:
+        self._table = table
+        self._state = threading.Lock()
+        self._reading = {False: threading.Lock(), True: threading.Lock()}
+        self._begun = {False: 0, True: 0}
+        self._waiting = {False: 0, True: 0}
+        self._done: dict[bool, tuple[int, bytes | None]] = {False: (0, None), True: (0, None)}
+
+    def _read(self, v6: bool) -> bytes | None:
+        with self._state:
+            self._begun[v6] += 1
+            number = self._begun[v6]
+        buffer = self._table(v6)
+        with self._state:
+            if number > self._done[v6][0]:
+                self._done[v6] = (number, buffer)
+        return buffer
+
+    def waiting(self, v6: bool) -> int:
+        with self._state:
+            return self._waiting[v6]
+
+    def after_now(self, v6: bool) -> tuple[bytes | None, bool]:
+        with self._state:
+            arrived = self._begun[v6]
+            self._waiting[v6] += 1
+        try:
+            with self._reading[v6]:
+                with self._state:
+                    number, buffer = self._done[v6]
+                if number > arrived:
+                    return buffer, True
+                return self._read(v6), False
+        finally:
+            with self._state:
+                self._waiting[v6] -= 1
+
+    def fresh(self, v6: bool) -> bytes | None:
+        with self._reading[v6]:
+            return self._read(v6)
+
+
+_SNAPSHOTS = TableSnapshots()
+
+
+def windows_owner(
+    client: Address, server: Address, table: Callable[[bool], bytes | None] | None = None, snapshots: TableSnapshots | None = None
+) -> int | None:
+    held = snapshots or (_SNAPSHOTS if table is None else TableSnapshots(table))
+    first = "." not in client[0]
+    for v6 in (first, not first):
+        buffer, shared = held.after_now(v6)
+        owner = find_owner_pid(buffer or b"", v6, client, server)
+        if owner is None and shared:
+            owner = find_owner_pid(held.fresh(v6) or b"", v6, client, server)
+        if owner is not None:
+            return owner
     return None
 
 

@@ -55,6 +55,7 @@ fun codexPython(home: Path, windows: Boolean, warn: (String) -> Unit = {}): List
 data class CodexHttp(val python: String, val headers: String, val port: Int, val tab: String, val agent: String, val home: String)
 
 private const val PORT_FILE = "port.json"
+private const val BRIDGE_STUB = "bridge.py"
 
 // The helper command goes into a TOML literal string and through PowerShell 5.1 and cmd.exe, which mangle a quote, a
 // space or a % in an argument, so a path with one leaves the tab on the stdio server.
@@ -73,6 +74,25 @@ fun withCodexHttp(args: List<String>, http: CodexHttp?): List<String>? {
     return args.map { if (it == CODEX_SERVER_ARG) arg else it }
 }
 
+// Same rules as codex_bridge and codex_bridge_arg in claude-plugin/mcp/src/ide_agent_tabs/profiles.py.
+data class CodexBridge(val python: String, val bridge: String, val port: Int, val tab: String, val agent: String, val home: String)
+
+fun codexBridgeArg(bridge: CodexBridge): String {
+    val args = listOf("-I", "-S", bridge.bridge, "--tab", bridge.tab, "--agent", bridge.agent, "--port", bridge.port.toString(), "--home", bridge.home)
+        .joinToString(", ") { "'$it'" }
+    return "mcp_servers.ide-agent-tabs={ command = '${bridge.python}', args = [$args], startup_timeout_sec = 30, tool_timeout_sec = 660 }"
+}
+
+fun withCodexBridge(args: List<String>, bridge: CodexBridge?): List<String>? {
+    if (bridge == null || CODEX_SERVER_ARG !in args) return null
+    val arg = codexBridgeArg(bridge)
+    return args.map { if (it == CODEX_SERVER_ARG) arg else it }
+}
+
+private fun launchStub(home: Path, name: String): Path = home.resolve("mcp").resolve("py").resolve("launch").resolve(name)
+
+private fun withSlashes(file: Path, windows: Boolean): String = if (windows) file.toString().replace('\\', '/') else file.toString()
+
 private fun readPort(home: Path, warn: (String) -> Unit): Int? = readJsonFile(home.resolve("mcp").resolve(PORT_FILE), warn) {
     val port = it.get("port").asJsonPrimitive
     if (port.isNumber) port.asString.toIntOrNull()?.takeIf { number -> number in 1..65535 } else null
@@ -81,13 +101,21 @@ private fun readPort(home: Path, warn: (String) -> Unit): Int? = readJsonFile(ho
 fun codexHttp(home: Path, windows: Boolean, tab: String, agent: String, warn: (String) -> Unit = {}): CodexHttp? {
     val python = recordedPython(home, windows)
     val port = readPort(home, warn)
-    val file = home.resolve("mcp").resolve("py").resolve("launch").resolve("headers.py")
-    val headers = if (windows) file.toString().replace('\\', '/') else file.toString()
+    val file = launchStub(home, "headers.py")
+    val headers = withSlashes(file, windows)
     if (python == null || port == null || !runCatching { Files.isRegularFile(file) }.getOrDefault(false)) return null
     if (!HTTP_WORD.matches(tab) || !HTTP_WORD.matches(agent)) return null
     val homePath = home.toString()
     if (listOf(python, headers, homePath).any { !HTTP_SAFE.matches(it) }) return null
     return CodexHttp(python, headers, port, tab, agent, homePath)
+}
+
+fun codexBridge(home: Path, windows: Boolean, http: CodexHttp?, transport: SharedTransport): CodexBridge? {
+    if (http == null || transport != SharedTransport.PIPE) return null
+    val file = launchStub(home, BRIDGE_STUB)
+    val stub = withSlashes(file, windows)
+    if (!HTTP_SAFE.matches(stub) || !runCatching { Files.isRegularFile(file) }.getOrDefault(false)) return null
+    return CodexBridge(http.python, stub, http.port, http.tab, http.agent, http.home)
 }
 
 // Same rules as copilot_http and with_copilot_http in claude-plugin/mcp/src/ide_agent_tabs/profiles.py.
@@ -96,11 +124,13 @@ data class CopilotHttp(val config: String, val port: Int)
 const val CWD_ENV = "IDE_AGENT_TABS_CWD"
 const val COPILOT_HEALTH_TIMEOUT_MS = 500
 private const val COPILOT_FILE = "copilot-http.json"
+private const val COPILOT_BRIDGE_FILE = "copilot-bridge.json"
 private const val COPILOT_HOOKS_FILE = "ide-agent-tabs.json"
 private const val MAX_CWD_CHARS = 1024
 private val COPILOT_COMMAND = Regex("(?-u)(?:.*[\\\\/])?copilot(?:\\.(?:exe|cmd|bat|ps1))?", RegexOption.IGNORE_CASE)
 private val CWD_SAFE = Regex("[A-Za-z0-9_.~/: \\\\-]")
 private val COPILOT_URL = Regex("http://127\\.0\\.0\\.1:([0-9]{1,5})/mcp")
+private val PORT_DIGITS = Regex("[0-9]{1,5}")
 
 fun isCopilotCommand(command: String): Boolean = COPILOT_COMMAND.matches(command)
 
@@ -116,6 +146,14 @@ fun cwdHeader(cwd: String): String = buildString {
 private fun copilotConfigPort(home: Path, warn: (String) -> Unit): Int? = readJsonFile(home.resolve("mcp").resolve(COPILOT_FILE), warn) {
     val url = it.getAsJsonObject("mcpServers").getAsJsonObject("ide-agent-tabs").get("url").asJsonPrimitive
     if (url.isString) COPILOT_URL.matchEntire(url.asString)?.groupValues?.get(1)?.toIntOrNull()?.takeIf { port -> port in 1..65535 } else null
+}
+
+private fun copilotBridgePort(home: Path, warn: (String) -> Unit): Int? = readJsonFile(home.resolve("mcp").resolve(COPILOT_BRIDGE_FILE), warn) {
+    val args = it.getAsJsonObject("mcpServers").getAsJsonObject("ide-agent-tabs").getAsJsonArray("args").toList()
+    val at = args.indexOfFirst { arg -> arg.isJsonPrimitive && arg.asJsonPrimitive.isString && arg.asString == "--port" }
+    val value = if (at >= 0) args.getOrNull(at + 1) else null
+    value?.takeIf { v -> v.isJsonPrimitive && v.asJsonPrimitive.isString }?.asString?.takeIf { s -> PORT_DIGITS.matches(s) }
+        ?.toInt()?.takeIf { port -> port in 1..65535 }
 }
 
 fun answersHealth(port: Int): Boolean = runCatching {
@@ -138,18 +176,22 @@ fun copilotHttp(
     home: Path,
     windows: Boolean,
     hooksFile: File,
+    transport: SharedTransport = SharedTransport.PIPE,
     warn: (String) -> Unit = {},
     answers: (Int) -> Boolean = { answersHealth(it) },
 ): CopilotHttp? {
     val port = readPort(home, warn) ?: return null
-    val file = home.resolve("mcp").resolve(COPILOT_FILE).toString()
-    val config = if (windows) file.replace('\\', '/') else file
-    if (copilotConfigPort(home, warn) != port || !HTTP_SAFE.matches(config) || !hooksFile.isFile) return null
+    val http = withSlashes(home.resolve("mcp").resolve(COPILOT_FILE), windows)
+    val bridge = withSlashes(home.resolve("mcp").resolve(COPILOT_BRIDGE_FILE), windows)
+    val bridged = transport == SharedTransport.PIPE && HTTP_SAFE.matches(bridge) && copilotBridgePort(home, warn) == port
+    if (!bridged && (copilotConfigPort(home, warn) != port || !HTTP_SAFE.matches(http))) return null
+    if (!hooksFile.isFile) return null
+    val config = if (bridged) bridge else http
     return if (answers(port)) CopilotHttp(config, port) else null
 }
 
 // Copilot CLI adds the servers in --additional-mcp-config to its own for one run, and an entry with the registered
-// server's name replaces it, so the tab starts no stdio server.
+// server's name replaces it, so the tab starts no registered stdio server.
 fun withCopilotHttp(
     command: String,
     args: List<String>,

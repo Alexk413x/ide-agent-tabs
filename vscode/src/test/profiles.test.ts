@@ -7,21 +7,44 @@ import { test } from 'node:test';
 import { AgentSettings, readDefaultAgent } from '../agentSettings';
 import {
   CWD_ENV,
+  codexBridgeArg,
   codexHttpArg,
   cwdHeader,
   isCopilotCommand,
+  launchContext,
   launchOf,
   LaunchContext,
   planLaunch,
+  withCodexBridge,
   withCodexHttp,
   withCodexPython,
   withCopilotHttp,
 } from '../launchPlan';
-import { answersHealth, CLAUDE_TAB_SETTINGS_FILE, claudeTabSettings, codexHttp, codexPython, copilotHooksFile, copilotHttp } from '../mcpHome';
+import {
+  answersHealth,
+  CLAUDE_TAB_SETTINGS_FILE,
+  claudeTabSettings,
+  codexBridgeOf,
+  codexHttp,
+  codexPython,
+  copilotHooksFile,
+  copilotHttp,
+} from '../mcpHome';
 import { findOnPath, isInstalled } from '../pathLookup';
 import { AGENTS_FILE, agentEntries, AgentProfile, BUILTIN_PROFILES, CODEX_TAB_ARGS, findProfile, profile } from '../profiles';
 import { BadRequest, checkEnv } from '../request';
-import { CONFIG_FILE, DETECTED_FILE, DetectedOri, parseDetected, SHARED_DEFAULTS, SharedSettings, userSettingValue, withSharedValue } from '../sharedSettings';
+import {
+  CONFIG_FILE,
+  DETECTED_FILE,
+  DetectedOri,
+  parseDetected,
+  readSharedSettings,
+  SHARED_DEFAULTS,
+  SharedSettings,
+  SharedTransport,
+  userSettingValue,
+  withSharedValue,
+} from '../sharedSettings';
 import { onWindows, tempDir } from './support';
 
 function fixture() {
@@ -279,14 +302,14 @@ test('shared settings default when config.json is missing or lacks the keys', ()
   assert.deepEqual(settings.shared(), SHARED_DEFAULTS);
   assert.deepEqual(settings.sharedFound(), {});
   write(CONFIG_FILE, '{"defaultAgent": "codex"}');
-  assert.deepEqual(settings.shared(), { tabRouting: 'project', terminal: 'auto', shell: 'auto', terminalWindow: 'last', launchVia: 'direct', closeAfterHandoff: true, allowResume: true, showOriAgents: false, showLmStudioAgents: false, showOllamaAgents: false, focusNewTabs: 'auto', claudeMod: 'on' });
+  assert.deepEqual(settings.shared(), { tabRouting: 'project', terminal: 'auto', shell: 'auto', terminalWindow: 'last', launchVia: 'direct', closeAfterHandoff: true, allowResume: true, showOriAgents: false, showLmStudioAgents: false, showOllamaAgents: false, focusNewTabs: 'auto', claudeMod: 'on', sharedTransport: 'pipe' });
   assert.deepEqual(warnings, []);
 });
 
 test('shared settings read the seven keys and drop invalid values', () => {
   const { settings, write, warnings } = fixture();
   write(CONFIG_FILE, '{"tabRouting": "caller", "terminal": "wezterm", "shell": "/opt/pwsh", "terminalWindow": "dedicated", "launchVia": "ori"}');
-  assert.deepEqual(settings.shared(), { tabRouting: 'caller', terminal: 'wezterm', shell: '/opt/pwsh', terminalWindow: 'dedicated', launchVia: 'ori', closeAfterHandoff: true, allowResume: true, showOriAgents: false, showLmStudioAgents: false, showOllamaAgents: false, focusNewTabs: 'auto', claudeMod: 'on' });
+  assert.deepEqual(settings.shared(), { tabRouting: 'caller', terminal: 'wezterm', shell: '/opt/pwsh', terminalWindow: 'dedicated', launchVia: 'ori', closeAfterHandoff: true, allowResume: true, showOriAgents: false, showLmStudioAgents: false, showOllamaAgents: false, focusNewTabs: 'auto', claudeMod: 'on', sharedTransport: 'pipe' });
   write(CONFIG_FILE, '{"tabRouting": "nowhere", "terminal": 3, "shell": " ", "terminalWindow": "", "launchVia": "both"}');
   assert.deepEqual(settings.sharedFound(), { shell: 'auto' });
   assert.deepEqual(settings.shared(), SHARED_DEFAULTS);
@@ -606,6 +629,24 @@ test('a launchVia value in config.json is read and survives writes to other keys
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(home, CONFIG_FILE), 'utf8')), { defaultAgent: 'codex', launchVia: 'ori', allowResume: false });
 });
 
+test('sharedTransport reads pipe or http and treats an absent key or any other value as pipe', () => {
+  assert.equal(SHARED_DEFAULTS.sharedTransport, 'pipe');
+  assert.deepEqual(readSharedSettings('{}'), {});
+  assert.deepEqual(readSharedSettings('{"sharedTransport": "pipe"}'), { sharedTransport: 'pipe' });
+  assert.deepEqual(readSharedSettings('{"sharedTransport": "http"}'), { sharedTransport: 'http' });
+  for (const junk of ['"HTTP"', '"tcp"', '""', 'true', '0', 'null', '["http"]']) {
+    assert.deepEqual(readSharedSettings(`{"sharedTransport": ${junk}}`), {}, junk);
+  }
+  const { settings, write } = fixture();
+  assert.equal(settings.shared().sharedTransport, 'pipe');
+  write(CONFIG_FILE, '{"sharedTransport": "http"}');
+  assert.equal(settings.shared().sharedTransport, 'http');
+  write(CONFIG_FILE, '{"sharedTransport": "junk"}');
+  assert.equal(settings.shared().sharedTransport, 'pipe');
+  write(CONFIG_FILE, 'broken');
+  assert.equal(settings.shared().sharedTransport, 'pipe');
+});
+
 test('closeAfterHandoff defaults to true, reads a boolean and drops other values', () => {
   const { settings, write } = fixture();
   assert.equal(settings.shared().closeAfterHandoff, true);
@@ -779,6 +820,91 @@ test('planLaunch gives a Codex tab the HTTP server argument when http is set and
   assert.deepEqual(planLaunch(claudeProfile, context({ http })).args, []);
 });
 
+function bridgeHome(options: { bridge?: boolean } = {}): string {
+  const home = httpHome();
+  if (options.bridge !== false) fs.writeFileSync(path.join(home, 'mcp', 'py', 'launch', 'bridge.py'), '');
+  return home;
+}
+
+test('a Codex tab gets the bridge entry with the arguments the Python side builds', () => {
+  const home = bridgeHome();
+  const http = codexHttp(home, onWindows, 'tab-1', 'codex')!;
+  const bridge = codexBridgeOf(http, onWindows)!;
+  const stub = path.join(home, 'mcp', 'py', 'launch', 'bridge.py');
+  assert.deepEqual(bridge, {
+    python: http.python,
+    bridge: onWindows ? stub.replace(/\\/g, '/') : stub,
+    port: 47828,
+    tab: 'tab-1',
+    agent: 'codex',
+    home,
+  });
+  assert.equal(
+    codexBridgeArg(bridge),
+    `mcp_servers.ide-agent-tabs={ command = '${http.python}', args = ['-I', '-S', '${bridge.bridge}', '--tab', 'tab-1', '--agent', 'codex', '--port', '47828', '--home', '${home}'], startup_timeout_sec = 30, tool_timeout_sec = 660 }`,
+  );
+  assert.equal(
+    codexBridgeArg({ python: '/p/python', bridge: '/h/mcp/py/launch/bridge.py', port: 47831, tab: 't-1', agent: 'codex-ollama', home: '/h' }),
+    "mcp_servers.ide-agent-tabs={ command = '/p/python', args = ['-I', '-S', '/h/mcp/py/launch/bridge.py', '--tab', 't-1', '--agent', 'codex-ollama', '--port', '47831', '--home', '/h'], startup_timeout_sec = 30, tool_timeout_sec = 660 }",
+  );
+  const swapped = withCodexBridge(CODEX_TAB_ARGS, bridge)!;
+  assert.deepEqual(swapped.filter((a, i) => a !== CODEX_TAB_ARGS[i]), [codexBridgeArg(bridge)]);
+  assert.equal(swapped.length, CODEX_TAB_ARGS.length);
+  assert.equal(withCodexBridge(CODEX_TAB_ARGS, undefined), undefined);
+  assert.equal(withCodexBridge(['--other'], bridge), undefined);
+});
+
+test('a Codex tab has no bridge without an HTTP entry, a bridge stub or a safe stub path', () => {
+  assert.equal(codexBridgeOf(undefined, onWindows), undefined);
+  const noStub = bridgeHome({ bridge: false });
+  assert.equal(codexBridgeOf(codexHttp(noStub, onWindows, 'tab-1', 'codex'), onWindows), undefined);
+  const http = codexHttp(bridgeHome(), onWindows, 'tab-1', 'codex')!;
+  assert.equal(codexBridgeOf({ ...http, home: `${http.home} x` }, onWindows), undefined);
+});
+
+test('planLaunch orders the Codex entries bridge, HTTP, then Python', () => {
+  const codex = BUILTIN_PROFILES[1]!;
+  const http = codexHttp(bridgeHome(), onWindows, 'tab-1', 'codex')!;
+  const bridge = codexBridgeOf(http, onWindows)!;
+  const python = ['/usr/bin/python3'];
+  const others = (args: string[]) => args.filter((_, i) => i !== 2);
+  const bridged = planLaunch(codex, context({ http, bridge, python }));
+  assert.equal(bridged.args[2], codexBridgeArg(bridge));
+  assert.deepEqual(others(bridged.args), others([...CODEX_TAB_ARGS]));
+  assert.equal(planLaunch(codex, context({ http, python })).args[2], codexHttpArg(http));
+  assert.match(planLaunch(codex, context({ bridge, python })).args[2]!, /command = '\/usr\/bin\/python3', args = \['-I'/);
+  assert.equal(planLaunch(codex, context({ bridge })).args[2], CODEX_TAB_ARGS[2]);
+  assert.deepEqual(planLaunch(claudeProfile, context({ http, bridge })).args, []);
+});
+
+test('launchContext builds the bridge only for the pipe setting and a bridge stub', () => {
+  const codex = BUILTIN_PROFILES[1]!;
+  const environment = { windows: onWindows, searchPath: '' };
+  const plan = (home: string, config?: string) => {
+    if (config !== undefined) fs.writeFileSync(path.join(home, CONFIG_FILE), config);
+    const ctx = launchContext(new AgentSettings(home, () => {}), codex, environment, { tab: 'tab-1' });
+    return { ctx, args: planLaunch(codex, ctx).args };
+  };
+  const piped = plan(bridgeHome());
+  assert.ok(piped.ctx.bridge);
+  assert.equal(piped.args[2], codexBridgeArg(piped.ctx.bridge));
+  assert.match(piped.args[2]!, /^mcp_servers\.ide-agent-tabs=\{ command = '[^']+', args = \['-I', '-S', '[^']+bridge\.py', '--tab', 'tab-1', '--agent', 'codex', /);
+  const explicit = plan(bridgeHome(), '{"sharedTransport": "pipe"}');
+  assert.equal(explicit.args[2], codexBridgeArg(explicit.ctx.bridge!));
+  const off = plan(bridgeHome(), '{"sharedTransport": "http"}');
+  assert.equal(off.ctx.bridge, undefined);
+  assert.equal(off.args[2], codexHttpArg(off.ctx.http!));
+  const noStub = plan(bridgeHome({ bridge: false }));
+  assert.equal(noStub.ctx.bridge, undefined);
+  assert.equal(noStub.args[2], codexHttpArg(noStub.ctx.http!));
+  const noHttp = plan(bridgeHome(), '{"sharedTransport": "pipe"}');
+  fs.rmSync(path.join(noHttp.ctx.http!.home, 'mcp', 'port.json'));
+  const stdio = plan(noHttp.ctx.http!.home);
+  assert.equal(stdio.ctx.http, undefined);
+  assert.equal(stdio.ctx.bridge, undefined);
+  assert.match(stdio.args[2]!, /^mcp_servers\.ide-agent-tabs=\{ command = '[^']+', args = \['-I', '-S', '-c', '''/);
+});
+
 test('a Claude Code tab gets the tab settings file after its profile arguments', () => {
   const home = tempDir('iat-claude-');
   const settings = path.join(home, 'mcp', CLAUDE_TAB_SETTINGS_FILE);
@@ -886,13 +1012,20 @@ test('the Claude settings merge logs a settings value it cannot read or write an
   assert.deepEqual(planLaunch(claude, { ...context({ ori: null, claudeSettings: settings }), args: ['--settings', broken] }).args, ['--settings', broken]);
 });
 
-function copilotHome(options: { port?: number | null; configPort?: number | null; prefix?: string; hooks?: boolean } = {}): string {
+function copilotHome(
+  options: { port?: number | null; configPort?: number | null; prefix?: string; hooks?: boolean; bridgePort?: string | number | null } = {},
+): string {
   const home = tempDir(options.prefix ?? 'iat-copilot-');
   fs.mkdirSync(path.join(home, 'mcp'));
   if (options.port !== null) fs.writeFileSync(path.join(home, 'mcp', 'port.json'), JSON.stringify({ port: options.port ?? 47951 }));
   if (options.configPort !== null) {
     const entry = { type: 'http', url: `http://127.0.0.1:${options.configPort ?? 47951}/mcp`, headers: {}, tools: ['*'] };
     fs.writeFileSync(path.join(home, 'mcp', 'copilot-http.json'), JSON.stringify({ mcpServers: { 'ide-agent-tabs': entry } }));
+  }
+  if (options.bridgePort !== undefined && options.bridgePort !== null) {
+    const args = ['-I', '-S', '/h/mcp/py/launch/bridge.py', '--port', options.bridgePort, '--home', '/h', '--cwd-from', 'IDE_AGENT_TABS_CWD'];
+    const entry = { type: 'local', command: '/p/python', args, env: {}, tools: ['*'] };
+    fs.writeFileSync(path.join(home, 'mcp', 'copilot-bridge.json'), JSON.stringify({ mcpServers: { 'ide-agent-tabs': entry } }));
   }
   if (options.hooks !== false) {
     const hooks = hooksOf(home);
@@ -906,8 +1039,12 @@ function hooksOf(home: string): string {
   return copilotHooksFile({}, path.join(home, 'user'));
 }
 
-function copilotTab(home: string, answers: (port: number) => Promise<boolean>) {
-  return copilotHttp(home, onWindows, hooksOf(home), answers);
+function copilotTab(home: string, answers: (port: number) => Promise<boolean>, transport?: SharedTransport) {
+  return copilotHttp(home, onWindows, hooksOf(home), answers, transport);
+}
+
+function slashed(file: string): string {
+  return onWindows ? file.replace(/\\/g, '/') : file;
 }
 
 test('a Copilot tab uses the shared server when the port, the config and a running server agree', async () => {
@@ -917,6 +1054,45 @@ test('a Copilot tab uses the shared server when the port, the config and a runni
   const file = path.join(home, 'mcp', 'copilot-http.json');
   assert.deepEqual(http, { config: onWindows ? file.replace(/\\/g, '/') : file, port: 47951 });
   assert.deepEqual(asked, [47951]);
+});
+
+test('a Copilot tab uses the bridge file when the setting is pipe and the file names the port', async () => {
+  const yes = async () => true;
+  const http = (home: string) => slashed(path.join(home, 'mcp', 'copilot-http.json'));
+  const bridge = (home: string) => slashed(path.join(home, 'mcp', 'copilot-bridge.json'));
+  const home = copilotHome({ bridgePort: '47951' });
+  assert.deepEqual(await copilotTab(home, yes), { config: bridge(home), port: 47951 });
+  assert.deepEqual(await copilotTab(home, yes, 'pipe'), { config: bridge(home), port: 47951 });
+  assert.deepEqual(await copilotTab(home, yes, 'http'), { config: http(home), port: 47951 });
+  const mismatch = copilotHome({ bridgePort: '47952' });
+  assert.deepEqual(await copilotTab(mismatch, yes), { config: http(mismatch), port: 47951 });
+  const missing = copilotHome();
+  assert.deepEqual(await copilotTab(missing, yes), { config: http(missing), port: 47951 });
+  for (const junk of ['47951x', '', ' 47951', '047951x', 47951]) {
+    const odd = copilotHome({ bridgePort: junk });
+    assert.deepEqual(await copilotTab(odd, yes), { config: http(odd), port: 47951 }, String(junk));
+  }
+  const bridgeOnly = copilotHome({ bridgePort: '47951', configPort: null });
+  assert.deepEqual(await copilotTab(bridgeOnly, yes), { config: bridge(bridgeOnly), port: 47951 });
+  assert.equal(await copilotTab(bridgeOnly, yes, 'http'), undefined);
+  const spaced = copilotHome({ bridgePort: '47951', prefix: 'iat-copilot sp ace-' });
+  assert.equal(await copilotTab(spaced, yes), undefined);
+});
+
+test('the bridge file still needs the hooks file, a port and a running server', async () => {
+  const asked: number[] = [];
+  const answers = async (port: number) => (asked.push(port), true);
+  assert.equal(await copilotTab(copilotHome({ bridgePort: '47951', hooks: false }), answers), undefined);
+  assert.equal(await copilotTab(copilotHome({ bridgePort: '47951', port: null }), answers), undefined);
+  assert.deepEqual(asked, []);
+  assert.equal(await copilotTab(copilotHome({ bridgePort: '47951' }), async () => false), undefined);
+});
+
+test('planLaunch passes the bridge file to a Copilot tab like the HTTP file', () => {
+  const bridge = { config: 'C:/h/mcp/copilot-bridge.json', port: 47951 };
+  const launch = planLaunch(copilotProfile, context({ copilot: bridge, cwd: '/w', prompt: 'hi' }));
+  assert.deepEqual(launch.args, ['--additional-mcp-config', '@C:/h/mcp/copilot-bridge.json', '-i']);
+  assert.deepEqual(launch.env, { [CWD_ENV]: '/w' });
 });
 
 test('a Copilot tab stays on the stdio server without a server, a port, a matching config or a safe path', async () => {

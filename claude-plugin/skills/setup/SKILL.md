@@ -303,7 +303,7 @@ config and would open a console window each time it starts the server.
    `HERMES_HOME` for Hermes, to `~/.qwen/settings.json` for Qwen Code, and as a plugin in
    `~/.agents/plugins/ide-agent-tabs/` for Goose. For Antigravity CLI, it also adds allow rules to
    `permissions.allow` in `~/.gemini/antigravity-cli/settings.json` for the tools that read or message, so
-   the agent doesn't ask before each of those calls. `open_tab`, `close_tab`, `handoff` and the `jev_`
+   the agent doesn't ask before each of those calls. `open_tab`, `close_tab`, `close_window`, `handoff` and the `jev_`
    tools still ask. For Codex, it sets `env_vars` and
    `tool_timeout_sec` in the server's table in `~/.codex/config.toml`; it adds no hooks and leaves
    `~/.codex/hooks.json` alone. The script keeps every other entry in the other files, and saves each
@@ -377,6 +377,7 @@ handoff. An explicit request always wins: an `open_tab` call that names `ide`, a
 | Close the old tab after a handoff | `closeAfterHandoff` | `true`, `false` | `true` |
 | Allow resuming closed sessions | `allowResume` | `true`, `false` | `true` |
 | Use the Claude Code mod (in-process messaging) | `claudeMod` | `on`, `off` | `on` |
+| Shared transport (Claude Code, Codex tabs and Copilot CLI tabs) | `sharedTransport` | `pipe`, `http` | `pipe` |
 
 - Show Ori agents: With `true`, the agent menus and `list_agents` list an entry such as
   **Claude Code - Ori** (`ori:claude`) under each agent Ori can launch, so the user picks per tab.

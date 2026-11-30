@@ -62,7 +62,7 @@ class ServerCopy(unittest.TestCase):
                 "mcp_server.py",
             ],
         )
-        self.assertEqual(sorted(os.listdir(os.path.join(folder, "launch"))), ["agent_hook.py", "headers.py", "mcp_server.py"])
+        self.assertEqual(sorted(os.listdir(os.path.join(folder, "launch"))), ["agent_hook.py", "bridge.py", "headers.py", "mcp_server.py"])
         self.assertEqual(read_current(home), {"build": build, "version": "0.9.0"})
         self.assertIsNone(refresh_server_copy(source, home), "an unchanged source copies nothing")
 

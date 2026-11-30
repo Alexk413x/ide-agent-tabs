@@ -475,13 +475,14 @@ class AgentProfilesTest : SettingsFixture("cst-agents") {
         assertTrue(plan.args[2].contains("command = '/usr/bin/python3', args = ['-I'"))
     }
 
-    private fun httpHome(port: Int? = 47828, stub: Boolean = true, python: Path? = null, prefix: String = "cst-http"): Path {
+    private fun httpHome(port: Int? = 47828, stub: Boolean = true, python: Path? = null, prefix: String = "cst-http", bridge: Boolean = true): Path {
         val dir = temp.create(prefix)
         val mcp = Files.createDirectories(dir.resolve("mcp"))
         val interpreter = python ?: dir.resolve("python.exe").also { Files.writeString(it, "") }
         Files.writeString(mcp.resolve("python.json"), JsonParser.parseString("{}").asJsonObject.apply { addProperty("python", interpreter.toString()) }.toString())
         if (port != null) Files.writeString(mcp.resolve("port.json"), """{"port": $port}""")
         if (stub) Files.writeString(Files.createDirectories(mcp.resolve("py").resolve("launch")).resolve("headers.py"), "")
+        if (bridge) Files.writeString(Files.createDirectories(mcp.resolve("py").resolve("launch")).resolve("bridge.py"), "")
         return dir
     }
 
@@ -545,6 +546,69 @@ class AgentProfilesTest : SettingsFixture("cst-agents") {
         assertEquals(emptyList<String>(), planLaunch(claude, LaunchContext(http = http)).args)
     }
 
+    @Test
+    fun `a Codex tab runs the bridge when the setting is pipe and the stub is recorded`() {
+        val dir = httpHome(port = 47831)
+        val http = codexHttp(dir, IS_WINDOWS, "tab-1", "codex")!!
+        val stub = dir.resolve("mcp").resolve("py").resolve("launch").resolve("bridge.py").toString().replace('\\', '/')
+        val bridge = codexBridge(dir, IS_WINDOWS, http, SharedTransport.PIPE)!!
+        assertEquals(CodexBridge(http.python, stub, 47831, "tab-1", "codex", dir.toString()), bridge)
+        assertEquals(
+            "mcp_servers.ide-agent-tabs={ command = '${http.python}', args = ['-I', '-S', '$stub', '--tab', 'tab-1', '--agent', 'codex', " +
+                "'--port', '47831', '--home', '$dir'], startup_timeout_sec = 30, tool_timeout_sec = 660 }",
+            codexBridgeArg(bridge),
+        )
+        assertFalse(Regex("[\"%!\\n]").containsMatchIn(codexBridgeArg(bridge)))
+    }
+
+    @Test
+    fun `a Codex tab gets no bridge without the setting, the stub or an HTTP entry`() {
+        val dir = httpHome()
+        val http = codexHttp(dir, IS_WINDOWS, "tab-1", "codex")!!
+        assertNull(codexBridge(dir, IS_WINDOWS, http, SharedTransport.HTTP))
+        assertNull(codexBridge(dir, IS_WINDOWS, null, SharedTransport.PIPE))
+        val bare = httpHome(bridge = false)
+        assertNull(codexBridge(bare, IS_WINDOWS, codexHttp(bare, IS_WINDOWS, "tab-1", "codex"), SharedTransport.PIPE))
+    }
+
+    @Test
+    fun `withCodexBridge changes only the server argument`() {
+        val dir = httpHome()
+        val bridge = codexBridge(dir, IS_WINDOWS, codexHttp(dir, IS_WINDOWS, "tab-1", "codex-ollama"), SharedTransport.PIPE)!!
+        val swapped = withCodexBridge(CODEX_TAB_ARGS, bridge)!!
+        assertEquals(CODEX_TAB_ARGS.size, swapped.size)
+        assertEquals(listOf(codexBridgeArg(bridge)), swapped.filterIndexed { i, arg -> arg != CODEX_TAB_ARGS[i] })
+        assertEquals(codexBridgeArg(bridge), swapped[2])
+        assertNull(withCodexBridge(CODEX_TAB_ARGS, null))
+        assertNull(withCodexBridge(listOf("--other"), bridge))
+    }
+
+    @Test
+    fun `planLaunch gives a Codex tab the bridge, then the HTTP entry, then the stdio entry`() {
+        val codex = BUILTIN_PROFILES.first { it.name == "codex" }
+        val dir = httpHome()
+        val http = codexHttp(dir, IS_WINDOWS, "tab-1", "codex")!!
+        val bridge = codexBridge(dir, IS_WINDOWS, http, SharedTransport.PIPE)!!
+        val python = listOf("/usr/bin/python3")
+        fun server(context: LaunchContext) = planLaunch(codex, context).args[2]
+
+        assertEquals(codexBridgeArg(bridge), server(LaunchContext(http = http, bridge = bridge, python = python)))
+        val bridged = planLaunch(codex, LaunchContext(http = http, bridge = bridge, python = python)).args
+        assertEquals(CODEX_TAB_ARGS.filterIndexed { i, _ -> i != 2 }, bridged.filterIndexed { i, _ -> i != 2 })
+
+        val off = codexBridge(dir, IS_WINDOWS, http, SharedTransport.HTTP)
+        assertEquals(codexHttpArg(http), server(LaunchContext(http = http, bridge = off, python = python)))
+        val bare = httpHome(bridge = false)
+        val bareHttp = codexHttp(bare, IS_WINDOWS, "tab-1", "codex")!!
+        val noStub = codexBridge(bare, IS_WINDOWS, bareHttp, SharedTransport.PIPE)
+        assertEquals(codexHttpArg(bareHttp), server(LaunchContext(http = bareHttp, bridge = noStub, python = python)))
+
+        assertTrue(server(LaunchContext(bridge = bridge, python = python)).contains("command = '/usr/bin/python3', args = ['-I'"))
+        assertEquals(CODEX_TAB_ARGS, planLaunch(codex, LaunchContext(bridge = bridge)).args)
+        val claude = BUILTIN_PROFILES.first { it.name == "claude" }
+        assertEquals(emptyList<String>(), planLaunch(claude, LaunchContext(http = http, bridge = bridge)).args)
+    }
+
     private fun hooksOf(dir: Path): File = copilotHooksFile(null, dir.resolve("user").toString())
 
     private fun copilotHome(
@@ -552,6 +616,7 @@ class AgentProfilesTest : SettingsFixture("cst-agents") {
         configPort: Int? = 47951,
         prefix: String = "cst-copilot",
         hooks: Boolean = true,
+        bridgePort: Int? = null,
     ): Path {
         val dir = temp.create(prefix)
         if (hooks) {
@@ -564,6 +629,11 @@ class AgentProfilesTest : SettingsFixture("cst-agents") {
         if (configPort != null) {
             val entry = """{"type": "http", "url": "http://127.0.0.1:$configPort/mcp", "headers": {}, "tools": ["*"]}"""
             Files.writeString(mcp.resolve("copilot-http.json"), """{"mcpServers": {"ide-agent-tabs": $entry}}""")
+        }
+        if (bridgePort != null) {
+            val args = """["-I", "-S", "/h/mcp/py/launch/bridge.py", "--port", "$bridgePort", "--home", "/h", "--cwd-from", "IDE_AGENT_TABS_CWD"]"""
+            val entry = """{"type": "local", "command": "/h/python", "args": $args, "env": {}, "tools": ["*"]}"""
+            Files.writeString(mcp.resolve("copilot-bridge.json"), """{"mcpServers": {"ide-agent-tabs": $entry}}""")
         }
         return dir
     }
@@ -586,6 +656,41 @@ class AgentProfilesTest : SettingsFixture("cst-agents") {
         assertNull(tab(copilotHome(configPort = null)) { true })
         assertNull(tab(copilotHome(configPort = 47952)) { true })
         assertNull(tab(copilotHome(prefix = "cst-copilot sp ace")) { true })
+    }
+
+    @Test
+    fun `a Copilot tab uses the bridge file when the setting is pipe and its port matches`() {
+        fun path(dir: Path, name: String) = dir.resolve("mcp").resolve(name).toString().let { if (IS_WINDOWS) it.replace('\\', '/') else it }
+        fun config(dir: Path, transport: SharedTransport = SharedTransport.PIPE) = copilotHttp(dir, IS_WINDOWS, hooksOf(dir), transport) { true }
+
+        val matching = copilotHome(bridgePort = 47951)
+        assertEquals(CopilotHttp(path(matching, "copilot-bridge.json"), 47951), config(matching))
+        assertEquals(CopilotHttp(path(matching, "copilot-http.json"), 47951), config(matching, SharedTransport.HTTP))
+        val bridgeOnly = copilotHome(configPort = null, bridgePort = 47951)
+        assertEquals(CopilotHttp(path(bridgeOnly, "copilot-bridge.json"), 47951), config(bridgeOnly))
+
+        val mismatched = copilotHome(bridgePort = 47952)
+        assertEquals(CopilotHttp(path(mismatched, "copilot-http.json"), 47951), config(mismatched))
+        assertNull(config(copilotHome(configPort = null, bridgePort = 47952)))
+
+        val missing = copilotHome()
+        assertEquals(CopilotHttp(path(missing, "copilot-http.json"), 47951), config(missing))
+
+        val unreadable = copilotHome(bridgePort = 47951)
+        for (text in listOf("not json", """{"mcpServers": {}}""", """{"mcpServers": {"ide-agent-tabs": {"args": ["--port"]}}}""", """{"mcpServers": {"ide-agent-tabs": {"args": ["--port", "x47951"]}}}""")) {
+            Files.writeString(unreadable.resolve("mcp").resolve("copilot-bridge.json"), text)
+            assertEquals(text, CopilotHttp(path(unreadable, "copilot-http.json"), 47951), config(unreadable))
+        }
+    }
+
+    @Test
+    fun `the hooks file and the health check gate a Copilot tab on the bridge file too`() {
+        val dir = copilotHome(bridgePort = 47951)
+        assertNull(copilotHttp(dir, IS_WINDOWS, hooksOf(dir)) { false })
+        val bare = copilotHome(hooks = false, bridgePort = 47951)
+        assertNull(copilotHttp(bare, IS_WINDOWS, hooksOf(bare)) { true })
+        val noPort = copilotHome(port = null, bridgePort = 47951)
+        assertNull(copilotHttp(noPort, IS_WINDOWS, hooksOf(noPort)) { true })
     }
 
     @Test
@@ -641,6 +746,8 @@ class AgentProfilesTest : SettingsFixture("cst-agents") {
         listOf("copilot", "COPILOT.CMD", "C:\\npm\\copilot.ps1", "/usr/local/bin/copilot").forEach { assertTrue(it, isCopilotCommand(it)) }
         listOf("codex", "copilot-x", "notcopilot").forEach { assertFalse(it, isCopilotCommand(it)) }
         assertEquals(listOf("--additional-mcp-config", "@C:/h/mcp/copilot-http.json") to emptyMap<String, String>(), withCopilotHttp("copilot", emptyList(), emptyMap(), http, null))
+        val bridge = CopilotHttp("C:/h/mcp/copilot-bridge.json", 47951)
+        assertEquals(listOf("--additional-mcp-config", "@C:/h/mcp/copilot-bridge.json") to mapOf(CWD_ENV to "/w"), withCopilotHttp("copilot", emptyList(), emptyMap(), bridge, "/w"))
     }
 
     @Test

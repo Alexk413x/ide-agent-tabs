@@ -3,12 +3,26 @@
 Each entry names the Claude Code plugin version (`claude-plugin/.claude-plugin/plugin.json`) and the
 bundled IDE versions when they change. Tags are `ide-agent-tabs--v<version>`.
 
-## Unreleased
+## 0.14.7
 
-These changes ship with the next plugin version, with VS Code 0.1.39. JetBrains is unchanged (0.4.20).
+Plugin and MCP server 0.14.7, with VS Code 0.1.39 and JetBrains 0.4.21.
 
 ### Added
 
+- A local endpoint and a stdio bridge. The shared server opens a Unix socket (Linux, macOS) or a named pipe
+  with a fixed pool of 64 instances (Windows), and a bridge relays an agent's MCP stream to the server over it.
+  The bridge falls back to loopback when the endpoint fails or the pool is busy. Claude Code sessions, Codex
+  tabs (in a terminal, in VS Code and in JetBrains) and Copilot CLI tabs use the bridge. It is on by default.
+  `"sharedTransport": "http"` in `config.json` turns it off: the server then opens no endpoint, tabs get their
+  HTTP entries, and a Claude Code session's bridge relays over loopback. An absent key or an unknown value
+  means `"pipe"`. The server reads the setting when it starts, and the VS Code and JetBrains extensions read it
+  from `config.json` and have no control for it. A Copilot CLI tab connects through
+  `~/.ide-agent-tabs/mcp/copilot-bridge.json`, which the server writes beside `copilot-http.json`. On Linux
+  and macOS the server reads the connecting process's pid from the kernel and binds it to that process's
+  start time, and it drops a request from a process that has exited. On Windows the pipe reports the pid of
+  the process that opened it, which the server treats as a strong hint, not proof. Antigravity CLI,
+  OpenCode, Grok Build, Pi, Hermes, Qwen Code, Goose, and Codex or Copilot CLI sessions registered outside a
+  tab keep their own stdio server and never connect to the shared server.
 - The WSL link. The Agent Tabs server in a WSL distribution links to the server on its Windows host, so WSL
   sessions use the host's hub with no setup inside WSL. WSL and Windows sessions on one machine list and
   message each other, WSL sessions list and message sessions on the other hub members, and the other
@@ -45,6 +59,19 @@ These changes ship with the next plugin version, with VS Code 0.1.39. JetBrains 
   that IDE already has exactly that folder open, the tab opens there and `note` says so, because editors focus
   that window instead of opening a second one. A remote open with `host` refuses `newWindow`. Without
   `newWindow`, `open_tab` never starts a second window of an IDE that runs.
+- `close_window` closes the VS Code or JetBrains window that has a folder open, only when no agent tab is
+  left in it; a window that still holds agent tabs stays open and the error says how many. `close_tab` takes
+  `closeWindow: true` to close the tab's window as well once its last agent tab is gone. A terminal window
+  closes by itself with its last tab, so `close_window` leaves terminals alone. An IDE plugin from 0.14.6 or
+  earlier keeps the window open and the reply says to update it. Only local sessions can call `close_window`.
+
+### Changed
+
+- The Claude Code server entry is a stdio command, `mcp/launch/agent-bridge --port <server_port>`, in place of
+  an HTTP entry with a headers helper. Each Claude Code session runs one bridge process, about 21 MB resident
+  and 9 MB private on Linux, and about 21 MB working set and 12 MB private on Windows, plus `cmd.exe` and
+  `py.exe` in front of it. A tool that copies the old HTTP entry into another session needs an update, because
+  the entry has no URL or headers helper to copy. `headers.py` stays for a Codex tab's HTTP entry.
 
 ### Fixed
 
@@ -82,6 +109,10 @@ These changes ship with the next plugin version, with VS Code 0.1.39. JetBrains 
   rename. A guest names its host `windows-host-2` and so on when the shorter names are taken.
 - A WSL guest that said goodbye or stopped polling frees its place, so new guests can link after eight
   have come and gone.
+- On Windows, finding the process that holds a shared-server connection is faster when many sessions call at
+  once. The server reads the connection table of the client's address family first, compares rows without
+  building them, and lets lookups that wait for one table read share the next one. A lookup never uses a read
+  that began before it. With 40 lookups at once, 1,000 lookups took 0.73 s against 4.75 s before.
 
 ### Security
 
@@ -130,15 +161,6 @@ Plugin and MCP server 0.14.6, with VS Code 0.1.38. JetBrains is unchanged (0.4.2
 
 - `/health` reports the shared server's build. `net status` prints `shared server:` and
   `shared server build:`, and says when the build differs from the installed one.
-
-## Unreleased
-
-Bundled VS Code package 0.1.38. These changes ship with the next plugin version.
-
-### Fixed
-
-- The status bar tooltip shows the agent icons in a remote window (WSL, SSH, Dev Container). The
-  tooltip uses Markdown images, whose paths the editor converts to remote paths.
 
 ## 0.14.5
 

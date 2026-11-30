@@ -159,9 +159,68 @@ def codex_http(home: str, windows: bool, tab: str, agent: str) -> CodexHttp | No
     return CodexHttp(python, headers, port, tab, agent, home)
 
 
+class CodexBridge(NamedTuple):
+    python: str
+    bridge: str
+    port: int
+    tab: str
+    agent: str
+    home: str
+
+
+def codex_bridge_arg(bridge: CodexBridge) -> str:
+    args = ", ".join(
+        f"'{a}'"
+        for a in (
+            "-I",
+            "-S",
+            bridge.bridge,
+            "--tab",
+            bridge.tab,
+            "--agent",
+            bridge.agent,
+            "--port",
+            str(bridge.port),
+            "--home",
+            bridge.home,
+        )
+    )
+    return (
+        f"mcp_servers.ide-agent-tabs={{ command = '{bridge.python}', args = [{args}], startup_timeout_sec = 30, tool_timeout_sec = 660 }}"
+    )
+
+
+def with_codex_bridge(args: Sequence[str], bridge: CodexBridge | None) -> tuple[str, ...] | None:
+    if bridge is None or CODEX_SERVER_ARG not in args:
+        return None
+    arg = codex_bridge_arg(bridge)
+    return tuple(arg if a == CODEX_SERVER_ARG else a for a in args)
+
+
+def codex_bridge(http: CodexHttp | None, windows: bool) -> CodexBridge | None:
+    from .server_copy import bridge_copy_path
+
+    if http is None:
+        return None
+    stub = bridge_copy_path(http.home, "win32" if windows else "linux")
+    if _HTTP_SAFE.match(stub) is None or not os.path.isfile(stub):
+        return None
+    return CodexBridge(http.python, stub, http.port, http.tab, http.agent, http.home)
+
+
 class CopilotHttp(NamedTuple):
     config: str
     port: int
+
+
+def copilot_bridge_paths(home: str, windows: bool) -> tuple[str, str] | None:
+    from .server_copy import bridge_copy_path
+
+    python = recorded_python(home, windows)
+    stub = bridge_copy_path(home, "win32" if windows else "linux")
+    if python is None or not os.path.isfile(stub) or any(_HTTP_SAFE.match(p) is None for p in (python, stub, home)):
+        return None
+    return python, stub
 
 
 COPILOT_HEALTH_TIMEOUT_MS = 500
@@ -180,12 +239,28 @@ def cwd_header(cwd: str) -> str:
     return quote(cwd, safe="/: \\", errors="surrogatepass")
 
 
-def copilot_http(home: str, windows: bool, hooks_file: str, answers: Callable[[int], bool] | None = None) -> CopilotHttp | None:
-    from .server_copy import copilot_config_path, copilot_config_port, read_port
+def copilot_http(
+    home: str, windows: bool, hooks_file: str, answers: Callable[[int], bool] | None = None, pipe: bool = False
+) -> CopilotHttp | None:
+    from .server_copy import (
+        copilot_bridge_config_path,
+        copilot_bridge_config_port,
+        copilot_config_path,
+        copilot_config_port,
+        read_port,
+    )
 
     port = read_port(home)
-    config = copilot_config_path(home, "win32" if windows else "linux")
-    if port is None or copilot_config_port(home) != port or _HTTP_SAFE.match(config) is None or not os.path.isfile(hooks_file):
+    if port is None or not os.path.isfile(hooks_file):
+        return None
+    platform = "win32" if windows else "linux"
+    bridge = copilot_bridge_config_path(home, platform)
+    http = copilot_config_path(home, platform)
+    if pipe and copilot_bridge_config_port(home) == port and _HTTP_SAFE.match(bridge) is not None:
+        config = bridge
+    elif copilot_config_port(home) == port and _HTTP_SAFE.match(http) is not None:
+        config = http
+    else:
         return None
     from .shared.client import answers_health
 
@@ -496,6 +571,7 @@ class TerminalSettings(NamedTuple):
     tab_routing: str = "project"
     terminal_window: str = "last"
     launch_via: str = "direct"
+    shared_transport: str = "pipe"
     focus_new_tabs: str = "auto"
     claude_mod: str = "on"
     allow_resume: bool = True
@@ -539,21 +615,23 @@ def _seconds(config: dict[str, Any], key: str, fallback: float, maximum: float, 
     return fallback
 
 
-def _choice(config: dict[str, Any], key: str, values: tuple[str, ...], warnings: list[str]) -> str:
+def _choice(config: dict[str, Any], key: str, values: tuple[str, ...], warnings: list[str], default: str | None = None) -> str:
+    fallback = default or values[0]
     value = config.get(key)
     if value is None:
-        return values[0]
+        return fallback
     if isinstance(value, str) and value in values:
         return value
     listed = " or ".join(f'"{v}"' for v in values)
     warnings.append(f"Ignoring {key} in {CONFIG_FILE}: it must be {listed}")
-    return values[0]
+    return fallback
 
 
 def read_terminal_settings(config: dict[str, Any], warnings: list[str]) -> TerminalSettings:
     tab_routing = _choice(config, "tabRouting", ("project", "caller"), warnings)
     terminal_window = _choice(config, "terminalWindow", ("last", "dedicated"), warnings)
     launch_via = _choice(config, "launchVia", ("direct", "ori"), warnings)
+    shared_transport = _choice(config, "sharedTransport", ("http", "pipe"), warnings, default="pipe")
     focus_new_tabs = _choice(config, "focusNewTabs", ("auto", "always", "never"), warnings)
     claude_mod = _choice(config, "claudeMod", ("on", "off"), warnings)
     allow_resume = _flag(config, ALLOW_RESUME_KEY, True, warnings)
@@ -597,6 +675,7 @@ def read_terminal_settings(config: dict[str, Any], warnings: list[str]) -> Termi
         tab_routing=tab_routing,
         terminal_window=terminal_window,
         launch_via=launch_via,
+        shared_transport=shared_transport,
         focus_new_tabs=focus_new_tabs,
         claude_mod=claude_mod,
         allow_resume=allow_resume,

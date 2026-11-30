@@ -228,6 +228,14 @@ so a session can close its own tab when it finishes. `IDE_AGENT_TABS_AGENT` hold
 After a plugin update or reload without an IDE restart, the plugin finds its open tabs again by their
 `IDE_AGENT_TABS_ID`, so you can still list, close and type into them.
 
+Add `"closeWindow": true` to also close the tab's project window when no agent tab is left in it. The
+reply's `window` is `closing`, or `kept` with `tabsLeft`.
+
+### Close window
+
+`POST {"path": "<project folder>"}` to `close-window`. The plugin closes that project's window only
+when it holds no agent tab, and answers 409 when it does. The IDE may ask to save changed files.
+
 ### Input
 
 `POST {"id": "<tab id>", "text": "<one line>"}` to `input`. The plugin types `text` into the tab's
@@ -259,9 +267,9 @@ in the last focused window.
 | 400 | Bad body, relative path, missing folder, missing `id`, unknown `agent`, or bad `text` for `input`. |
 | 401 | Missing or wrong token. |
 | 403 | The request came from outside this computer, or carried an `Origin` or `Referer` header. |
-| 404 | `close`, `input`: no open tab has that id. Also the IDE's reply to a browser-like request. |
+| 404 | `close`, `input`: no open tab has that id. `close-window`: no open project at that path. Also the IDE's reply to a browser-like request. |
 | 405 | The method wasn't `POST`. |
-| 409 | `open`: no project is open. |
+| 409 | `open`: no project is open. `close-window`: the project still holds agent tabs. |
 | 415 | `Content-Type` wasn't `application/json`. |
 | 503 | The IDE didn't respond within 10 seconds, usually because a dialog is open. Nothing happens later. |
 

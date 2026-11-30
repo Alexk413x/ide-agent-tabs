@@ -682,15 +682,20 @@ class Handler(socketserver.StreamRequestHandler):
             if not isinstance(params.get("name"), str):
                 raise RpcError(INVALID_PARAMS, "tools/call needs a tool name")
             cancel = threading.Event()
-            sock = cast(socket.socket, self.connection)
             identity = self.identity()
-            self.front.drops.watch(sock, cancel)
+            self.watch_drop(cancel)
             try:
                 with connection_owner(lambda: self.connection_pid(identity.pid)):
                     return deps.call(identity, params, cancel)
             finally:
-                self.front.drops.unwatch(sock)
+                self.unwatch_drop()
         return None
+
+    def watch_drop(self, cancel: threading.Event) -> None:
+        self.front.drops.watch(cast(socket.socket, self.connection), cancel)
+
+    def unwatch_drop(self) -> None:
+        self.front.drops.unwatch(cast(socket.socket, self.connection))
 
 
 def bind(port: int) -> socket.socket:
