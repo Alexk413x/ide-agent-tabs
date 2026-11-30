@@ -13,6 +13,7 @@ import {
   readSharedSettings,
   SHARED_DEFAULTS,
   SharedSettings,
+  SharedValue,
   SyncedSetting,
   withSharedValue,
 } from './sharedSettings';
@@ -22,12 +23,6 @@ export const DEFAULT_AGENT = 'claude';
 export function readDefaultAgent(text: string): string | undefined {
   const value = parseObject(text, CONFIG_FILE).defaultAgent;
   return typeof value === 'string' ? value : undefined;
-}
-
-function withDefaultAgent(existing: string | undefined, name: string): string {
-  return editConfig(existing, root => {
-    root.defaultAgent = name;
-  });
 }
 
 type Stamp = string | undefined;
@@ -68,17 +63,15 @@ export class AgentSettings {
     }
   });
 
-  private readonly defaultCache = new StampCache<string | undefined>(current => {
-    if (current === undefined) return undefined;
+  private readonly configCache = new StampCache<{ defaultAgent: string | undefined; shared: SharedSettings }>(() => {
+    const text = readText(this.configFile);
     try {
-      return readDefaultAgent(fs.readFileSync(this.configFile, 'utf8'));
+      if (text !== undefined) return { defaultAgent: readDefaultAgent(text), shared: { ...SHARED_DEFAULTS, ...readSharedSettings(text) } };
     } catch (e) {
       this.warn(`Ignoring ${this.configFile}: ${(e as Error).message}`);
-      return undefined;
     }
+    return { defaultAgent: undefined, shared: { ...SHARED_DEFAULTS } };
   });
-
-  private readonly sharedCache = new StampCache<SharedSettings>(() => ({ ...SHARED_DEFAULTS, ...this.sharedFound() }));
 
   private detectedFailure?: string;
 
@@ -117,13 +110,17 @@ export class AgentSettings {
 
   setDefaultAgent(name: string): void {
     try {
-      this.rewriteConfig(existing => withDefaultAgent(existing, name));
+      this.rewriteConfig(existing =>
+        editConfig(existing, root => {
+          root.defaultAgent = name;
+        }),
+      );
     } catch (e) {
       this.warn(`Could not save the default agent to ${this.configFile}: ${(e as Error).message}`);
     }
   }
 
-  setShared(key: SyncedSetting, value: string | boolean): boolean {
+  setShared(key: SyncedSetting, value: SharedValue): boolean {
     try {
       this.rewriteConfig(existing => withSharedValue(existing, key, value));
       return true;
@@ -145,7 +142,7 @@ export class AgentSettings {
   }
 
   shared(): SharedSettings {
-    return { ...this.sharedCache.get(this.configFile) };
+    return { ...this.configCache.get(this.configFile).shared };
   }
 
   detected(): Detected {
@@ -158,11 +155,11 @@ export class AgentSettings {
       const failure = `Ignoring ${file}: ${(e as Error).message}`;
       if (!isMissing(e) && failure !== this.detectedFailure) this.warn(failure);
       this.detectedFailure = failure;
-      return { terminals: [], shells: [], ori: null };
+      return { terminals: [], shells: [], ori: null, rexHosts: [] };
     }
   }
 
   sharedDefault(): string | undefined {
-    return this.defaultCache.get(this.configFile);
+    return this.configCache.get(this.configFile).defaultAgent;
   }
 }

@@ -6,6 +6,8 @@ import { isFile } from './files';
 import {
   CLAUDE_TAB_SETTINGS_FILE,
   claudeTabSettingsOf,
+  CodexBridge,
+  codexBridgeOf,
   CodexHttp,
   codexHttpOf,
   codexPythonOf,
@@ -37,6 +39,7 @@ export interface LaunchContext {
   searchPath: string;
   python?: readonly string[];
   http?: CodexHttp;
+  bridge?: CodexBridge;
   copilot?: CopilotHttp;
   claudeSettings?: string;
   cwd?: string;
@@ -95,11 +98,13 @@ export function launchContext(
   const { tab, ...rest } = extra;
   const { windows } = environment;
   const python = recordedPython(settings.home, windows);
+  const http = tab === undefined ? undefined : codexHttpOf(python, settings.home, windows, tab, profile.name);
   return {
     setting: settings.shared().launchVia,
     ori: settings.detected().ori,
     python: codexPythonOf(python, windows),
-    http: tab === undefined ? undefined : codexHttpOf(python, settings.home, windows, tab, profile.name),
+    http,
+    bridge: settings.shared().sharedTransport === 'pipe' ? codexBridgeOf(http, windows) : undefined,
     claudeSettings: claudeTabSettingsOf(python, settings.home),
     ...environment,
     ...rest,
@@ -108,7 +113,8 @@ export function launchContext(
 
 export function planLaunch(profile: AgentProfile, ctx: LaunchContext): AgentLaunch {
   const unplanned = withoutPrompt(profile, ctx.prompt);
-  const codexArgs = withCodexHttp(unplanned.args, ctx.http) ?? withCodexPython(unplanned.args, ctx.python);
+  const bridged = ctx.http !== undefined ? withCodexBridge(unplanned.args, ctx.bridge) : undefined;
+  const codexArgs = bridged ?? withCodexHttp(unplanned.args, ctx.http) ?? withCodexPython(unplanned.args, ctx.python);
   const codex = { ...unplanned, ...withCopilotHttp(unplanned.command, codexArgs, unplanned.env, ctx.copilot, ctx.cwd) };
   const settled = withClaudeSettings(codex.command, codex.args, ctx.args ?? [], ctx.claudeSettings, ctx.cwd, ctx.warn ?? ignore);
   const callerArgs = settled.callerArgs;
@@ -150,6 +156,19 @@ export function codexHttpArg(http: CodexHttp): string {
 export function withCodexHttp(args: readonly string[], http: CodexHttp | undefined): string[] | undefined {
   if (http === undefined || !args.includes(CODEX_SERVER_ARG)) return undefined;
   const arg = codexHttpArg(http);
+  return args.map(a => (a === CODEX_SERVER_ARG ? arg : a));
+}
+
+export function codexBridgeArg(bridge: CodexBridge): string {
+  const args = ['-I', '-S', bridge.bridge, '--tab', bridge.tab, '--agent', bridge.agent, '--port', String(bridge.port), '--home', bridge.home]
+    .map(a => `'${a}'`)
+    .join(', ');
+  return `mcp_servers.ide-agent-tabs={ command = '${bridge.python}', args = [${args}], startup_timeout_sec = 30, tool_timeout_sec = 660 }`;
+}
+
+export function withCodexBridge(args: readonly string[], bridge: CodexBridge | undefined): string[] | undefined {
+  if (bridge === undefined || !args.includes(CODEX_SERVER_ARG)) return undefined;
+  const arg = codexBridgeArg(bridge);
   return args.map(a => (a === CODEX_SERVER_ARG ? arg : a));
 }
 

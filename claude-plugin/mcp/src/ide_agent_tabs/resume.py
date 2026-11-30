@@ -8,7 +8,7 @@ from .clock import now_ms
 from .closed import ClosedSession, ended_ms, read_closed, resumable_id
 from .jsjson import JS_SPACE, js_round, number, utf16_len, utf16_slice
 from .launch_plan import is_model
-from .profiles import ALLOW_RESUME_KEY, CONFIG_FILE, AgentSettings, canonical_agent
+from .profiles import ALLOW_RESUME_KEY, CODEX_AGENTS, CONFIG_FILE, AgentSettings, canonical_agent
 from .service import ToolError
 
 CACHE_MS = 5 * 60_000
@@ -20,9 +20,7 @@ _NOT_ALNUM = re.compile(r"[^A-Za-z0-9]")
 
 RESUME_ARGS: dict[str, Callable[[str], list[str]]] = {
     "claude": lambda i: ["--resume", i],
-    "codex": lambda i: ["resume", i],
-    "codex-lmstudio": lambda i: ["resume", i],
-    "codex-ollama": lambda i: ["resume", i],
+    **{agent: lambda i: ["resume", i] for agent in CODEX_AGENTS},
     "agy": lambda i: ["--conversation", i],
 }
 

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import contextlib
+import json
 import os
 import sqlite3
 import threading
@@ -12,6 +13,7 @@ from typing import Any, Callable, TypeVar
 from ..clock import now_ms as current_ms
 from ..files import ensure_private_dir, file_lock
 from ..messaging.db import is_busy, run_tx
+from . import wire
 
 T = TypeVar("T")
 
@@ -206,20 +208,7 @@ class NetStore:
         with self._lock, contextlib.suppress(sqlite3.Error):
             self._sql.close()
 
-    def _tx(self, work: Callable[[], T]) -> T:
-        deadline = current_ms() + self._deadline_ms
-
-        def attempt() -> T:
-            if not self._lock.acquire(timeout=max(0.0, (deadline - current_ms()) / 1000)):
-                raise StoreBusyError()
-            try:
-                return run_tx(self._sql, work)
-            finally:
-                self._lock.release()
-
-        return _retry(attempt, deadline)
-
-    def _read(self, work: Callable[[], T]) -> T:
+    def _locked(self, work: Callable[[], T]) -> T:
         deadline = current_ms() + self._deadline_ms
 
         def attempt() -> T:
@@ -231,6 +220,9 @@ class NetStore:
                 self._lock.release()
 
         return _retry(attempt, deadline)
+
+    def _tx(self, work: Callable[[], T]) -> T:
+        return self._locked(lambda: run_tx(self._sql, work))
 
     def _one(self, text: str, *args: Any) -> sqlite3.Row | None:
         return self._sql.execute(text, args).fetchone()
@@ -246,7 +238,7 @@ class NetStore:
         return int(row["value"]) if row is not None else 0
 
     def generation(self) -> int:
-        return self._read(self._generation)
+        return self._locked(self._generation)
 
     def bump_generation(self) -> int:
         def work() -> int:
@@ -260,7 +252,7 @@ class NetStore:
         return self._one("SELECT * FROM requests WHERE peer = ? AND request_id = ?", peer, request_id)
 
     def get_request(self, peer: str, request_id: str) -> Reservation | None:
-        row = self._read(lambda: self._request(peer, request_id))
+        row = self._locked(lambda: self._request(peer, request_id))
         return None if row is None else _reservation(row)
 
     def _reserve(self, peer: str, request_id: str, digest: str, op: str, generation: int, now: int, tab_id: str | None) -> Reservation:
@@ -300,7 +292,7 @@ class NetStore:
         return total + sum(1 for r in done if r["tab_id"] in live)
 
     def count_active(self, peer: str | None, live_tab_ids: Collection[str]) -> int:
-        return self._read(lambda: self._count_active(peer, live_tab_ids))
+        return self._locked(lambda: self._count_active(peer, live_tab_ids))
 
     def _opens_since(self, peer: str, since_ms: int) -> int:
         row = self._one(
@@ -309,7 +301,7 @@ class NetStore:
         return int(row["n"]) if row is not None else 0
 
     def opens_since(self, peer: str, since_ms: int) -> int:
-        return self._read(lambda: self._opens_since(peer, since_ms))
+        return self._locked(lambda: self._opens_since(peer, since_ms))
 
     def reserve_open(
         self,
@@ -332,22 +324,6 @@ class NetStore:
             ):
                 return None
             return self._reserve(peer, request_id, digest, "open", generation, now_ms, tab_id)
-
-        return self._tx(work)
-
-    def assign_tab(self, peer: str, request_id: str, tab_id: str) -> bool:
-        def work() -> bool:
-            return (
-                self._run(
-                    "UPDATE requests SET tab_id = ?, updated_ms = ?"
-                    " WHERE peer = ? AND request_id = ? AND state IN ('pending', 'dispatched')",
-                    tab_id,
-                    current_ms(),
-                    peer,
-                    request_id,
-                )
-                == 1
-            )
 
         return self._tx(work)
 
@@ -437,21 +413,6 @@ class NetStore:
 
         self._tx(work)
 
-    def check_reply(self, peer: str, remote_session: str, local_session: str, local_generation: str, reply_to: str, now_ms: int) -> bool:
-        def work() -> bool:
-            row = self._one(
-                "SELECT created_ms FROM reply_grants WHERE local_session = ? AND local_generation = ? AND peer = ? AND remote_session = ?"
-                " AND message_id = ?",
-                local_session,
-                local_generation,
-                peer,
-                remote_session,
-                reply_to,
-            )
-            return row is not None and 0 <= now_ms - row["created_ms"] < REPLY_GRANT_TTL_MS
-
-        return self._read(work)
-
     def put_inventory(self, peer: str, sessions_json: str, now_ms: int) -> None:
         self._tx(
             lambda: self._run(
@@ -460,14 +421,24 @@ class NetStore:
         )
 
     def get_inventory(self, peer: str) -> tuple[str, int] | None:
-        row = self._read(lambda: self._one("SELECT sessions_json, fetched_ms FROM inventory WHERE peer = ?", peer))
+        row = self._locked(lambda: self._one("SELECT sessions_json, fetched_ms FROM inventory WHERE peer = ?", peer))
         return None if row is None else (row["sessions_json"], int(row["fetched_ms"]))
 
-    def delete_inventory(self, peer: str) -> None:
-        self._tx(lambda: self._run("DELETE FROM inventory WHERE peer = ?", peer))
+    def inventory(self, peer: str) -> tuple[list[wire.RemoteSession], list[str] | None, int] | None:
+        cached = self.get_inventory(peer)
+        if cached is None:
+            return None
+        try:
+            decoded = json.loads(cached[0])
+            return wire.parse_inventory(decoded), wire.parse_inventory_folders(decoded), cached[1]
+        except (ValueError, wire.WireError):
+            return None
+
+    def tab_opener(self, tab_id: str) -> str | None:
+        return self.remote_tab_peer(tab_id) or self.opened_by(tab_id)
 
     def opened_by(self, tab_id: str) -> str | None:
-        row = self._read(
+        row = self._locked(
             lambda: self._one(
                 "SELECT peer FROM requests WHERE op = 'open' AND state = 'completed' AND tab_id = ? ORDER BY created_ms DESC LIMIT 1",
                 tab_id,
@@ -479,8 +450,17 @@ class NetStore:
         self._tx(lambda: self._run("INSERT OR REPLACE INTO remote_tabs (tab_id, peer, created_ms) VALUES (?, ?, ?)", tab_id, peer, now_ms))
 
     def remote_tab_peer(self, tab_id: str) -> str | None:
-        row = self._read(lambda: self._one("SELECT peer FROM remote_tabs WHERE tab_id = ?", tab_id))
+        row = self._locked(lambda: self._one("SELECT peer FROM remote_tabs WHERE tab_id = ?", tab_id))
         return None if row is None else str(row["peer"])
+
+    def has_peer_launches(self) -> bool:
+        row = self._locked(
+            lambda: self._one(
+                "SELECT EXISTS(SELECT 1 FROM remote_tabs) OR EXISTS(SELECT 1 FROM launches)"
+                " OR EXISTS(SELECT 1 FROM requests WHERE op = 'open' AND state = 'completed' AND tab_id IS NOT NULL) AS found"
+            )
+        )
+        return row is not None and bool(row["found"])
 
     def begin_launch(self, peer: str, request_id: str, folder: str, started_ms: int) -> None:
         self._tx(
@@ -497,7 +477,7 @@ class NetStore:
         self._tx(lambda: self._run("DELETE FROM launches WHERE peer = ? AND request_id = ?", peer, request_id))
 
     def inflight_launches(self, now_ms: int, max_age_ms: int = LAUNCH_MAX_AGE_MS) -> list[Launch]:
-        rows = self._read(
+        rows = self._locked(
             lambda: self._all("SELECT peer, request_id, folder, started_ms FROM launches WHERE ? - started_ms <= ?", now_ms, max_age_ms)
         )
         return [Launch(r["peer"], r["request_id"], r["folder"], int(r["started_ms"])) for r in rows]
@@ -516,4 +496,4 @@ class NetStore:
                 return None
             return str(row["remote_session"])
 
-        return self._read(work)
+        return self._locked(work)

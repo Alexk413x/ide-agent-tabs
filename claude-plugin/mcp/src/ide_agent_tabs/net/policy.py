@@ -25,13 +25,9 @@ SUPPORTED_AGENTS = frozenset({"claude", "codex"})
 MAX_LIMIT = 1000
 MAX_UINT64 = 2**64 - 1
 
-_LABEL = re.compile(r"[a-z0-9-]{1,32}")
 ALIAS = re.compile(r"[a-z0-9-]{1,32}")
-_ALIAS = ALIAS
 _DEVICE_ID = re.compile(r"[A-Za-z0-9-]{1,96}")
-_SESSION_ID = SESSION_ID
 NETWORK_ID = re.compile(r"[A-Za-z0-9{}:._-]{1,128}")
-_NETWORK_ID = NETWORK_ID
 _MAX_MODEL_CHARS = 128
 _CONFIG_KEYS = frozenset(
     {
@@ -46,6 +42,7 @@ _CONFIG_KEYS = frozenset(
         "allowedNetworks",
         "discoverable",
         "autoUpdate",
+        "wslLink",
     }
 )
 _PEER_KEYS = frozenset(
@@ -55,7 +52,7 @@ _LATER_STAGE_PEER_KEYS = frozenset({"person", "expires", "paused"})
 _FOLDER_KEYS = frozenset({"alias", "path", "dev", "ino"})
 _POLICY_KEYS = frozenset({"generation", "peers", "hub"})
 _HUB_KEYS = frozenset({"id", "name"})
-_HUB_ID = re.compile(r"[0-9a-f]{32}")
+HUB_ID = re.compile(r"[0-9a-f]{32}")
 _PRIVATE_V4 = tuple(ipaddress.ip_network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
 _UNIQUE_LOCAL_V6 = ipaddress.ip_network("fc00::/7")
 
@@ -75,6 +72,7 @@ class NetworkConfig:
     member_folders: tuple[str, ...] = ()
     allowed_networks: tuple[str, ...] = ()
     discoverable: bool = False
+    wsl_link: bool = True
 
 
 @dataclass(frozen=True)
@@ -146,10 +144,8 @@ def _config_section(config: Any, warnings: list[str]) -> dict[str, Any] | None:
 def _network_mode(value: Any, invalid: list[str]) -> str:
     if value is None or value == "off":
         return "off"
-    if value == "lan":
-        return "lan"
-    if value == "tailscale":
-        return "tailscale"
+    if value in ("lan", "tailscale"):
+        return value
     invalid.append('network.network must be "off", "lan" or "tailscale"')
     return "off"
 
@@ -183,7 +179,7 @@ def _port(value: Any, invalid: list[str]) -> int:
 def _openssl(value: Any, invalid: list[str]) -> str | None:
     if value is None:
         return None
-    if isinstance(value, str) and value and "\0" not in value and os.path.isabs(value):
+    if _is_local_path(value):
         return value
     invalid.append("network.openssl must be an absolute path")
     return None
@@ -193,21 +189,12 @@ def _is_local_path(value: Any) -> bool:
     return isinstance(value, str) and bool(value) and "\0" not in value and os.path.isabs(value)
 
 
-def _outbound_folders(value: Any, invalid: list[str]) -> tuple[str, ...]:
+def _path_list(value: Any, invalid: list[str], key: str) -> tuple[str, ...]:
     if value is None:
         return ()
     if isinstance(value, list) and all(_is_local_path(f) for f in value):  # pyright: ignore[reportUnknownVariableType]
         return tuple(value)  # pyright: ignore[reportUnknownArgumentType]
-    invalid.append("network.outboundFolders must be a list of absolute paths")
-    return ()
-
-
-def _member_folders(value: Any, invalid: list[str]) -> tuple[str, ...]:
-    if value is None:
-        return ()
-    if isinstance(value, list) and all(_is_local_path(f) for f in value):  # pyright: ignore[reportUnknownVariableType]
-        return tuple(value)  # pyright: ignore[reportUnknownArgumentType]
-    invalid.append("network.memberFolders must be a list of absolute paths")
+    invalid.append(f"network.{key} must be a list of absolute paths")
     return ()
 
 
@@ -216,7 +203,7 @@ def _allowed_networks(value: Any, invalid: list[str]) -> tuple[str, ...]:
         return ()
     if (
         isinstance(value, list)
-        and all(isinstance(n, str) and _NETWORK_ID.fullmatch(n) for n in value)  # pyright: ignore[reportUnknownVariableType]
+        and all(isinstance(n, str) and NETWORK_ID.fullmatch(n) for n in value)  # pyright: ignore[reportUnknownVariableType]
         and len(set(value)) == len(value)  # pyright: ignore[reportUnknownArgumentType]
     ):
         return tuple(value)  # pyright: ignore[reportUnknownArgumentType]
@@ -224,13 +211,13 @@ def _allowed_networks(value: Any, invalid: list[str]) -> tuple[str, ...]:
     return ()
 
 
-def _discoverable(value: Any, invalid: list[str]) -> bool:
+def _flag(value: Any, invalid: list[str], key: str, default: bool) -> bool:
     if value is None:
-        return False
+        return default
     if isinstance(value, bool):
         return value
-    invalid.append("network.discoverable must be true or false")
-    return False
+    invalid.append(f"network.{key} must be true or false")
+    return default
 
 
 def _max_remote_tabs(value: Any, invalid: list[str]) -> int:
@@ -269,11 +256,12 @@ def load_network_config(home: str) -> tuple[NetworkConfig, list[str]]:
         bind=_bind(section.get("bind"), invalid, mode),
         port=_port(section.get("port"), invalid),
         openssl=_openssl(section.get("openssl"), invalid),
-        outbound_folders=_outbound_folders(section.get("outboundFolders"), invalid),
+        outbound_folders=_path_list(section.get("outboundFolders"), invalid, "outboundFolders"),
         max_remote_tabs=_max_remote_tabs(section.get("maxRemoteTabs"), invalid),
-        member_folders=_member_folders(section.get("memberFolders"), invalid),
+        member_folders=_path_list(section.get("memberFolders"), invalid, "memberFolders"),
         allowed_networks=_allowed_networks(section.get("allowedNetworks"), invalid),
-        discoverable=_discoverable(section.get("discoverable"), invalid),
+        discoverable=_flag(section.get("discoverable"), invalid, "discoverable", False),
+        wsl_link=_flag(section.get("wslLink"), invalid, "wslLink", True),
     )
     if invalid:
         warnings.extend(f"Ignoring network in {CONFIG_FILE}, so the network is off: {reason}" for reason in invalid)
@@ -358,7 +346,7 @@ def _folder(value: Any, where: str) -> FolderGrant:
     obj = _object(value, f"{where}: a folder")
     _check_keys(obj, _FOLDER_KEYS, f"{where}: a folder")
     alias, path, dev, ino = obj.get("alias"), obj.get("path"), obj.get("dev"), obj.get("ino")
-    if not isinstance(alias, str) or not _ALIAS.fullmatch(alias):
+    if not isinstance(alias, str) or not ALIAS.fullmatch(alias):
         raise PolicyError(f"{where}: a folder alias must match [a-z0-9-]{{1,32}}")
     if not isinstance(path, str) or not path or "\0" in path or not os.path.isabs(path) or path.startswith(("\\\\", "//")):
         raise PolicyError(f"{where}: folder {alias} needs a local absolute path")
@@ -397,7 +385,7 @@ def _peer(device_id: str, value: Any) -> PeerGrant:
     obj = _object(value, where)
     _check_keys(obj, _PEER_KEYS, where, _LATER_STAGE_PEER_KEYS)
     label = obj.get("label")
-    if not isinstance(label, str) or not _LABEL.fullmatch(label):
+    if not isinstance(label, str) or not ALIAS.fullmatch(label):
         raise PolicyError(f"{where}: label must match [a-z0-9-]{{1,32}}")
     approve = obj.get("approveEachOpen", False)
     if not isinstance(approve, bool):
@@ -413,7 +401,7 @@ def _peer(device_id: str, value: Any) -> PeerGrant:
         folders=_folders(obj, where),
         agents=agents,
         models=_string_list(obj, "models", where, model_ok),
-        send=_string_list(obj, "send", where, _SESSION_ID.fullmatch),
+        send=_string_list(obj, "send", where, SESSION_ID.fullmatch),
         max_tabs=_limit(obj, "maxTabs", 1, where),
         opens_per_hour=_limit(obj, "opensPerHour", 6, where),
         messages_per_minute=_limit(obj, "messagesPerMinute", 10, where),
@@ -426,9 +414,9 @@ def _hub(value: Any) -> Hub:
     obj = _object(value, "policy: hub")
     _check_keys(obj, _HUB_KEYS, "policy: hub")
     hub_id, name = obj.get("id"), obj.get("name")
-    if not isinstance(hub_id, str) or not _HUB_ID.fullmatch(hub_id):
+    if not isinstance(hub_id, str) or not HUB_ID.fullmatch(hub_id):
         raise PolicyError("policy: hub id must be 32 lowercase hexadecimal characters")
-    if not isinstance(name, str) or not _LABEL.fullmatch(name):
+    if not isinstance(name, str) or not ALIAS.fullmatch(name):
         raise PolicyError("policy: hub name must match [a-z0-9-]{1,32}")
     return Hub(hub_id, name)
 

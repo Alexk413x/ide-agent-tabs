@@ -19,6 +19,7 @@ class OpenRequest(NamedTuple):
     model: str | None = None
     via: str | None = None
     focus: bool | None = None
+    new_window: bool = False
 
     def with_focus(self, focus: bool) -> OpenRequest:
         return self._replace(focus=focus)
@@ -58,6 +59,7 @@ def validate_open(given: dict[str, Any], is_directory: Callable[[str], bool] = _
     model = given.get("model")
     via = given.get("via")
     focus = given.get("focus")
+    new_window = given.get("newWindow")
     if agent is not None and trim(agent) == "":
         raise ConfigError("agent must not be blank")
     if ide is not None and trim(ide) == "":
@@ -75,6 +77,8 @@ def validate_open(given: dict[str, Any], is_directory: Callable[[str], bool] = _
         via = "ori"
     if focus is not None and not isinstance(focus, bool):
         raise ConfigError("focus must be true or false")
+    if new_window is not None and not isinstance(new_window, bool):
+        raise ConfigError("newWindow must be true or false")
     return OpenRequest(
         path=normalize(folder),
         args=args,
@@ -85,4 +89,5 @@ def validate_open(given: dict[str, Any], is_directory: Callable[[str], bool] = _
         model=model,
         via=via,
         focus=focus,
+        new_window=new_window is True,
     )

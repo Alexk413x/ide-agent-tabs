@@ -22,10 +22,11 @@ const tabs = new Map<string, TabInfo>();
 const typed: { id: string; text: string }[] = [];
 let folderOpen = true;
 const revealed: string[] = [];
+const windowCloses: string[] = [];
 let revealWorks = true;
 
 const host: Host = {
-  info: () => ({ ide: 'vscode', product: 'Test Code', version: '1.100.0', pid: 7, projects: [{ name: 'repo', path: dir, focused: true }] }),
+  info: () => ({ ide: 'vscode', product: 'Test Code', version: '1.100.0', pid: 7, focusedAt: 1700000000123, projects: [{ name: 'repo', path: dir, focused: true }] }),
   isInstalled: p => p.name === 'probe',
   open: (request, profile, launch, id) => {
     if (!folderOpen) return undefined;
@@ -34,7 +35,16 @@ const host: Host = {
     tabs.set(tab.id, tab);
     return tab;
   },
-  close: id => tabs.delete(id),
+  close: (id, closeWindow) => {
+    if (!tabs.delete(id)) return undefined;
+    if (!closeWindow) return {};
+    return tabs.size > 0 ? { window: 'kept', tabsLeft: tabs.size } : { window: 'closing' };
+  },
+  closeWindow: target => {
+    windowCloses.push(target);
+    if (target !== dir) return undefined;
+    return tabs.size > 0 ? { tabsLeft: tabs.size } : { closing: true };
+  },
   input: (id, text) => {
     if (!tabs.has(id)) return false;
     typed.push({ id, text });
@@ -88,7 +98,7 @@ test('info replies with the window and its folders', async () => {
   const { status, json, type } = await call('info', {});
   assert.equal(status, 200);
   assert.equal(type, 'application/json; charset=utf-8');
-  assert.deepEqual(json, { ok: true, ide: 'vscode', product: 'Test Code', version: '1.100.0', pid: 7, projects: [{ name: 'repo', path: dir, focused: true }] });
+  assert.deepEqual(json, { ok: true, ide: 'vscode', product: 'Test Code', version: '1.100.0', pid: 7, focusedAt: 1700000000123, projects: [{ name: 'repo', path: dir, focused: true }] });
   assert.equal((await call('info', undefined)).status, 200);
 });
 
@@ -115,6 +125,28 @@ test('open, list, close, and close again', async () => {
   assert.equal(again.json.ok, false);
   assert.match(again.json.error, /no open agent tab/);
   assert.deepEqual((await call('list', {})).json, { ok: true, tabs: [] });
+});
+
+test('close with closeWindow says whether the window closes', async () => {
+  const first = (await call('open', { path: dir, agent: 'probe' })).json.id;
+  const second = (await call('open', { path: dir, agent: 'probe' })).json.id;
+  assert.deepEqual((await call('close', { id: first, closeWindow: true })).json, { ok: true, id: first, window: 'kept', tabsLeft: 1 });
+  assert.deepEqual((await call('close', { id: second, closeWindow: true })).json, { ok: true, id: second, window: 'closing' });
+});
+
+test('close-window closes only a window with no agent tab and only for its own folder', async () => {
+  const id = (await call('open', { path: dir, agent: 'probe' })).json.id;
+  const busy = await call('close-window', { path: dir });
+  assert.equal(busy.status, 409);
+  assert.match(busy.json.error, /still holds 1 agent tab; close them with close_tab first/);
+  await call('close', { id });
+  const other = path.join(dir, 'elsewhere');
+  const missing = await call('close-window', { path: other });
+  assert.equal(missing.status, 404);
+  assert.match(missing.json.error, /this window has no folder .* open/);
+  assert.deepEqual((await call('close-window', { path: dir })).json, { ok: true, path: dir, closing: true });
+  assert.deepEqual(windowCloses.slice(-3), [dir, other, dir]);
+  for (const body of [{}, { path: 'relative' }, { path: 7 }]) assert.equal((await call('close-window', body)).status, 400);
 });
 
 test('open plans a Codex tab with the id it hands the host', async () => {

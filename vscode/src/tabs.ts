@@ -10,10 +10,17 @@ import { isCopilotCommand, launchContext, planLaunch } from './launchPlan';
 import { VIA_LABEL } from './labels';
 import { copilotHooksFile, copilotHttp } from './mcpHome';
 import { AgentLaunch, AgentProfile } from './profiles';
-import { BadRequest } from './request';
-import { Host, TabInfo } from './server';
+import { BadRequest, sameFolder } from './request';
+import { Closed, Host, TabInfo } from './server';
 import { LaunchVia } from './sharedSettings';
 import { startupFolder } from './startup';
+
+// The reply to the request that closes the window goes out before the window starts to close.
+export const WINDOW_CLOSE_DELAY_MS = 300;
+
+function closeThisWindow(): void {
+  setTimeout(() => void vscode.commands.executeCommand('workbench.action.closeWindow'), WINDOW_CLOSE_DELAY_MS);
+}
 
 interface OpenOptions {
   id: string;
@@ -42,7 +49,7 @@ function openTab(ext: Ext, dir: string, project: string, profile: AgentProfile, 
 async function openInFolder(ext: Ext, folder: vscode.WorkspaceFolder | undefined, profile: AgentProfile, via?: LaunchVia): Promise<void> {
   const dir = folder ? folderPath(ext, folder) : os.homedir();
   const id = randomUUID();
-  const copilot = isCopilotCommand(profile.command) ? await copilotHttp(ext.home, ext.windows, copilotHooksFile(process.env, os.homedir())) : undefined;
+  const copilot = isCopilotCommand(profile.command) ? await copilotHttp(ext.home, ext.windows, copilotHooksFile(process.env, os.homedir()), undefined, ext.settings.shared().sharedTransport) : undefined;
   let launch: AgentLaunch;
   try {
     launch = planLaunch(profile, launchContext(ext.settings, profile, { windows: ext.windows, searchPath: searchPath() }, { tab: id, copilot, via, cwd: dir, warn: message => ext.log.warn(message) }));
@@ -93,6 +100,7 @@ export function tabHost(ext: Ext): Host {
         product: vscode.env.appName,
         version: vscode.version,
         pid: process.pid,
+        focusedAt: ext.focus.at,
         projects: fileFolders().map(f => ({ name: f.name, path: folderPath(ext, f), focused })),
       };
     },
@@ -102,12 +110,21 @@ export function tabHost(ext: Ext): Host {
       if (folders.length === 0) return undefined;
       return openTab(ext, request.path, projectOf(ext, request.path), profile, { id, launch, focus: request.focus });
     },
-    close: id => {
+    close: (id, closeWindow) => {
       const tab = tabs.get(id);
-      if (!tab) return false;
+      if (!tab) return undefined;
       tabs.delete(id);
       tab.terminal.dispose();
-      return true;
+      if (!closeWindow) return {};
+      if (tabs.size > 0) return { window: 'kept', tabsLeft: tabs.size } satisfies Closed;
+      closeThisWindow();
+      return { window: 'closing' } satisfies Closed;
+    },
+    closeWindow: target => {
+      if (!fileFolders().some(f => sameFolder(folderPath(ext, f), target, ext.windows))) return undefined;
+      if (tabs.size > 0) return { tabsLeft: tabs.size };
+      closeThisWindow();
+      return { closing: true };
     },
     input: (id, text) => {
       const tab = tabs.get(id);

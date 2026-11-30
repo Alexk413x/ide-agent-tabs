@@ -138,7 +138,8 @@ server writes. Without that file, only **Automatic** is listed, plus any value a
 
 | Setting | Key | Description |
 |---|---|---|
-| Open new tabs in | `tabRouting` | Where a new agent tab opens when no IDE or terminal is named. `project` (**IDE that has the project open**, the default) or `caller` (**IDE the request came from**). |
+| Open new tabs in | `tabRouting` | Where a new agent tab opens when no IDE or terminal is named. `project` (**IDE that has the project open**, the default), `caller` (**IDE the request came from**) or `fixed` (**Always the tab host**). |
+| Tab host | `tabHost` | Where new agent tabs open when **Open new tabs in** is **Always the tab host**: a terminal such as `wezterm`, `tmux` or `rex`, or an IDE such as `vscode`, `cursor` or `idea`. **Not set** removes the key. |
 | Bring new agent tabs to the front | `focusNewTabs` | Whether a tab that an agent opens takes focus. `auto` (**When you asked for the tab**, the default): only when the agent says you asked for it. `always` or `never`. A request's `focus` field wins. The **New Agent Tab** button always brings its tab to the front. |
 
 **Terminal tabs**
@@ -148,6 +149,7 @@ server writes. Without that file, only **Automatic** is listed, plus any value a
 | Preferred terminal | `terminal` | Terminal for agent tabs when no IDE is running or a terminal is asked for. **Automatic** or a detected terminal. |
 | Shell (Windows) | `shell` | PowerShell that runs agent tabs in a terminal. **Automatic**, a detected PowerShell, or **Custom path…**. Windows only. |
 | Terminal window | `terminalWindow` | Whether terminal tabs join your last window or a window kept for Agent Tabs. `last` (**Use my last window**, the default) or `dedicated` (**A dedicated Agent Tabs window**). |
+| Rex hosts | `rexHosts` | Machines where Agent Tabs may open, list and close agent tabs through Rex. One check box per host that Rex reports, labelled with its host value, which you pass to `open_tab`. Saved as a list of host labels, for example `["Office Pc"]`. Clearing every check box removes the key. A label in the list that Rex does not report shows as **not found by rex hosts** so you can clear it. |
 
 ### Open on startup
 
@@ -228,6 +230,14 @@ so a session can close its own tab when it finishes. `IDE_AGENT_TABS_AGENT` hold
 After a plugin update or reload without an IDE restart, the plugin finds its open tabs again by their
 `IDE_AGENT_TABS_ID`, so you can still list, close and type into them.
 
+Add `"closeWindow": true` to also close the tab's project window when no agent tab is left in it. The
+reply's `window` is `closing`, or `kept` with `tabsLeft`.
+
+### Close window
+
+`POST {"path": "<project folder>"}` to `close-window`. The plugin closes that project's window only
+when it holds no agent tab, and answers 409 when it does. The IDE may ask to save changed files.
+
 ### Input
 
 `POST {"id": "<tab id>", "text": "<one line>"}` to `input`. The plugin types `text` into the tab's
@@ -259,9 +269,9 @@ in the last focused window.
 | 400 | Bad body, relative path, missing folder, missing `id`, unknown `agent`, or bad `text` for `input`. |
 | 401 | Missing or wrong token. |
 | 403 | The request came from outside this computer, or carried an `Origin` or `Referer` header. |
-| 404 | `close`, `input`: no open tab has that id. Also the IDE's reply to a browser-like request. |
+| 404 | `close`, `input`: no open tab has that id. `close-window`: no open project at that path. Also the IDE's reply to a browser-like request. |
 | 405 | The method wasn't `POST`. |
-| 409 | `open`: no project is open. |
+| 409 | `open`: no project is open. `close-window`: the project still holds agent tabs. |
 | 415 | `Content-Type` wasn't `application/json`. |
 | 503 | The IDE didn't respond within 10 seconds, usually because a dialog is open. Nothing happens later. |
 

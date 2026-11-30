@@ -35,6 +35,120 @@ class SharedSettingsTest : SettingsFixture("cst-shared") {
     }
 
     @Test
+    fun `tabRouting reads fixed`() {
+        write(CONFIG_FILE, """{"tabRouting": "fixed"}""")
+        assertEquals(TabRouting.FIXED, settings.shared().tabRouting)
+        assertTrue(settings.setTabRouting(TabRouting.FIXED))
+        assertEquals("fixed", saved().get("tabRouting").asString)
+    }
+
+    @Test
+    fun `tabHost is null when absent, auto, blank or not a string, and reads any other string`() {
+        assertNull(settings.shared().tabHost)
+        write(CONFIG_FILE, """{"defaultAgent": "codex"}""")
+        assertNull(settings.shared().tabHost)
+        write(CONFIG_FILE, """{"tabHost": "wezterm"}""")
+        assertEquals("wezterm", settings.shared().tabHost)
+        write(CONFIG_FILE, """{"tabHost": "android-studio"}""")
+        assertEquals("android-studio", settings.shared().tabHost)
+        for (junk in listOf("\"auto\"", "\"\"", "\" \"", "3", "true", "null", "[\"kitty\"]")) {
+            write(CONFIG_FILE, """{"tabHost": $junk}""")
+            assertNull(junk, settings.shared().tabHost)
+        }
+        write(CONFIG_FILE, "broken")
+        assertNull(settings.shared().tabHost)
+    }
+
+    @Test
+    fun `saving the tab host keeps other keys and auto removes the key`() {
+        Files.writeString(config, """{"defaultAgent": "codex", "tabRouting": "fixed"}""")
+        assertTrue(settings.setTabHost("kitty"))
+        assertEquals(JsonParser.parseString("""{"defaultAgent": "codex", "tabRouting": "fixed", "tabHost": "kitty"}"""), saved())
+        assertEquals("kitty", settings.shared().tabHost)
+        assertTrue(settings.setTabHost(AUTO))
+        assertEquals(JsonParser.parseString("""{"defaultAgent": "codex", "tabRouting": "fixed"}"""), saved())
+        assertNull(settings.shared().tabHost)
+    }
+
+    @Test
+    fun `saving the tab host leaves a broken config alone`() {
+        Files.writeString(config, "{broken")
+        assertFalse(settings.setTabHost("kitty"))
+        assertEquals("{broken", Files.readString(config))
+        assertEquals(1, warnings.size)
+    }
+
+    @Test
+    fun `rexHosts is empty when absent, not an array or broken, and reads trimmed unique strings`() {
+        assertEquals(emptyList<String>(), settings.shared().rexHosts)
+        write(CONFIG_FILE, """{"defaultAgent": "codex"}""")
+        assertEquals(emptyList<String>(), settings.shared().rexHosts)
+        write(CONFIG_FILE, """{"rexHosts": ["Office Pc"]}""")
+        assertEquals(listOf("Office Pc"), settings.shared().rexHosts)
+        write(CONFIG_FILE, """{"rexHosts": ["Office Pc", " Lab Pc ", "", "  ", 3, null, true, ["x"], {"a": 1}, "Office Pc"]}""")
+        assertEquals(listOf("Office Pc", "Lab Pc"), settings.shared().rexHosts)
+        write(CONFIG_FILE, """{"rexHosts": []}""")
+        assertEquals(emptyList<String>(), settings.shared().rexHosts)
+        for (junk in listOf("\"Office Pc\"", "\"\"", "3", "true", "null", "{\"Office Pc\": true}")) {
+            write(CONFIG_FILE, """{"rexHosts": $junk}""")
+            assertEquals(junk, emptyList<String>(), settings.shared().rexHosts)
+        }
+        write(CONFIG_FILE, "broken")
+        assertEquals(emptyList<String>(), settings.shared().rexHosts)
+    }
+
+    @Test
+    fun `saving rexHosts writes an array, keeps other keys and an empty list removes the key`() {
+        Files.writeString(config, """{"defaultAgent": "codex", "tabRouting": "fixed"}""")
+        assertTrue(settings.setRexHosts(listOf("Office Pc", " Lab Pc ", "Office Pc", "")))
+        assertEquals(
+            JsonParser.parseString("""{"defaultAgent": "codex", "tabRouting": "fixed", "rexHosts": ["Office Pc", "Lab Pc"]}"""),
+            saved(),
+        )
+        assertEquals(listOf("Office Pc", "Lab Pc"), settings.shared().rexHosts)
+        assertTrue(settings.setRexHosts(listOf("Lab Pc")))
+        assertEquals(JsonParser.parseString("""{"defaultAgent": "codex", "tabRouting": "fixed", "rexHosts": ["Lab Pc"]}"""), saved())
+        assertTrue(settings.setRexHosts(emptyList()))
+        assertEquals(JsonParser.parseString("""{"defaultAgent": "codex", "tabRouting": "fixed"}"""), saved())
+        assertEquals(emptyList<String>(), settings.shared().rexHosts)
+    }
+
+    @Test
+    fun `saving rexHosts creates the config when it is missing`() {
+        assertTrue(settings.setRexHosts(listOf("Office Pc")))
+        assertEquals(JsonParser.parseString("""{"rexHosts": ["Office Pc"]}"""), saved())
+    }
+
+    @Test
+    fun `saving rexHosts leaves a broken config alone`() {
+        Files.writeString(config, "{broken")
+        assertFalse(settings.setRexHosts(listOf("Office Pc")))
+        assertEquals("{broken", Files.readString(config))
+        assertEquals(1, warnings.size)
+    }
+
+    @Test
+    fun `detection lists the Rex hosts and skips malformed entries`() {
+        assertEquals(emptyList<DetectedRexHost>(), settings.detected().rexHosts)
+        write(DETECTED_FILE, """{"terminals": [{"id": "kitty"}]}""")
+        assertEquals(emptyList<DetectedRexHost>(), settings.detected().rexHosts)
+        write(
+            DETECTED_FILE,
+            """{"rexHosts": [{"label": "Office Pc", "host": "office-pc"}, {"label": " Lab Pc ", "host": " lab-pc "},
+              {"label": "No host"}, {"host": "no-label"}, {"label": " ", "host": "blank-label"}, {"label": "Blank host", "host": ""},
+              {"label": 3, "host": "number-label"}, "office-pc", 7]}""",
+        )
+        assertEquals(
+            listOf(DetectedRexHost("Office Pc", "office-pc"), DetectedRexHost("Lab Pc", "lab-pc")),
+            settings.detected().rexHosts,
+        )
+        write(DETECTED_FILE, """{"rexHosts": "none"}""")
+        assertEquals(emptyList<DetectedRexHost>(), settings.detected().rexHosts)
+        write(DETECTED_FILE, """{"rexHosts": []}""")
+        assertEquals(Detected(), settings.detected())
+    }
+
+    @Test
     fun `saving a shared setting keeps unknown keys`() {
         assertTrue(settings.setTabRouting(TabRouting.CALLER))
         assertEquals("caller", saved().get("tabRouting").asString)
@@ -116,6 +230,23 @@ class SharedSettingsTest : SettingsFixture("cst-shared") {
     }
 
     @Test
+    fun `sharedTransport defaults to pipe and only the exact string http turns it off`() {
+        assertEquals(SharedTransport.PIPE, settings.shared().sharedTransport)
+        write(CONFIG_FILE, """{"sharedTransport": "http"}""")
+        assertEquals(SharedTransport.HTTP, settings.shared().sharedTransport)
+        write(CONFIG_FILE, """{"sharedTransport": "pipe"}""")
+        assertEquals(SharedTransport.PIPE, settings.shared().sharedTransport)
+        write(CONFIG_FILE, """{"defaultAgent": "codex"}""")
+        assertEquals(SharedTransport.PIPE, settings.shared().sharedTransport)
+        for (junk in listOf("\"HTTP\"", "\"both\"", "\"\"", "3", "true", "null", "[\"http\"]")) {
+            write(CONFIG_FILE, """{"sharedTransport": $junk}""")
+            assertEquals(junk, SharedTransport.PIPE, settings.shared().sharedTransport)
+        }
+        write(CONFIG_FILE, "broken")
+        assertEquals(SharedTransport.PIPE, settings.shared().sharedTransport)
+    }
+
+    @Test
     fun `focusNewTabs defaults to auto, reads the three modes, and auto removes the key`() {
         assertEquals(FocusNewTabs.AUTO_FOCUS, settings.shared().focusNewTabs)
         for (mode in FocusNewTabs.entries) {
@@ -159,6 +290,17 @@ class SharedSettingsTest : SettingsFixture("cst-shared") {
     fun `no settings method writes launchVia`() {
         val writers = AgentSettings::class.java.methods.filter { method ->
             method.name.contains("LaunchVia", ignoreCase = true) || method.parameterTypes.any { it == LaunchVia::class.java }
+        }
+        assertEquals(emptyList<String>(), writers.map { it.name })
+    }
+
+    @Test
+    fun `a sharedTransport value in config survives writes to other keys and no settings method writes it`() {
+        Files.writeString(config, """{"defaultAgent": "codex", "sharedTransport": "http"}""")
+        assertTrue(settings.setClaudeMod(false))
+        assertEquals(JsonParser.parseString("""{"defaultAgent": "codex", "sharedTransport": "http", "claudeMod": "off"}"""), saved())
+        val writers = AgentSettings::class.java.methods.filter { method ->
+            method.name.contains("Transport", ignoreCase = true) || method.parameterTypes.any { it == SharedTransport::class.java }
         }
         assertEquals(emptyList<String>(), writers.map { it.name })
     }

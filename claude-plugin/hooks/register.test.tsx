@@ -200,8 +200,9 @@ function world(on: On, options: WorldOptions = {}) {
   const runs: string[][] = []
   const pieces: number[] = []
   const hung: (() => void)[] = []
+  // On Linux and macOS the engine resolves a Windows path such as C:\\a against the working directory before a hook reads it.
   on('fs.stat', (_$, e) => {
-    const dir = (options.dirs ?? []).find(d => e.path === d || e.path.replace(/\\/g, '/').endsWith(d))
+    const dir = (options.dirs ?? []).find(d => e.path === d || e.path.replace(/\\/g, '/').endsWith(d) || e.path.endsWith(`/${d}`))
     if (dir !== undefined) return { value: { kind: 'dir' as const, size: 0, mtimeMs: 1, isLink: false, realPath: dir } }
     if (e.path.endsWith('.txt')) return { value: { kind: 'file' as const, size: 1, mtimeMs: 1, isLink: false, realPath: e.path } }
     throw new Error(`ENOENT: ${e.path}`)
@@ -280,9 +281,9 @@ function world(on: On, options: WorldOptions = {}) {
     return { value: undefined }
   })
   on('fs.read', (_$, e) => {
-    const file = options.files?.[e.path]
-    if (file === undefined) throw new Error(`ENOENT: ${e.path}`)
-    return { value: file }
+    const name = Object.keys(options.files ?? {}).find(f => e.path === f || e.path.endsWith(`/${f}`))
+    if (name === undefined) throw new Error(`ENOENT: ${e.path}`)
+    return { value: options.files![name]! }
   })
   const unreadSenders = () => {
     const ids: string[] = []

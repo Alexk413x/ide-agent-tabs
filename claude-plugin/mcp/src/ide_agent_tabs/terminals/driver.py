@@ -1,8 +1,11 @@
 from __future__ import annotations
 
-from collections.abc import Mapping
+import contextlib
+from collections.abc import Iterator, Mapping
 from typing import Any, ClassVar, NamedTuple
 
+from ..clock import now_ms
+from ..files import discard_file
 from ..spec import LaunchSpec
 
 Capabilities = dict[str, str]
@@ -11,6 +14,19 @@ TerminalTab = dict[str, Any]
 
 def caps(open_: str, list_: str, close: str) -> Capabilities:
     return {"open": open_, "list": list_, "close": close}
+
+
+def new_tab(terminal: str, spec: LaunchSpec, **extra: Any) -> TerminalTab:
+    return {"id": spec.id, "terminal": terminal, "agent": spec.agent, "path": spec.cwd, "createdAt": now_ms(), **extra}
+
+
+@contextlib.contextmanager
+def discard_on_error(spec_file: str) -> Iterator[None]:
+    try:
+        yield
+    except BaseException:
+        discard_file(spec_file)
+        raise
 
 
 class TerminalContext(NamedTuple):
@@ -28,6 +44,7 @@ class OpenOptions(NamedTuple):
     window: str = "last"
     near: TerminalTab | None = None
     focus: bool | None = None
+    windows_terminal_profile: str | None = None
 
 
 # A terminal driver never passes caller text on a command line: the caller's command, arguments, prompt
@@ -45,6 +62,15 @@ class TerminalDriver:
 
     def available(self, ctx: TerminalContext) -> bool:
         raise NotImplementedError
+
+    def unavailable_reason(self, ctx: TerminalContext) -> str | None:
+        return None if self.available(ctx) else self.missing(ctx)
+
+    def missing(self, ctx: TerminalContext) -> str:
+        return f"{self.label} was not found on this machine"
+
+    def notes(self, ctx: TerminalContext) -> list[str]:
+        return []
 
     def open(self, ctx: TerminalContext, spec: LaunchSpec, title: str, options: OpenOptions | None = None) -> TerminalTab:
         raise NotImplementedError

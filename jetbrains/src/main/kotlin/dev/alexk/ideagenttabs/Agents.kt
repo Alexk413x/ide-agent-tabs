@@ -64,8 +64,9 @@ object Agents {
         tabId: String = UUID.randomUUID().toString(),
         copilot: CopilotHttp? = null,
         via: LaunchVia? = request?.via,
-    ): AgentLaunch =
-        planLaunch(
+    ): AgentLaunch {
+        val http = codexHttp(ideAgentTabsHome(), SystemInfo.isWindows, tabId, profile.name, warn)
+        return planLaunch(
             profile,
             LaunchContext(
                 prompt = request?.prompt,
@@ -78,18 +79,21 @@ object Agents {
                 windows = SystemInfo.isWindows,
                 searchPath = searchPath,
                 python = codexPython(ideAgentTabsHome(), SystemInfo.isWindows, warn),
-                http = codexHttp(ideAgentTabsHome(), SystemInfo.isWindows, tabId, profile.name, warn),
+                http = http,
+                bridge = codexBridge(ideAgentTabsHome(), SystemInfo.isWindows, http, settings.shared().sharedTransport),
                 copilot = copilot,
                 claudeSettings = claudeTabSettings(ideAgentTabsHome(), SystemInfo.isWindows),
                 cwd = cwd,
                 warn = warn,
             ),
         )
+    }
 
     fun copilotFor(profile: AgentProfile): CopilotHttp? {
         if (!isCopilotCommand(profile.command)) return null
         val copilotHome = EnvironmentUtil.getValue("COPILOT_HOME") ?: System.getenv("COPILOT_HOME")
-        return copilotHttp(ideAgentTabsHome(), SystemInfo.isWindows, copilotHooksFile(copilotHome, System.getProperty("user.home")), warn)
+        val hooksFile = copilotHooksFile(copilotHome, System.getProperty("user.home"))
+        return copilotHttp(ideAgentTabsHome(), SystemInfo.isWindows, hooksFile, settings.shared().sharedTransport, warn)
     }
 
     fun isInstalled(profile: AgentProfile): Boolean = isInstalled(profile.command, searchPath, SystemInfo.isWindows)

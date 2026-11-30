@@ -32,13 +32,6 @@ class LanTransportTest(unittest.TestCase):
     def setUp(self) -> None:
         self.lan = LanTransport()
 
-    def test_bind_address_returns_an_allowed_bind(self) -> None:
-        self.assertEqual(self.lan.bind_address(NetworkConfig(network="lan", bind="192.168.1.10")), "192.168.1.10")
-
-    def test_bind_address_is_none_without_a_bind_or_with_a_refused_one(self) -> None:
-        self.assertIsNone(self.lan.bind_address(NetworkConfig(network="lan")))
-        self.assertIsNone(self.lan.bind_address(NetworkConfig(network="lan", bind="127.0.0.1")))
-
     def test_allows_bind_delegates_to_the_policy_check(self) -> None:
         self.assertTrue(self.lan.allows_bind("10.0.0.5"))
         self.assertFalse(self.lan.allows_bind("8.8.8.8"))

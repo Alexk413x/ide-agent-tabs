@@ -5,7 +5,7 @@ import os
 import threading
 import time
 import unittest
-from typing import Any, Callable
+from typing import Any, Callable, ClassVar
 
 from ide_agent_tabs.clock import now_ms
 from ide_agent_tabs.handoff import HandoffDeps, Handoffs, handoff_path
@@ -72,13 +72,14 @@ class Setup:
         register: Callable[[str], None] | None = None,
         launch_error: str | None = None,
         sync_ms: float = 60,
+        config: dict[str, Any] | None = None,
     ) -> None:
         self.home = temp_home(test, "iat-launch-")
         self.work = temp_home(test, "iat-launch-w-")
         self.other = temp_home(test, "iat-launch-o-")
         os.mkdir(os.path.join(self.home, "endpoints"))
         with open(os.path.join(self.home, "config.json"), "w", encoding="utf-8") as f:
-            json.dump({"ideStartTimeoutSec": timeout_s, "terminal": "fake-term"}, f)
+            json.dump({"ideStartTimeoutSec": timeout_s, "terminal": "fake-term", **(config or {})}, f)
         self.ides: dict[str, dict[str, Any]] = {}
         self.opens: list[tuple[str, dict[str, Any]]] = []
         self.launches: list[tuple[str, str]] = []
@@ -111,10 +112,17 @@ class Setup:
             return self.count
 
     def add_ide(
-        self, ide_id: str, product: str, projects: list[str], started_at: float | None = None, tabs: list[str] | None = None
+        self,
+        ide_id: str,
+        product: str,
+        projects: list[str],
+        started_at: float | None = None,
+        tabs: list[str] | None = None,
+        focused: bool = False,
+        focused_at: Any = None,
     ) -> None:
         started = now_ms() if started_at is None else started_at
-        self.ides[ide_id] = {"product": product, "projects": projects, "tabs": tabs or []}
+        self.ides[ide_id] = {"product": product, "projects": projects, "tabs": tabs or [], "focused": focused, "focusedAt": focused_at}
         endpoint = {
             "protocol": 1,
             "ide": "jetbrains",
@@ -133,8 +141,11 @@ class Setup:
         if ide is None:
             raise OSError(f"{endpoint.id} is gone")
         if route == "info":
-            projects = [{"name": os.path.basename(p), "path": p, "focused": False} for p in ide["projects"]]
-            return {"product": ide["product"], "projects": projects}
+            projects = [{"name": os.path.basename(p), "path": p, "focused": ide["focused"]} for p in ide["projects"]]
+            reply: dict[str, Any] = {"product": ide["product"], "projects": projects}
+            if ide["focusedAt"] is not None:
+                reply["focusedAt"] = ide["focusedAt"]
+            return reply
         if route == "list":
             return {"tabs": [{"id": t} for t in ide["tabs"]]}
         if route == "open":
@@ -217,6 +228,69 @@ class NamedIdeTest(unittest.TestCase):
         self.assertEqual([o[0] for o in t.opens], ["jetbrains-new", "jetbrains-new"])
         self.assertEqual(sorted(o[1].get("prompt", "") for o in t.opens), ["", "hi"], "each waiting call opens its own tab")
         self.assertRegex("\n".join(t.logs), r"opened tab tab-\d+ in Android Studio after starting Android Studio")
+
+
+def registers_later(holder: dict[str, Setup]) -> Callable[[str], None]:
+    return lambda folder: later(0.02, lambda: holder["t"].add_ide("jetbrains-new", "Android Studio", [folder]))
+
+
+class StartIdeTest(unittest.TestCase):
+    CONFIG: ClassVar[dict[str, Any]] = {"startIde": "android-studio"}
+
+    def test_an_unnamed_open_with_no_running_ide_starts_the_named_ide_and_opens_the_tab_once_its_endpoint_answers(self) -> None:
+        holder: dict[str, Setup] = {}
+        t = Setup(self, [STUDIO], timeout_s=5, register=registers_later(holder), config=self.CONFIG)
+        holder["t"] = t
+        opened = t.service.open_tab({"path": t.work})
+        self.assertEqual((opened["ide"], opened["reason"]), ("jetbrains-new", "started Android Studio"))
+        self.assertEqual(t.launches, [("android-studio", t.work)])
+        self.assertEqual([o[0] for o in t.opens], ["jetbrains-new"])
+        self.assertEqual(t.terminal.opens, [])
+
+    def test_a_running_ide_that_has_the_project_wins_and_nothing_starts(self) -> None:
+        t = Setup(self, [STUDIO], config=self.CONFIG)
+        t.add_ide("jetbrains-1", "IntelliJ IDEA", [t.work])
+        opened = t.service.open_tab({"path": t.work})
+        self.assertEqual(opened["ide"], "jetbrains-1")
+        self.assertEqual(t.launches, [])
+        self.assertEqual(t.terminal.opens, [])
+
+    def test_an_ide_that_is_not_installed_falls_back_to_the_terminal_without_a_start(self) -> None:
+        t = Setup(self, [CODE], config=self.CONFIG)
+        opened = t.service.open_tab({"path": t.work})
+        self.assertEqual(opened["ide"], "fake-term")
+        self.assertEqual(opened["note"], "Android Studio isn't installed, so the tab opened in Fake Terminal instead.")
+        self.assertEqual(t.launches, [])
+        self.assertEqual(len(t.terminal.opens), 1)
+
+    def test_a_launch_that_fails_opens_the_terminal_and_starts_the_ide_once(self) -> None:
+        t = Setup(self, [STUDIO], launch_error="spawn EACCES", config=self.CONFIG)
+        opened = t.service.open_tab({"path": t.work})
+        self.assertEqual(opened["ide"], "fake-term")
+        self.assertRegex(opened["note"], r"\AAndroid Studio couldn't start: spawn EACCES, so the tab opened in Fake Terminal instead\.")
+        self.assertEqual(t.launches, [("android-studio", t.work)])
+        self.assertEqual(len(t.terminal.opens), 1)
+
+    def test_an_ide_that_never_registers_opens_the_terminal_and_starts_the_ide_once(self) -> None:
+        t = Setup(self, [STUDIO], timeout_s=0.1, config=self.CONFIG)
+        opened = t.service.open_tab({"path": t.work})
+        self.assertEqual(opened["ide"], "fake-term")
+        self.assertRegex(opened["reason"], r"\AAndroid Studio started but didn't register within 0\.1 s")
+        self.assertEqual(len(t.launches), 1)
+        self.assertEqual(len(t.terminal.opens), 1)
+
+    def test_an_open_that_starts_no_ide_goes_to_the_terminal(self) -> None:
+        t = Setup(self, [STUDIO], config=self.CONFIG)
+        opened = t.service.open_tab({"path": t.work}, start_ide=False)
+        self.assertEqual(opened["ide"], "fake-term")
+        self.assertEqual(t.launches, [])
+        self.assertEqual(len(t.terminal.opens), 1)
+
+    def test_an_open_that_names_its_ide_ignores_the_setting(self) -> None:
+        t = Setup(self, [STUDIO, CODE], config=self.CONFIG)
+        opened = t.service.open_tab({"path": t.work, "ide": "fake-term"})
+        self.assertEqual(opened["ide"], "fake-term")
+        self.assertEqual(t.launches, [])
 
 
 class FallbackTest(unittest.TestCase):

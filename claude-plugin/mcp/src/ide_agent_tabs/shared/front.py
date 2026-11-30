@@ -10,11 +10,25 @@ import socket
 import socketserver
 import sys
 import threading
+from collections.abc import Sequence
 from typing import Any, Callable, NamedTuple, cast
 
 from ..jsjson import MAX_SAFE_INTEGER, js_string, parse, stringify
 from .hub import ROOTS_REQUEST, Identity
-from .state import AGENT_NAME, HEADER_AGENT, HEADER_CLIENT, HEADER_CWD, HEADER_PID, HEADER_PID_START, HEADER_TAB, TAB_ID
+from .socket_owner import connection_owner
+from .state import (
+    AGENT_NAME,
+    CHALLENGE,
+    HEADER_AGENT,
+    HEADER_CHALLENGE,
+    HEADER_CLIENT,
+    HEADER_CWD,
+    HEADER_PID,
+    HEADER_PID_START,
+    HEADER_TAB,
+    TAB_ID,
+    health_proof,
+)
 
 MODERN_PROTOCOL = "2026-07-28"
 CLASSIC_PROTOCOLS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
@@ -38,6 +52,7 @@ STATUS = {
 }
 MAX_BODY_BYTES = 8 * 1024 * 1024
 MAX_INGRESS_BYTES = 64 * 1024
+MAX_LINK_BYTES = 256 * 1024
 KEEPALIVE_TIMEOUT_S = 60.0
 LISTED = {"ttlMs": 0, "cacheScope": "private"}
 EMPTY_LISTS = {"prompts/list": "prompts", "resources/list": "resources", "resources/templates/list": "resourceTemplates"}
@@ -84,6 +99,8 @@ class FrontDeps(NamedTuple):
     on_shutdown: Callable[[], None]
     net_ingress: Callable[[str, object], dict[str, Any]] | None = None
     ingress_token: Callable[[], str | None] | None = None
+    net_link: Callable[[object, Identity], dict[str, Any]] | None = None
+    socket_owner: Callable[[socket.socket, Sequence[int]], int | None] | None = None
 
 
 def positive_int(value: str | None, minimum: int) -> int | None:
@@ -210,6 +227,8 @@ class Handler(socketserver.StreamRequestHandler):
     command = ""
     path = ""
     headers = Headers()
+    owner_found = False
+    owner: int | None = None
 
     @property
     def front(self) -> Front:
@@ -287,6 +306,15 @@ class Handler(socketserver.StreamRequestHandler):
             pid_start if pid is not None else None,
         )
 
+    # The process that holds the client end of this connection, found once per connection and only when a tool call
+    # asks; the pid the headers name is looked at first, as it is the owner for a client that sends one.
+    def connection_pid(self, hint: int | None) -> int | None:
+        if not self.owner_found:
+            find = self.front.deps.socket_owner
+            self.owner = None if find is None else find(cast(socket.socket, self.connection), () if hint is None else (hint,))
+            self.owner_found = True
+        return self.owner
+
     def send(self, status: int, body: Any = None, close: bool = False, headers: dict[str, str] | None = None) -> None:
         text = b"" if body is None else stringify(body).encode("utf-8")
         if close:
@@ -328,7 +356,7 @@ class Handler(socketserver.StreamRequestHandler):
             return
         path = self.path.split("?", 1)[0]
         if path == "/health" and self.command == "GET":
-            self.send(200, deps.health())
+            self.send(200, self._health())
             return
         if path == "/shutdown":
             self._shutdown()
@@ -343,10 +371,24 @@ class Handler(socketserver.StreamRequestHandler):
         if path == "/end" and self.command == "POST":
             self.ended()
             return
+        if path == "/net/link" and self.command == "POST" and deps.net_link is not None:
+            self._link()
+            return
         if path != "/mcp":
             self.refuse(404, "not found")
             return
         self._mcp_post()
+
+    # A client sends a random challenge and gets a proof that this server can read the user's token, before it
+    # sends any token here.
+    def _health(self) -> dict[str, Any]:
+        deps = self.front.deps
+        health = dict(deps.health())
+        challenge = self.header(HEADER_CHALLENGE)
+        pid = health.get("pid")
+        if challenge is not None and CHALLENGE.fullmatch(challenge) and deps.token and isinstance(pid, int):
+            health["proof"] = health_proof(deps.token, deps.port, pid, challenge)
+        return health
 
     def _origin_refusal(self) -> str | None:
         front = self.front
@@ -401,6 +443,23 @@ class Handler(socketserver.StreamRequestHandler):
         if deps.net_ingress is not None:
             with contextlib.suppress(Exception):
                 reply = deps.net_ingress(peer, request)
+        self.send(200, reply)
+
+    def _link(self) -> None:
+        try:
+            payload = parse(self.body(MAX_LINK_BYTES).decode("utf-8"))
+        except BodyError as e:
+            self.refuse(e.status, "unreadable body")
+            return
+        except (ValueError, RecursionError):
+            self.refuse(400, "not JSON")
+            return
+        deps = self.front.deps
+        reply: dict[str, Any] = {"error": "the link request failed"}
+        if deps.net_link is not None:
+            identity = self.identity()
+            with contextlib.suppress(Exception), connection_owner(lambda: self.connection_pid(identity.pid)):
+                reply = deps.net_link(payload, identity)
         self.send(200, reply)
 
     def _mcp_post(self) -> None:
@@ -623,13 +682,20 @@ class Handler(socketserver.StreamRequestHandler):
             if not isinstance(params.get("name"), str):
                 raise RpcError(INVALID_PARAMS, "tools/call needs a tool name")
             cancel = threading.Event()
-            sock = cast(socket.socket, self.connection)
-            self.front.drops.watch(sock, cancel)
+            identity = self.identity()
+            self.watch_drop(cancel)
             try:
-                return deps.call(self.identity(), params, cancel)
+                with connection_owner(lambda: self.connection_pid(identity.pid)):
+                    return deps.call(identity, params, cancel)
             finally:
-                self.front.drops.unwatch(sock)
+                self.unwatch_drop()
         return None
+
+    def watch_drop(self, cancel: threading.Event) -> None:
+        self.front.drops.watch(cast(socket.socket, self.connection), cancel)
+
+    def unwatch_drop(self) -> None:
+        self.front.drops.unwatch(cast(socket.socket, self.connection))
 
 
 def bind(port: int) -> socket.socket:

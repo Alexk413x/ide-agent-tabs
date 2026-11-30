@@ -30,7 +30,7 @@ def make_source(root: str, version: str = "0.9.0", server: str = SERVER_SCRIPT) 
     write(os.path.join(mcp, "launch", "headers.py"), "print('{}')\n")
     write(os.path.join(mcp, "launch", "agent-tabs"), "#!/bin/sh\n")
     scripts = os.path.join(root, "plugin", "dist", "launch")
-    for name in ("agent-launch.ps1", "agent-launch.sh", "agent-launch.fish"):
+    for name in ("agent-launch.ps1", "agent-launch.sh", "agent-launch.fish", "agent-launch.wsl"):
         write(os.path.join(scripts, name), f"# {name}\n")
     return Source(mcp, scripts, version)
 

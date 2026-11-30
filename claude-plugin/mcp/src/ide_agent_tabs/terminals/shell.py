@@ -11,6 +11,7 @@ from ..jsjson import CONTROL, stringify, trim, utf16_len
 LAUNCHER_SH = "agent-launch.sh"
 LAUNCHER_FISH = "agent-launch.fish"
 LAUNCHER_PS1 = "agent-launch.ps1"
+LAUNCHER_WSL = "agent-launch.wsl"
 _SAFE_PATH = re.compile(r"/[A-Za-z0-9._/+-]+")
 _TITLE_MAX = 40
 MAX_INPUT_CHARS = 500
@@ -34,6 +35,10 @@ def login_shell(shell_env: str | None, platform: str) -> LoginShell:
 
 def launcher_name(shell: LoginShell) -> str:
     return LAUNCHER_FISH if shell.kind == "fish" else LAUNCHER_SH
+
+
+def wsl_argv(distro: str, wrapper: str, shell: str, launcher: str, spec: str) -> list[str]:
+    return ["wsl.exe", "-d", distro, "--cd", "~", "-e", "/bin/sh", wrapper, shell, launcher, spec]
 
 
 def _check_shell(shell: LoginShell) -> None:

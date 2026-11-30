@@ -20,6 +20,11 @@ HEADER_AGENT = "x-agent-tabs-agent"
 HEADER_PID = "x-agent-tabs-pid"
 HEADER_PID_START = "x-agent-tabs-pid-start"
 HEADER_CWD = "x-agent-tabs-cwd"
+HEADER_CHALLENGE = "x-agent-tabs-challenge"
+# The first version whose /health answers a challenge. An older server is trusted only to be asked to stop.
+PROOF_SINCE = "0.14.7"
+PROOF_DOMAIN = b"agent-tabs health proof 1\0"
+CHALLENGE = re.compile("[0-9a-f]{64}")
 GENERATED_ID_PREFIX = "s-"
 CODEX_ID_PREFIX = "codex-"
 TAB_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
@@ -63,6 +68,25 @@ def port_from_url(value: str | None) -> int | None:
 
 def new_token() -> str:
     return os.urandom(32).hex()
+
+
+# /health answers a client's random challenge with HMAC-SHA256 keyed by the local token over the port, the pid and
+# the challenge. Only a process that can read this user's token file can answer, and the answer reveals nothing of
+# the token, so a program that takes the port after the server dies can't pass as the server.
+def health_proof(token: str, port: int, pid: int, challenge: str) -> str:
+    import hashlib
+    import hmac
+
+    message = PROOF_DOMAIN + f"{port}\0{pid}\0{challenge}".encode("ascii")
+    return hmac.new(token.encode("ascii"), message, hashlib.sha256).hexdigest()
+
+
+def proof_matches(token: str, port: int, pid: int, challenge: str, proof: str) -> bool:
+    import hmac
+
+    if not CHALLENGE.fullmatch(challenge):
+        return False
+    return hmac.compare_digest(health_proof(token, port, pid, challenge).encode("ascii"), proof.encode("utf-8", "replace"))
 
 
 def read_token(home: str) -> str | None:

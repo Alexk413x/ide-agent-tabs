@@ -1,9 +1,8 @@
 {
   "mcpServers": {
     "ide-agent-tabs": {
-      "type": "http",
-      "url": "http://127.0.0.1:${user_config.server_port}/mcp",
-      "headersHelper": "py -3 -I -S \"${CLAUDE_PLUGIN_ROOT}/mcp/launch/headers.py\" || python3 -I -S \"${CLAUDE_PLUGIN_ROOT}/mcp/launch/headers.py\" || python -I -S \"${CLAUDE_PLUGIN_ROOT}/mcp/launch/headers.py\"",
+      "command": "${CLAUDE_PLUGIN_ROOT}/mcp/launch/agent-bridge",
+      "args": ["--port", "${user_config.server_port}"],
       "timeout": 300000
     }
   }

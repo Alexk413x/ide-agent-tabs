@@ -9,7 +9,8 @@ Open, list or close agent tabs through the `ide-agent-tabs` MCP server. The tab 
 (JetBrains IDEs, VS Code and VS Code-based editors) or in a terminal app. The tools are
 `mcp__plugin_ide-agent-tabs_ide-agent-tabs__list_agents`,
 `mcp__plugin_ide-agent-tabs_ide-agent-tabs__open_tab`, `mcp__plugin_ide-agent-tabs_ide-agent-tabs__list_tabs`,
-`mcp__plugin_ide-agent-tabs_ide-agent-tabs__close_tab`, `mcp__plugin_ide-agent-tabs_ide-agent-tabs__closed_sessions` and
+`mcp__plugin_ide-agent-tabs_ide-agent-tabs__close_tab`, `mcp__plugin_ide-agent-tabs_ide-agent-tabs__close_window`,
+`mcp__plugin_ide-agent-tabs_ide-agent-tabs__closed_sessions` and
 `mcp__plugin_ide-agent-tabs_ide-agent-tabs__resume_tab`; below they go by their short names.
 
 Arguments: `$ARGUMENTS`
@@ -42,10 +43,6 @@ In PowerShell, which Claude Code uses on Windows without Git Bash, run `& "${CLA
 It prints JSON: `ides` (id, product and open projects), `installed`, `terminals` and `shells`. Pass `args` or `env`
 only when the user asks for extra agent flags or variables.
 
-If the result has `pending: true`, the IDE is still starting: tell the user the tab opens there once it
-loads, and don't call `open_tab` again for it. If the result has a `note`, pass it on, for example when
-the named IDE isn't installed and the tab opened in this IDE or terminal instead.
-
 Pass `focus: true` when the user asked for the tab, so it comes to the front. Leave `focus` out when you
 open a tab on your own, such as for a test, a peer session or delegated work. Without `focus`, the
 `focusNewTabs` setting decides, and by default the tab opens behind the current one. Some terminals,
@@ -69,6 +66,13 @@ model in LM Studio or Ollama. `list_agents` lists them under Codex only when the
 `showLmStudioAgents` or `showOllamaAgents`, but `open_tab` opens them either way. `codex-local` still
 opens `codex-ollama`.
 
+To open a tab on another machine that the user's `rexHosts` lists (a Rex host such as `Office Pc`), pass `host` set
+to its lowercase name with dashes, such as `office-pc`, `path` as an absolute folder path on that machine, `agent`
+as `claude` or `codex`, and the task as `prompt`. It needs no Agent Tabs network. The tab runs with pinned
+permissions and takes no `args` or `env`. When the other machine turned on `rexInbox`, the open goes through its Agent Tabs
+inbox (`via` is `rex-link`), its own folder rules apply, and `send_message` reaches the tab. Otherwise `send_message`
+doesn't reach it unless both machines share an Agent Tabs hub.
+
 Report the folder, where the tab opened (IDE and project, or terminal), the agent, the model when you
 passed one, `via` when it is `ori`, and the tab id.
 
@@ -84,8 +88,15 @@ To move this session's own work to a new tab and stop here, use the `handoff` sk
 ## List and close
 
 - "Which tabs are open": call `list_tabs` and show agent, folder and where each tab is.
-- "Close that tab": call `close_tab` with its id. With no id, `close_tab` closes this session's own tab,
-  so only omit it when the user means this tab.
+- "Close that tab": call `close_tab` with its id.
+- "Close that tab on the other machine": call `close_tab` with the tab id that `open_tab` returned and
+  `host` set to the peer label. A tab on a Rex host closes by its id alone, and `list_tabs` shows it with
+  `remote` set to the host name and `via` set to `rex` or `rex-link`.
+- "Close that tab and its window": call `close_tab` with its id and `closeWindow: true`. Tell the user the
+  `note` when the window stays open.
+- "Close the empty window": call `close_window` with the folder the window has open. It refuses a window
+  that still holds agent tabs. Terminal windows close by themselves with their last tab, so it doesn't
+  close those.
 
 ## Resume a closed session
 

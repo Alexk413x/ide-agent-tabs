@@ -19,16 +19,17 @@ from net_support import (
     HAS_OPENSSL,
     LOOPBACK,
     FakeIngress,
+    HomesCase,
     RunningListener,
     create_home,
     device_of,
     forget_peer,
-    free_port,
     make_root,
     reset_peers,
     trust_peer,
-    wait_until,
 )
+from shared_support import free_port
+from support import wait_until
 
 INVENTORY = {"id": "r-1", "op": "inventory", "body": {}}
 
@@ -50,16 +51,7 @@ def read_or_none(sock: ssl.SSLSocket) -> bytes | None:
 
 
 @unittest.skipUnless(HAS_OPENSSL and tls.runtime_problem() is None, "needs an openssl and a TLS 1.3 Python")
-class ListenerTest(unittest.TestCase):
-    a: str
-    b: str
-    c: str
-
-    @classmethod
-    def setUpClass(cls) -> None:
-        root = make_root(cls)
-        cls.a, cls.b, cls.c = (create_home(root, name) for name in ("a", "b", "c"))
-
+class ListenerTest(HomesCase):
     def setUp(self) -> None:
         for home in (self.a, self.b, self.c):
             reset_peers(home)
@@ -424,6 +416,13 @@ class IngressForwarderTest(unittest.TestCase):
         self.assertIsNone(forwarder.forward("PEER", INVENTORY))
         self.assertEqual(fake.seen, [])
         self.assertIn(f"the server on port {fake.port} runs 0.0.1, older than this listener's {PACKAGE_VERSION}; replacing it", self.logs)
+
+    def test_a_server_with_the_right_pid_but_no_proof_gets_nothing(self) -> None:
+        fake = FakeIngress(self.home, prove=False)
+        self.addCleanup(fake.close)
+        self.assertIsNone(self.forwarder(fake.port).forward("PEER", INVENTORY))
+        self.assertEqual(fake.seen, [])
+        self.assertIn(f"the server on port {fake.port} matches no live state file or gives no proof; the request is refused", self.logs)
 
     def test_a_pid_that_differs_from_the_state_file_gets_nothing(self) -> None:
         fake = FakeIngress(self.home, health_pid=os.getpid() + 1000003)

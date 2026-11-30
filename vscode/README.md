@@ -92,7 +92,8 @@ workspace's default agent is never written to `~/.ide-agent-tabs/config.json`; o
 
 | Setting | Key | Values | Default |
 | --- | --- | --- | --- |
-| `ideAgentTabs.openNewTabsIn` | `tabRouting` | `project` (IDE that has the project open), `caller` (IDE the request came from) | `project` |
+| `ideAgentTabs.tabHost` | `tabHost` | `auto` (not set), a terminal (`windows-terminal`, `ghostty`, `iterm2`, `kitty`, `wezterm`, `tmux`, `rex`) or an IDE (`vscode`, `cursor`, `windsurf`, `antigravity`, `idea`, `pycharm`, `android-studio`). Used when `openNewTabsIn` is `fixed`. | `auto` |
+| `ideAgentTabs.openNewTabsIn` | `tabRouting` | `project` (IDE that has the project open), `caller` (IDE the request came from), `fixed` (always the tab host) | `project` |
 | `ideAgentTabs.focusNewTabs` | `focusNewTabs` | `auto` (bring an agent's tab to the front only when the agent says you asked for it), `always`, `never`. A request's `focus` field wins. The New Agent Tab button always brings its tab to the front. | `auto` |
 
 **Agent Tabs: Terminal tabs**
@@ -102,11 +103,14 @@ workspace's default agent is never written to `~/.ide-agent-tabs/config.json`; o
 | `ideAgentTabs.preferredTerminal` | `terminal` | `auto` or a terminal id, such as `windows-terminal` or `wezterm` | `auto` |
 | `ideAgentTabs.windowsShell` | `shell` | `auto` or the path to a PowerShell executable. Windows only. | `auto` |
 | `ideAgentTabs.terminalWindow` | `terminalWindow` | `last` (use my last window), `dedicated` (a dedicated Agent Tabs window) | `last` |
+| `ideAgentTabs.rexHosts` | `rexHosts` | A list of Rex host labels, as `rex hosts` lists them, that Agent Tabs may use to open, list and close agent tabs on another machine through Rex. Pass the lowercase label with dashes as host, such as `office-pc` for `Office Pc`. An empty list turns this off. | `[]` |
 
 The terminal and shell settings are text settings, because VS Code fixes a dropdown's choices in
 `package.json`. Each has a **Choose…** link, and a command (**Agent Tabs: Choose Preferred Terminal…**,
 **Agent Tabs: Choose Windows Shell…**) that lists the options in `~/.ide-agent-tabs/detected.json`, plus
-**Automatic** and, for the shell, **Custom path…**.
+**Automatic** and, for the shell, **Custom path…**. The Rex hosts setting is a list. Its **Choose…** link and
+the command **Agent Tabs: Choose Rex Hosts…** show the hosts Rex reports in `detected.json` as a multi-select
+list. When Rex reports no other hosts, type the labels into the setting.
 
 The extension has no setting for `launchVia`. It stays a key in `~/.ide-agent-tabs/config.json`, and the
 extension reads an existing value and never writes it. When it is `ori`, the status bar tooltip and the
@@ -153,7 +157,7 @@ Each VS Code window runs its own server on `127.0.0.1` and writes a registry fil
 `~/.ide-agent-tabs/endpoints/vscode-<pid>-<window>.json`. The file holds the server URL and a token. The
 window deletes its file when it closes.
 
-The routes are `info`, `agents`, `open`, `close`, `list` and `input`. The
+The routes are `info`, `agents`, `open`, `close`, `close-window`, `list`, `input` and `reveal`. The
 [design document](https://github.com/Alexk413x/ide-agent-tabs/blob/main/docs/design.md) describes the
 registry, each route, the status codes and the security rules.
 
@@ -163,7 +167,12 @@ registry, each route, the status codes and the security rules.
   keyboard focus stays in the current editor, though the new tab still shows in the active editor
   group. A tab opened from the button takes focus.
 - `info` reports every workspace folder in the window. Each folder's `focused` value is `true` when the
-  window has focus.
+  window has focus. `focusedAt` is the time in epoch milliseconds when the window last gained focus, or `0`
+  when it never had focus. The server uses it to tell which window the user used last while another
+  application has focus.
+- `close` with `"closeWindow": true` also closes the window once no agent tab is left in it, and
+  `close-window` closes the window whose folder is `path` only when it holds no agent tab (409
+  otherwise). Both count agent tabs only, and VS Code may still ask to save changed files.
 
 Set the `IDE_AGENT_TABS_HOME` environment variable before you start the editor to use a folder other than
 `~/.ide-agent-tabs`.

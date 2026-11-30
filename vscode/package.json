@@ -3,7 +3,7 @@
   "displayName": "Agent Tabs",
   "icon": "resources/icon.png",
   "description": "Open Claude Code, Codex, Antigravity CLI, Copilot CLI and other agent CLIs in editor tabs, from a button or from another agent.",
-  "version": "0.1.38",
+  "version": "0.1.41",
   "publisher": "alexk413x",
   "license": "LicenseRef-No-Resale-1.0",
   "repository": {
@@ -174,24 +174,68 @@
         "title": "Agent Tabs: IDE tabs",
         "order": 2,
         "properties": {
+          "ideAgentTabs.tabHost": {
+            "type": "string",
+            "scope": "machine",
+            "default": "auto",
+            "enum": [
+              "auto",
+              "windows-terminal",
+              "ghostty",
+              "iterm2",
+              "kitty",
+              "wezterm",
+              "tmux",
+              "rex",
+              "vscode",
+              "cursor",
+              "windsurf",
+              "antigravity",
+              "idea",
+              "pycharm",
+              "android-studio"
+            ],
+            "enumItemLabels": [
+              "Not set",
+              "Windows Terminal",
+              "Ghostty",
+              "iTerm2",
+              "kitty",
+              "WezTerm",
+              "tmux",
+              "Rex",
+              "VS Code",
+              "Cursor",
+              "Windsurf",
+              "Antigravity",
+              "IntelliJ IDEA",
+              "PyCharm",
+              "Android Studio"
+            ],
+            "description": "Where new agent tabs open when \"Open new tabs in\" is \"Always the tab host\": a terminal or an IDE.",
+            "order": 1
+          },
           "ideAgentTabs.openNewTabsIn": {
             "type": "string",
             "scope": "machine",
             "default": "project",
             "enum": [
               "project",
-              "caller"
+              "caller",
+              "fixed"
             ],
             "enumItemLabels": [
               "IDE that has the project open",
-              "IDE the request came from"
+              "IDE the request came from",
+              "Always the tab host"
             ],
             "enumDescriptions": [
               "Open the tab in the IDE that has the project open, then in the IDE the request came from, then in the most recent IDE, then in a terminal.",
-              "Open the tab in the IDE the request came from, even if another IDE has the project. Match the project only when the request doesn't come from an IDE. A request from a terminal tab opens the new tab in that terminal window."
+              "Open the tab in the IDE the request came from, even if another IDE has the project. Match the project only when the request doesn't come from an IDE. A request from a terminal tab opens the new tab in that terminal window.",
+              "Open every new tab in the tab host set above, unless the request names an IDE or terminal. If that host can't take the tab, the tab opens by the project order."
             ],
             "description": "Where a new agent tab opens when no IDE or terminal is named.",
-            "order": 1
+            "order": 2
           },
           "ideAgentTabs.focusNewTabs": {
             "type": "string",
@@ -213,7 +257,7 @@
               "Open new agent tabs behind the current one, unless the agent asks to bring it to the front."
             ],
             "markdownDescription": "Bring new agent tabs to the front. Applies to tabs that agents open with `open_tab` or a handoff; the New Agent Tab button always brings its tab to the front. Some terminals can't open a tab behind the current one.",
-            "order": 2
+            "order": 3
           }
         }
       },
@@ -253,6 +297,18 @@
             ],
             "description": "Whether terminal tabs join your last window or a window kept for Agent Tabs.",
             "order": 3
+          },
+          "ideAgentTabs.rexHosts": {
+            "type": "array",
+            "scope": "machine",
+            "default": [],
+            "items": {
+              "type": "string",
+              "minLength": 1
+            },
+            "uniqueItems": true,
+            "markdownDescription": "Rex hosts. Rex host labels, as \"rex hosts\" lists them, that Agent Tabs may use to open, list and close agent tabs on another machine. Pass the lowercase label with dashes as host, such as office-pc for Office Pc. Empty turns this off. [Choose…](command:ideAgentTabs.chooseRexHosts)",
+            "order": 4
           }
         }
       }
@@ -488,6 +544,11 @@
       {
         "command": "ideAgentTabs.chooseWindowsShell",
         "title": "Choose Windows Shell…",
+        "category": "Agent Tabs"
+      },
+      {
+        "command": "ideAgentTabs.chooseRexHosts",
+        "title": "Choose Rex Hosts…",
         "category": "Agent Tabs"
       },
       {

@@ -24,6 +24,24 @@ private class Choice(val value: String, val label: String) {
 
 private val AUTOMATIC = Choice(AUTO, "Automatic")
 private val CUSTOM_PATH = Choice("\u0000custom", "Custom path…")
+private val NOT_SET = Choice(AUTO, "Not set")
+
+private val TAB_HOSTS = listOf(
+    Choice("windows-terminal", "Windows Terminal"),
+    Choice("ghostty", "Ghostty"),
+    Choice("iterm2", "iTerm2"),
+    Choice("kitty", "kitty"),
+    Choice("wezterm", "WezTerm"),
+    Choice("tmux", "tmux"),
+    Choice("rex", "Rex"),
+    Choice("vscode", "VS Code"),
+    Choice("cursor", "Cursor"),
+    Choice("windsurf", "Windsurf"),
+    Choice("antigravity", "Antigravity"),
+    Choice("idea", "IntelliJ IDEA"),
+    Choice("pycharm", "PyCharm"),
+    Choice("android-studio", "Android Studio"),
+)
 
 class AgentTabsConfigurable : BoundConfigurable("Agent Tabs") {
 
@@ -35,10 +53,16 @@ class AgentTabsConfigurable : BoundConfigurable("Agent Tabs") {
         if (value != current && !set(value)) saveFailed = true
     }
 
-    private fun choiceModel(detected: List<Choice>, current: String, custom: Boolean): CollectionComboBoxModel<Choice> {
-        val items = mutableListOf(AUTOMATIC)
-        items += detected
-        if (current != AUTO && items.none { it.value == current }) items += Choice(current, "$current (not detected)")
+    private fun choiceModel(
+        listed: List<Choice>,
+        current: String,
+        custom: Boolean,
+        first: Choice = AUTOMATIC,
+        unlisted: String = "not detected",
+    ): CollectionComboBoxModel<Choice> {
+        val items = mutableListOf(first)
+        items += listed
+        if (current != AUTO && items.none { it.value == current }) items += Choice(current, "$current ($unlisted)")
         if (custom) items += CUSTOM_PATH
         return CollectionComboBoxModel(items)
     }
@@ -128,7 +152,16 @@ class AgentTabsConfigurable : BoundConfigurable("Agent Tabs") {
         comboBox(entries, textListCellRenderer { it?.let(label) })
             .bindItem({ current() }, { value -> if (value != null) change(value, current(), set) })
 
+    private fun Row.choiceBox(model: CollectionComboBoxModel<Choice>, current: () -> String, set: (String) -> Boolean): Cell<ComboBox<Choice>> =
+        comboBox(model, textListCellRenderer { it?.label })
+            .bindItem({ model.items.firstOrNull { it.value == current() } }, { choice -> if (choice != null) change(choice.value, current(), set) })
+
     private fun Panel.ideTabRows() {
+        val hostModel = choiceModel(TAB_HOSTS, settings.shared().tabHost ?: AUTO, custom = false, first = NOT_SET, unlisted = "unknown")
+        row("Tab host:") {
+            choiceBox(hostModel, { settings.shared().tabHost ?: AUTO }, settings::setTabHost)
+                .comment("Where new agent tabs open when \"Open new tabs in\" is \"Always the tab host\".")
+        }
         row("Open new tabs in:") {
             choiceCombo(TabRouting.entries, TabRouting::label, { settings.shared().tabRouting }, settings::setTabRouting)
                 .comment("Where a new agent tab opens when no IDE or terminal is named.")
@@ -142,10 +175,7 @@ class AgentTabsConfigurable : BoundConfigurable("Agent Tabs") {
     private fun Panel.terminalRows(detected: Detected) {
         val terminalModel = choiceModel(detected.terminals.map { Choice(it.id, it.name) }, settings.shared().terminal, custom = false)
         row("Preferred terminal:") {
-            comboBox(terminalModel, textListCellRenderer { it?.label })
-                .bindItem({ terminalModel.items.firstOrNull { it.value == settings.shared().terminal } }, { choice ->
-                    if (choice != null) change(choice.value, settings.shared().terminal, settings::setTerminal)
-                })
+            choiceBox(terminalModel, { settings.shared().terminal }, settings::setTerminal)
                 .comment("Terminal for agent tabs when no IDE is running or a terminal is asked for.")
         }
         if (SystemInfo.isWindows) shellRow(detected)
@@ -153,16 +183,43 @@ class AgentTabsConfigurable : BoundConfigurable("Agent Tabs") {
             choiceCombo(TerminalWindow.entries, TerminalWindow::label, { settings.shared().terminalWindow }, settings::setTerminalWindow)
                 .comment("Whether terminal tabs join your last window or a window kept for Agent Tabs.")
         }
+        rexHostRows(detected)
+    }
+
+    private fun setRexHost(label: String, selected: Boolean) {
+        val current = settings.shared().rexHosts
+        val next = if (selected) (current + label).distinct() else current - label
+        change(next, current, settings::setRexHosts)
+    }
+
+    private fun Panel.rexHostRows(detected: Detected) {
+        val known = detected.rexHosts.distinctBy { it.label }.map { it.label to "${it.label} (host: ${it.host})" }
+        val unknown = settings.shared().rexHosts
+            .filter { label -> known.none { it.first == label } }
+            .map { it to "$it (not found by rex hosts)" }
+        val choices = known + unknown
+        if (choices.isEmpty()) {
+            row("Rex hosts:") {
+                comment("Rex reports no other hosts. Add host labels to rexHosts in config.json.")
+            }
+            return
+        }
+        choices.forEachIndexed { index, (label, text) ->
+            row(if (index == 0) "Rex hosts:" else "") {
+                val box = checkBox(text)
+                    .bindSelected({ label in settings.shared().rexHosts }, { selected -> setRexHost(label, selected) })
+                if (index == choices.lastIndex) {
+                    box.comment("Machines where Agent Tabs may open, list and close agent tabs through Rex. Pass the host value to open_tab.")
+                }
+            }
+        }
     }
 
     private fun Panel.shellRow(detected: Detected) {
         val shellModel = choiceModel(detected.shells.map { Choice(it.path, it.label) }, settings.shared().shell, custom = true)
         row("Shell (Windows):") {
             var previous: Choice = shellModel.items.firstOrNull { it.value == settings.shared().shell } ?: AUTOMATIC
-            comboBox(shellModel, textListCellRenderer { it?.label })
-                .bindItem({ shellModel.items.firstOrNull { it.value == settings.shared().shell } }, { choice ->
-                    if (choice != null) change(choice.value, settings.shared().shell, settings::setShell)
-                })
+            choiceBox(shellModel, { settings.shared().shell }, settings::setShell)
                 .applyToComponent {
                     addActionListener {
                         val selected = shellModel.selected ?: return@addActionListener

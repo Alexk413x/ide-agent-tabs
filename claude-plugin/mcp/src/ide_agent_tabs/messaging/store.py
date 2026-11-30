@@ -40,7 +40,7 @@ RECHECK_MS = 10_000
 _MINUTE_MS = 60_000
 _CLOCK_SLACK_MS = 60_000
 _CLEAN_BATCH = 500
-_MESSAGE_ID = re.compile(r"m-[0-9a-f]{16}")
+MESSAGE_ID = re.compile(r"m-[0-9a-f]{16}")
 _CLAIM_ID = re.compile(r"c-[0-9a-f]{16}")
 _TOOL_CLAIM_ID = re.compile(r"t-[0-9a-f]{16}")
 
@@ -63,7 +63,7 @@ def _new_claim_id(prefix: str = "c") -> str:
 
 
 def check_message_id(value: str, field: str) -> None:
-    if _MESSAGE_ID.fullmatch(value) is None:
+    if MESSAGE_ID.fullmatch(value) is None:
         raise MailError(f"{field} must be a message id such as m-0123456789abcdef")
 
 
@@ -194,8 +194,6 @@ def send_message(
     home: str,
     out: Message,
     now: float | None = None,
-    deadline_ms: float = TOOL_DEADLINE_MS,
-    label: str | None = "send",
     delivery: str | None = None,
     limit_sender: bool = True,
 ) -> Message:
@@ -212,8 +210,7 @@ def send_message(
             sent = tx(
                 home,
                 lambda db, message_id=message_id: _insert_checked(db, out, message_id, digest, at, delivery, limit_sender),
-                deadline_ms,
-                label,
+                label="send",
             )
         except sqlite3.Error as e:
             if is_constraint(e) and attempt == 0:
@@ -295,11 +292,9 @@ def take_batch(
     count: float = float("inf"),
     chars: float = float("inf"),
     now: float | None = None,
-    deadline_ms: float = TOOL_DEADLINE_MS,
-    label: str | None = "read",
 ) -> Message:
     at = _now(now)
-    return tx(home, lambda db: _claim_rows(db, session_id, flt, count, chars, at, "t"), deadline_ms, label)
+    return tx(home, lambda db: _claim_rows(db, session_id, flt, count, chars, at, "t"), label="read")
 
 
 def claim_batch(home: str, session_id: str, count: float, chars: float = MAX_READ_CHARS, now: float | None = None) -> Message:

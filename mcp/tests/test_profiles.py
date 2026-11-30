@@ -197,6 +197,8 @@ class OpenRequestTest(unittest.TestCase):
             {"path": DIR, "agent": " "},
             {"path": DIR, "ide": ""},
             {"path": DIR, "focus": "yes"},
+            {"path": DIR, "newWindow": "yes"},
+            {"path": DIR, "newWindow": 1},
             {"path": DIR, "via": "teleport"},
         ]
         for given in bad:
@@ -229,10 +231,106 @@ class OpenRequestTest(unittest.TestCase):
                 self.assertFalse(getattr(read_terminal_settings({key: "yes"}, warnings), field))
                 self.assertEqual(warnings, [f"Ignoring {key} in config.json: it must be true or false"])
 
+    def test_the_windows_terminal_profile_is_unset_by_default_and_takes_a_name_or_guid_without_unsafe_characters(self) -> None:
+        self.assertIsNone(read_terminal_settings({}, []).windows_terminal_profile)
+        for value in ("Ubuntu", "Ubuntu-22.04", "{2c4de342-38b7-51cf-b940-2309a097f518}"):
+            with self.subTest(value=value):
+                self.assertEqual(read_terminal_settings({"windowsTerminalProfile": value}, []).windows_terminal_profile, value)
+        for quiet in ("", "   ", "auto"):
+            warnings: list[str] = []
+            self.assertIsNone(read_terminal_settings({"windowsTerminalProfile": quiet}, warnings).windows_terminal_profile)
+            self.assertEqual(warnings, [])
+        for bad in ("Ubuntu 22", "a;b", 'a"b', "a\nb", "-p", "x" * 81, 5, ["Ubuntu"]):
+            with self.subTest(bad=bad):
+                warnings = []
+                self.assertIsNone(read_terminal_settings({"windowsTerminalProfile": bad}, warnings).windows_terminal_profile)
+                self.assertEqual(len(warnings), 1)
+                self.assertTrue(warnings[0].startswith("Ignoring windowsTerminalProfile in config.json: "))
+
+    def test_start_ide_is_unset_by_default_and_takes_the_name_of_a_known_ide(self) -> None:
+        self.assertIsNone(read_terminal_settings({}, []).start_ide)
+        for value in ("antigravity", "vscode", "android-studio", "IntelliJ IDEA"):
+            with self.subTest(value=value):
+                warnings: list[str] = []
+                self.assertEqual(read_terminal_settings({"startIde": value}, warnings).start_ide, value)
+                self.assertEqual(warnings, [])
+
+    def test_a_blank_or_auto_start_ide_means_unset_without_a_warning(self) -> None:
+        for value in ("", "   ", "auto"):
+            with self.subTest(value=value):
+                warnings: list[str] = []
+                self.assertIsNone(read_terminal_settings({"startIde": value}, warnings).start_ide)
+                self.assertEqual(warnings, [])
+
+    def test_an_unknown_or_non_string_start_ide_warns_and_stays_unset(self) -> None:
+        for value in ("notepad", 5, True, ["vscode"], {"name": "vscode"}):
+            with self.subTest(value=value):
+                warnings: list[str] = []
+                self.assertIsNone(read_terminal_settings({"startIde": value}, warnings).start_ide)
+                self.assertEqual(warnings, ["Ignoring startIde in config.json: it must be an IDE name such as vscode, antigravity or idea"])
+
+    def test_tab_host_is_unset_by_default_and_takes_a_terminal_driver_or_an_ide_name(self) -> None:
+        self.assertIsNone(read_terminal_settings({}, []).tab_host)
+        for value in (
+            "windows-terminal",
+            "ghostty",
+            "iterm2",
+            "kitty",
+            "wezterm",
+            "tmux",
+            "rex",
+            "vscode",
+            "cursor",
+            "antigravity",
+            "idea",
+        ):
+            with self.subTest(value=value):
+                warnings: list[str] = []
+                self.assertEqual(read_terminal_settings({"tabHost": value}, warnings).tab_host, value)
+                self.assertEqual(warnings, [])
+
+    def test_a_blank_or_auto_tab_host_means_unset_without_a_warning(self) -> None:
+        for value in ("", "   ", "auto"):
+            with self.subTest(value=value):
+                warnings: list[str] = []
+                self.assertIsNone(read_terminal_settings({"tabHost": value}, warnings).tab_host)
+                self.assertEqual(warnings, [])
+
+    def test_an_unknown_or_non_string_tab_host_warns_and_stays_unset(self) -> None:
+        for value in ("notepad", 5, True, ["rex"]):
+            with self.subTest(value=value):
+                warnings: list[str] = []
+                self.assertIsNone(read_terminal_settings({"tabHost": value}, warnings).tab_host)
+                self.assertEqual(len(warnings), 1)
+                self.assertTrue(warnings[0].startswith("Ignoring tabHost in config.json: it must be "))
+                self.assertIn("windows-terminal, ghostty, iterm2, kitty, wezterm, tmux, rex", warnings[0])
+
+    def test_tab_routing_takes_fixed_and_warns_when_tab_host_is_unset(self) -> None:
+        warnings: list[str] = []
+        settings = read_terminal_settings({"tabRouting": "fixed", "tabHost": "rex"}, warnings)
+        self.assertEqual((settings.tab_routing, settings.tab_host, warnings), ("fixed", "rex", []))
+        for config in ({"tabRouting": "fixed"}, {"tabRouting": "fixed", "tabHost": "auto"}):
+            with self.subTest(config=config):
+                warnings = []
+                self.assertEqual(read_terminal_settings(config, warnings).tab_routing, "fixed")
+                self.assertEqual(
+                    warnings, ['tabRouting is "fixed" in config.json but tabHost is not set; new tabs follow the project order']
+                )
+
+    def test_a_tab_host_with_a_project_tab_routing_is_kept_without_a_warning(self) -> None:
+        warnings: list[str] = []
+        settings = read_terminal_settings({"tabHost": "tmux"}, warnings)
+        self.assertEqual((settings.tab_routing, settings.tab_host, warnings), ("project", "tmux", []))
+
     def test_focus_passes_through_only_when_the_caller_gives_it(self) -> None:
         self.assertIsNone(validate_open({"path": DIR}).focus)
         self.assertIs(validate_open({"path": DIR, "focus": True}).focus, True)
         self.assertIs(validate_open({"path": DIR, "focus": False}).focus, False)
+
+    def test_new_window_is_false_unless_the_caller_passes_true(self) -> None:
+        self.assertIs(validate_open({"path": DIR}).new_window, False)
+        self.assertIs(validate_open({"path": DIR, "newWindow": False}).new_window, False)
+        self.assertIs(validate_open({"path": DIR, "newWindow": True}).new_window, True)
 
 
 if __name__ == "__main__":

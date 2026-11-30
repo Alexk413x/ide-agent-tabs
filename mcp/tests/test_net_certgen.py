@@ -19,6 +19,7 @@ from ide_agent_tabs.net import certgen
 from ide_agent_tabs.net.certgen import CertgenError, Identity, generate_identity
 from ide_agent_tabs.net.identity import der_from_pem, parse_device_id
 from ide_agent_tabs.net.private_files import ensure_private_dir
+from net_support import make_root
 
 
 def find_openssl() -> Path | None:
@@ -55,8 +56,7 @@ class GenerateIdentityTest(unittest.TestCase):
         cls.openssl = OPENSSL
 
     def setUp(self) -> None:
-        base = Path(os.path.realpath(tempfile.mkdtemp(prefix="iat-cert-")))
-        self.addCleanup(shutil.rmtree, str(base), True)
+        base = Path(make_root(self, "iat-cert-"))
         self.folder = base / "net"
         ensure_private_dir(self.folder)
         self.passphrase = b"correct horse battery staple 0123456789abcdef"

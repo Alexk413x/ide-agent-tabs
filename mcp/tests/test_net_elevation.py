@@ -38,25 +38,6 @@ class IsElevatedTest(unittest.TestCase):
         self.assertIsInstance(elevation.is_elevated(), bool)
 
 
-class UnelevatedTokenTest(unittest.TestCase):
-    def test_a_normal_account_with_uac_on_has_one(self) -> None:
-        for value in (1, None):
-            self.assertTrue(elevation.unelevated_token_available("win32", lua(value), sid(USER_SID)), msg=repr(value))
-
-    def test_uac_off_has_none(self) -> None:
-        self.assertFalse(elevation.unelevated_token_available("win32", lua(0), sid(USER_SID)))
-
-    def test_the_built_in_administrator_has_none(self) -> None:
-        self.assertFalse(elevation.unelevated_token_available("win32", lua(1), sid(ADMINISTRATOR_SID)))
-
-    def test_a_rid_that_only_ends_in_500_is_not_the_built_in_administrator(self) -> None:
-        self.assertTrue(elevation.unelevated_token_available("win32", lua(1), sid("S-1-5-21-111-222-333-1500")))
-        self.assertTrue(elevation.unelevated_token_available("win32", lua(1), sid("S-1-5-21-500-222-333-1001")))
-
-    def test_other_systems_always_have_one(self) -> None:
-        self.assertTrue(elevation.unelevated_token_available("linux", lua(0), sid(ADMINISTRATOR_SID)))
-
-
 class UnsupportedReasonTest(unittest.TestCase):
     def test_uac_off_says_why(self) -> None:
         reason = elevation.unsupported_reason("win32", lua(0), sid(USER_SID))
@@ -72,7 +53,12 @@ class UnsupportedReasonTest(unittest.TestCase):
 
     def test_a_supported_account_has_no_reason(self) -> None:
         self.assertIsNone(elevation.unsupported_reason("win32", lua(1), sid(USER_SID)))
+        self.assertIsNone(elevation.unsupported_reason("win32", lua(None), sid(USER_SID)))
         self.assertIsNone(elevation.unsupported_reason("linux", lua(0), sid(ADMINISTRATOR_SID)))
+
+    def test_a_rid_that_only_ends_in_500_is_not_the_built_in_administrator(self) -> None:
+        self.assertIsNone(elevation.unsupported_reason("win32", lua(1), sid("S-1-5-21-111-222-333-1500")))
+        self.assertIsNone(elevation.unsupported_reason("win32", lua(1), sid("S-1-5-21-500-222-333-1001")))
 
 
 class RefuseIfElevatedTest(unittest.TestCase):

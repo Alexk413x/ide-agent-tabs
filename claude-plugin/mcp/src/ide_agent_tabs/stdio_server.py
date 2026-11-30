@@ -330,29 +330,32 @@ class Stopper:
         os._exit(0)
 
 
-def main() -> None:
-    from .home import agent_tabs_home
-    from .jev.settings import read_jev_config
-    from .processes import utf8_stdio
+class Standalone:
+    def __init__(self, home: str, stream: Stream) -> None:
+        from .jev.settings import read_jev_config
 
-    utf8_stdio()
-    home = agent_tabs_home()
-    settings, _ = read_jev_config(home)
-    boot = Boot(home)
-    stopper = Stopper(boot)
-    tools = Tools(boot.deps, settings.enabled)
-    server = StdioServer(tools, Output(sys.stdout.buffer), boot.initialized)
+        settings, _ = read_jev_config(home)
+        self.boot = Boot(home)
+        self.stopper = Stopper(self.boot)
+        self.server = StdioServer(Tools(self.boot.deps, settings.enabled), Output(stream), self.boot.initialized)
 
-    def after_first() -> None:
+    def arm(self) -> None:
         import signal
 
         for name in ("SIGINT", "SIGTERM", "SIGHUP", "SIGBREAK"):
             number = getattr(signal, name, None)
             if number is not None:
                 with contextlib.suppress(OSError, ValueError):
-                    signal.signal(number, lambda *_: stopper.stop())
-        boot.start()
+                    signal.signal(number, lambda *_: self.stopper.stop())
+        self.boot.start()
 
+
+def main() -> None:
+    from .home import agent_tabs_home
+    from .processes import utf8_stdio
+
+    utf8_stdio()
+    standalone = Standalone(agent_tabs_home(), sys.stdout.buffer)
     # Windows sends no SIGTERM to a child; a client ends the server by closing its stdin.
-    server.serve(after_first=after_first)
-    stopper.stop()
+    standalone.server.serve(after_first=standalone.arm)
+    standalone.stopper.stop()

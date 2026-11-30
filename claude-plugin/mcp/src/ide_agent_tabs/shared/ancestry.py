@@ -1,10 +1,11 @@
 from __future__ import annotations
 
+import functools
 import os
 import re
 import sys
 import time
-from typing import Callable, NamedTuple
+from typing import Any, Callable, NamedTuple
 
 MAX_DEPTH = 16
 LOOKUP_TIMEOUT_S = 5.0
@@ -16,6 +17,7 @@ _SKIPPED = re.compile(
 )
 _TH32CS_SNAPPROCESS = 0x00000002
 _PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+_STILL_ACTIVE = 259
 _MAX_PATH = 260
 
 
@@ -38,7 +40,7 @@ def is_skipped_name(name: str) -> bool:
     return _SKIPPED.fullmatch(_base_name(name)) is not None
 
 
-# Claude Code runs a headersHelper through a shell, and `py -3` starts Python as its own child, so the agent is
+# Claude Code can run the bridge launcher through a shell, and `py -3` starts Python as its own child, so the agent is
 # the nearest ancestor that is neither. A name check would pick an outer session for a nested one that runs as
 # `node cli.js`.
 def find_agent(lookup: Lookup, self_pid: int) -> ProcessInfo | None:
@@ -57,9 +59,8 @@ def find_agent(lookup: Lookup, self_pid: int) -> ProcessInfo | None:
     return None
 
 
-def _windows_lookup() -> Lookup:
-    if sys.platform != "win32":
-        return lambda _pid: None
+@functools.cache
+def _entry_type() -> Any:
     import ctypes
     from ctypes import wintypes
 
@@ -77,27 +78,64 @@ def _windows_lookup() -> Lookup:
             ("szExeFile", wintypes.WCHAR * _MAX_PATH),
         )
 
-    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    k32.CreateToolhelp32Snapshot.argtypes = (wintypes.DWORD, wintypes.DWORD)
-    k32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
-    k32.Process32FirstW.argtypes = (wintypes.HANDLE, ctypes.POINTER(Entry))
-    k32.Process32FirstW.restype = wintypes.BOOL
-    k32.Process32NextW.argtypes = (wintypes.HANDLE, ctypes.POINTER(Entry))
-    k32.Process32NextW.restype = wintypes.BOOL
-    k32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
-    k32.OpenProcess.restype = wintypes.HANDLE
-    k32.GetProcessTimes.argtypes = (wintypes.HANDLE, *(ctypes.POINTER(wintypes.FILETIME),) * 4)
-    k32.GetProcessTimes.restype = wintypes.BOOL
-    k32.CloseHandle.argtypes = (wintypes.HANDLE,)
-    k32.CloseHandle.restype = wintypes.BOOL
+    return Entry
 
+
+@functools.cache
+def kernel32() -> Any:
+    assert sys.platform == "win32"
+    import ctypes
+    from ctypes import wintypes
+
+    handle, pointer, boolean, dword = wintypes.HANDLE, ctypes.c_void_p, wintypes.BOOL, wintypes.DWORD
+    entry = ctypes.POINTER(_entry_type())
+    process_id = ctypes.POINTER(wintypes.ULONG)
+    count = ctypes.POINTER(dword)
+    times = (ctypes.POINTER(wintypes.FILETIME),) * 4
+    prototypes = {
+        "CreateFileW": (handle, (wintypes.LPCWSTR, dword, dword, pointer, dword, dword, handle)),
+        "CreateNamedPipeW": (handle, (wintypes.LPCWSTR, dword, dword, dword, dword, dword, dword, pointer)),
+        "ConnectNamedPipe": (boolean, (handle, pointer)),
+        "DisconnectNamedPipe": (boolean, (handle,)),
+        "FlushFileBuffers": (boolean, (handle,)),
+        "PeekNamedPipe": (boolean, (handle, pointer, dword, pointer, pointer, pointer)),
+        "GetNamedPipeServerProcessId": (boolean, (handle, process_id)),
+        "GetNamedPipeClientProcessId": (boolean, (handle, process_id)),
+        "ReadFile": (boolean, (handle, pointer, dword, count, pointer)),
+        "WriteFile": (boolean, (handle, pointer, dword, count, pointer)),
+        "CancelIoEx": (boolean, (handle, pointer)),
+        "CloseHandle": (boolean, (handle,)),
+        "LocalFree": (pointer, (pointer,)),
+        "OpenProcess": (handle, (dword, boolean, dword)),
+        "GetProcessTimes": (boolean, (handle, *times)),
+        "GetExitCodeProcess": (boolean, (handle, count)),
+        "CreateToolhelp32Snapshot": (handle, (dword, dword)),
+        "Process32FirstW": (boolean, (handle, entry)),
+        "Process32NextW": (boolean, (handle, entry)),
+    }
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    for name, (restype, argtypes) in prototypes.items():
+        function = getattr(k32, name)
+        function.argtypes = argtypes
+        function.restype = restype
+    return k32
+
+
+def _windows_lookup() -> Lookup:
+    if sys.platform != "win32":
+        return lambda _pid: None
+    import ctypes
+    from ctypes import wintypes
+
+    k32 = kernel32()
+    entry_type = _entry_type()
     table: dict[int, tuple[int, str]] = {}
     snapshot = k32.CreateToolhelp32Snapshot(_TH32CS_SNAPPROCESS, 0)
     if snapshot is None or snapshot == wintypes.HANDLE(-1).value:
         return lambda _pid: None
     try:
-        entry = Entry()
-        entry.dwSize = ctypes.sizeof(Entry)
+        entry = entry_type()
+        entry.dwSize = ctypes.sizeof(entry_type)
         more = k32.Process32FirstW(snapshot, ctypes.byref(entry))
         while more:
             table[int(entry.th32ProcessID)] = (int(entry.th32ParentProcessID), entry.szExeFile)
@@ -105,25 +143,12 @@ def _windows_lookup() -> Lookup:
     finally:
         k32.CloseHandle(snapshot)
 
-    def start_ms(pid: int) -> float | None:
-        handle = k32.OpenProcess(_PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
-        if not handle:
-            return None
-        try:
-            times = [wintypes.FILETIME() for _ in range(4)]
-            if not k32.GetProcessTimes(handle, *(ctypes.byref(t) for t in times)):
-                return None
-            created = (times[0].dwHighDateTime << 32) | times[0].dwLowDateTime
-            return created / 10_000 - WINDOWS_EPOCH_OFFSET_MS if created else None
-        finally:
-            k32.CloseHandle(handle)
-
     def lookup(pid: int) -> ProcessInfo | None:
         known = table.get(pid)
         if known is None or pid <= 0:
             return None
-        started = start_ms(pid)
-        return None if started is None else ProcessInfo(pid, known[0], known[1], started)
+        created = _windows_start_raw(pid)
+        return None if created is None else ProcessInfo(pid, known[0], known[1], created / 10_000 - WINDOWS_EPOCH_OFFSET_MS)
 
     return lookup
 
@@ -201,6 +226,93 @@ def process_lookup(platform: str = sys.platform, timeout_s: float = LOOKUP_TIMEO
     if platform.startswith("linux"):
         return _linux_lookup()
     return _ps_lookup(timeout_s)
+
+
+def _windows_start_raw(pid: int) -> int | None:
+    if sys.platform != "win32" or pid <= 0:
+        return None
+    import ctypes
+    from ctypes import wintypes
+
+    k32 = kernel32()
+    handle = k32.OpenProcess(_PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+    if not handle:
+        return None
+    try:
+        # The process object of an exited process stays openable while any handle to it is open. A process that really
+        # exits with code 259 still reads as alive, which GetExitCodeProcess cannot tell apart.
+        code = wintypes.DWORD()
+        if not k32.GetExitCodeProcess(handle, ctypes.byref(code)) or code.value != _STILL_ACTIVE:
+            return None
+        times = [wintypes.FILETIME() for _ in range(4)]
+        if not k32.GetProcessTimes(handle, *(ctypes.byref(t) for t in times)):
+            return None
+        created = (times[0].dwHighDateTime << 32) | times[0].dwLowDateTime
+        return created or None
+    finally:
+        k32.CloseHandle(handle)
+
+
+_PROC_PIDTBSDINFO = 3
+# struct proc_bsdinfo from <sys/proc_info.h> is 136 bytes; pbi_start_tvsec and pbi_start_tvusec are its last two fields.
+_BSDINFO_SIZE = 136
+_BSDINFO_START = 120
+_LIBPROC_PATHS = ("/usr/lib/libproc.dylib", "/usr/lib/libSystem.B.dylib")
+
+
+@functools.cache
+def libproc() -> Any:
+    if sys.platform != "darwin":
+        return None
+    import ctypes
+
+    c_int, c_void_p = ctypes.c_int, ctypes.c_void_p
+    for path in _LIBPROC_PATHS:
+        try:
+            lib = ctypes.CDLL(path)
+        except OSError:
+            continue
+        lib.proc_listallpids.argtypes = (c_void_p, c_int)
+        lib.proc_pidinfo.argtypes = (c_int, c_int, ctypes.c_uint64, c_void_p, c_int)
+        lib.proc_pidfdinfo.argtypes = (c_int, c_int, c_int, c_void_p, c_int)
+        for function in (lib.proc_listallpids, lib.proc_pidinfo, lib.proc_pidfdinfo):
+            function.restype = c_int
+        return lib
+    return None
+
+
+def _darwin_start_raw(pid: int) -> int | None:
+    if sys.platform != "darwin" or pid <= 0:
+        return None
+    import ctypes
+    import struct
+
+    lib = libproc()
+    if lib is None:
+        return None
+    try:
+        pid_info = lib.proc_pidinfo
+        buffer = ctypes.create_string_buffer(_BSDINFO_SIZE)
+        if int(pid_info(pid, _PROC_PIDTBSDINFO, 0, buffer, _BSDINFO_SIZE)) != _BSDINFO_SIZE:
+            return None
+        seconds, micros = struct.unpack_from("<QQ", buffer.raw, _BSDINFO_START)
+    except (OSError, AttributeError, struct.error):
+        return None
+    return seconds * 1_000_000 + micros if seconds else None
+
+
+def _linux_start_raw(pid: int) -> int | None:
+    stat = _read(f"/proc/{pid}/stat") if pid > 0 else None
+    info = None if stat is None else parse_linux_stat(pid, stat, 0, 1)
+    return None if info is None else int(info.start_ms)
+
+
+def process_start_raw(pid: int) -> int | None:
+    if sys.platform == "win32":
+        return _windows_start_raw(pid)
+    if sys.platform == "darwin":
+        return _darwin_start_raw(pid)
+    return _linux_start_raw(pid) if sys.platform.startswith("linux") else None
 
 
 def find_agent_process(self_pid: int | None = None, timeout_s: float = LOOKUP_TIMEOUT_S) -> ProcessInfo | None:

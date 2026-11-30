@@ -15,11 +15,11 @@ from ..files import read_text_if_exists, remove_file
 from ..jsjson import trim, utf16_len, utf16_slice
 from ..liveness import pid_alive
 from ..net.origin import Caller
-from ..net.policy import load_network_config
 from ..parallel import Task
 from ..profiles import AGENT_ENV, BUILTIN_PROFILES, TAB_ID_ENV, canonical_agent
 from ..retention import prune_old_files
 from ..scheduler import Job, Scheduler
+from ..shared.socket_owner import current_connection_pid
 from .codex_config import read_codex_config
 from .db import MailError
 from .history import Who, history, history_counts, log_id, older_than, previews, text_piece
@@ -83,7 +83,6 @@ LOG_REPEAT_S = 600
 
 _AGENT_NAME = re.compile(r"[A-Za-z0-9._-]{1,64}")
 _THREAD_ID = re.compile(r"[A-Za-z0-9-]{1,100}")
-_CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 _ID_PREFIXES = (GENERATED_ID_PREFIX, CODEX_ID_PREFIX)
 _SHORT_ID_CHARS = 4
 _NAME_SLUG_CHARS = 24
@@ -125,10 +124,6 @@ def _generated_id() -> str:
 
 def _may_be_tab(session_id: str) -> bool:
     return not session_id.startswith(_ID_PREFIXES)
-
-
-def is_native_name(value: str) -> bool:
-    return 1 <= utf16_len(value) <= 128 and _CONTROL.search(value) is None
 
 
 def _agent_rank(agent: str) -> int:
@@ -619,6 +614,8 @@ class Messaging:
             result["warnings"] = [*result.get("warnings", []), *notes]
         return result
 
+    # In the shared server, deps.pid is what the client's headers claimed, or the server's own pid when it sent
+    # none; the owner of the connection the current tool call came in on is the operating system's word for it.
     def caller(self) -> Caller:
         own = read_presence(self.deps.home, self._session_id) or {}
         return Caller(
@@ -627,14 +624,16 @@ class Messaging:
             self.deps.env.get(TAB_ID_ENV) or None,
             self.deps.pid,
             self.deps.pid_start,
+            current_connection_pid(),
         )
 
     def _remote_rows(self) -> tuple[list[dict[str, Any]], list[str]]:
         try:
+            from ..net.link import load_config
             from ..net.outbound import outbound_warning, remote_session_rows
             from ..net.transport import network_enabled
 
-            if not network_enabled(load_network_config(self.deps.home)[0]):
+            if not network_enabled(load_config(self.deps.home)):
                 return [], []
             caller = self.caller()
             warning = outbound_warning(self.deps.home, caller)
@@ -855,7 +854,7 @@ class Messaging:
     def mod_log(self, given: Mapping[str, Any]) -> dict[str, Any]:
         peer_name = given["peer"]
         direction = given["direction"]
-        if not is_native_name(peer_name):
+        if not is_model(peer_name):
             raise MailError("peer must be one printable line of at most 128 characters")
         if direction not in ("sent", "received"):
             raise MailError("direction must be sent or received")
@@ -885,7 +884,7 @@ class Messaging:
     def _history_of(self, who: Who) -> list[dict[str, Any]]:
         if who.id is not None and not _history_id(who.id):
             raise MailError(f"not a session id: {who.id}")
-        names = [n for n in who.names if is_native_name(n)][:8]
+        names = [n for n in who.names if is_model(n)][:8]
         if who.id is None and not names:
             raise MailError("history needs session or names")
         return history(self.deps.home, Who(who.id, names))
@@ -918,8 +917,7 @@ class Messaging:
 
     def mod_counts(self, whos: Sequence[Who]) -> dict[str, Any]:
         valid = [
-            Who(who.id if who.id is not None and _history_id(who.id) else None, [n for n in who.names if is_native_name(n)][:8])
-            for who in whos
+            Who(who.id if who.id is not None and _history_id(who.id) else None, [n for n in who.names if is_model(n)][:8]) for who in whos
         ]
         counts = history_counts(self.deps.home, valid)
         return {"counts": [None if v.id is None and not v.names else n for v, n in zip(valid, counts)]}
@@ -933,7 +931,7 @@ class Messaging:
         owner = given.get("owner")
         driver = given.get("driver")
         state = given.get("state")
-        if native_name is not None and not is_native_name(native_name):
+        if native_name is not None and not is_model(native_name):
             raise MailError("nativeName must be one printable line of at most 128 characters")
         if model is not None and not is_model(model):
             raise MailError("model must be one printable line of at most 128 characters")

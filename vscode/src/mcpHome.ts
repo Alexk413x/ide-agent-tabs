@@ -1,6 +1,7 @@
 import * as http from 'node:http';
 import * as path from 'node:path';
 import { isFile, readJson } from './files';
+import type { SharedTransport } from './sharedSettings';
 
 // A Codex tab runs its server on the interpreter that python.json records, so no py.exe stays behind as its parent.
 // The path goes into a TOML literal string and through cmd.exe, so it may not hold a quote, % or !, or end in \.
@@ -16,10 +17,22 @@ export const CLAUDE_TAB_SETTINGS_FILE = 'claude-tab-settings.json';
 const CMD_SAFE_PATH = /^[^"%!^&|<>\x00-\x1f\x7f]+$/;
 
 const COPILOT_HEALTH_TIMEOUT_MS = 500;
+const COPILOT_HTTP_FILE = 'copilot-http.json';
+const COPILOT_BRIDGE_FILE = 'copilot-bridge.json';
 
 export interface CodexHttp {
   python: string;
   headers: string;
+  port: number;
+  tab: string;
+  agent: string;
+  home: string;
+}
+
+// Same rules as CodexBridge in claude-plugin/mcp/src/ide_agent_tabs/profiles.py.
+export interface CodexBridge {
+  python: string;
+  bridge: string;
   port: number;
   tab: string;
   agent: string;
@@ -48,10 +61,6 @@ export function codexPythonOf(python: string | undefined, windows: boolean): str
   return windows ? ['py', '-3'] : ['python3'];
 }
 
-export function codexPython(home: string, windows: boolean): string[] {
-  return codexPythonOf(recordedPython(home, windows), windows);
-}
-
 export function codexHttpOf(python: string | undefined, home: string, windows: boolean, tab: string, agent: string): CodexHttp | undefined {
   const port = readPort(home);
   const headersFile = path.join(home, 'mcp', 'py', 'launch', 'headers.py');
@@ -62,8 +71,12 @@ export function codexHttpOf(python: string | undefined, home: string, windows: b
   return { python, headers, port, tab, agent, home };
 }
 
-export function codexHttp(home: string, windows: boolean, tab: string, agent: string): CodexHttp | undefined {
-  return codexHttpOf(recordedPython(home, windows), home, windows, tab, agent);
+export function codexBridgeOf(http: CodexHttp | undefined, windows: boolean): CodexBridge | undefined {
+  if (http === undefined) return undefined;
+  const stub = path.join(http.home, 'mcp', 'py', 'launch', 'bridge.py');
+  const bridge = windows ? stub.replace(/\\/g, '/') : stub;
+  if (!HTTP_SAFE.test(bridge) || !isFile(stub)) return undefined;
+  return { python: http.python, bridge, port: http.port, tab: http.tab, agent: http.agent, home: http.home };
 }
 
 // Same rules as claude_tab_settings in claude-plugin/mcp/src/ide_agent_tabs/profiles.py.
@@ -72,19 +85,29 @@ export function claudeTabSettingsOf(python: string | undefined, home: string): s
   return python !== undefined && CMD_SAFE_PATH.test(file) && isFile(file) ? file : undefined;
 }
 
-export function claudeTabSettings(home: string, windows: boolean): string | undefined {
-  return claudeTabSettingsOf(recordedPython(home, windows), home);
+function validPort(port: number): number | undefined {
+  return port > 0 && port <= 65535 ? port : undefined;
 }
 
 function copilotConfigPort(home: string): number | undefined {
-  const config = readJson(path.join(home, 'mcp', 'copilot-http.json')) as
+  const config = readJson(path.join(home, 'mcp', COPILOT_HTTP_FILE)) as
     | { mcpServers?: Record<string, { url?: unknown } | undefined> }
     | null
     | undefined;
   const url = config?.mcpServers?.['ide-agent-tabs']?.url;
   const match = typeof url === 'string' ? /^http:\/\/127\.0\.0\.1:([0-9]{1,5})\/mcp$/.exec(url) : null;
-  const port = match ? Number(match[1]) : 0;
-  return port > 0 && port <= 65535 ? port : undefined;
+  return validPort(match ? Number(match[1]) : 0);
+}
+
+function copilotBridgePort(home: string): number | undefined {
+  const config = readJson(path.join(home, 'mcp', COPILOT_BRIDGE_FILE)) as
+    | { mcpServers?: Record<string, { args?: unknown } | undefined> }
+    | null
+    | undefined;
+  const args = config?.mcpServers?.['ide-agent-tabs']?.args;
+  const flag = Array.isArray(args) ? args.indexOf('--port') : -1;
+  const value: unknown = flag >= 0 ? (args as unknown[])[flag + 1] : undefined;
+  return typeof value === 'string' && /^[0-9]{1,5}$/.test(value) ? validPort(Number(value)) : undefined;
 }
 
 export function answersHealth(port: number, timeoutMs = COPILOT_HEALTH_TIMEOUT_MS): Promise<boolean> {
@@ -110,15 +133,23 @@ export function copilotHooksFile(env: NodeJS.ProcessEnv, userHome: string): stri
   return path.join(env.COPILOT_HOME || path.join(userHome, '.copilot'), 'hooks', 'ide-agent-tabs.json');
 }
 
+function copilotConfig(home: string, windows: boolean, port: number, transport: SharedTransport): string | undefined {
+  const slashed = (file: string) => (windows ? file.replace(/\\/g, '/') : file);
+  const bridge = path.join(home, 'mcp', COPILOT_BRIDGE_FILE);
+  if (transport === 'pipe' && copilotBridgePort(home) === port && HTTP_SAFE.test(slashed(bridge)) && isFile(bridge)) return slashed(bridge);
+  const config = slashed(path.join(home, 'mcp', COPILOT_HTTP_FILE));
+  return copilotConfigPort(home) === port && HTTP_SAFE.test(config) ? config : undefined;
+}
+
 export async function copilotHttp(
   home: string,
   windows: boolean,
   hooksFile: string,
   answers: (port: number) => Promise<boolean> = answersHealth,
+  transport: SharedTransport = 'pipe',
 ): Promise<CopilotHttp | undefined> {
   const port = readPort(home);
-  const file = path.join(home, 'mcp', 'copilot-http.json');
-  const config = windows ? file.replace(/\\/g, '/') : file;
-  if (port === undefined || copilotConfigPort(home) !== port || !HTTP_SAFE.test(config) || !isFile(hooksFile)) return undefined;
-  return (await answers(port)) ? { config, port } : undefined;
+  if (port === undefined || !isFile(hooksFile)) return undefined;
+  const config = copilotConfig(home, windows, port, transport);
+  return config !== undefined && (await answers(port)) ? { config, port } : undefined;
 }

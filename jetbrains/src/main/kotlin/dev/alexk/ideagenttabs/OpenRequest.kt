@@ -28,7 +28,12 @@ object Admission {
     }
 }
 
-fun parseCloseId(body: String): String = parseBody(body).required("id")
+data class CloseRequest(val id: String, val closeWindow: Boolean = false)
+
+fun parseClose(body: String): CloseRequest {
+    val obj = parseBody(body)
+    return CloseRequest(obj.required("id"), obj.boolean("closeWindow") ?: false)
+}
 
 data class InputRequest(val id: String, val text: String)
 
@@ -54,6 +59,11 @@ fun parseRevealPath(body: String): Path {
     if (!path.isAbsolute) throw IllegalArgumentException("path must be absolute: $raw")
     return path
 }
+
+fun parseWindowPath(body: String): Path = parseRevealPath(body)
+
+// Both sides are absolute, so normalizing is enough; a Windows path compares without case.
+fun sameFolder(a: Path, b: Path): Boolean = a.normalize() == b.normalize()
 
 private fun realPathOf(path: Path): Path? = try {
     path.toRealPath()
@@ -138,7 +148,7 @@ data class OpenRequest(
             if (model != null && !MODEL_PATTERN.matches(model)) {
                 throw IllegalArgumentException("model must be 1 to 200 characters from letters, digits and . _ : / @ + -")
             }
-            val chosenVia = via?.let { LaunchVia.of(it) ?: throw IllegalArgumentException("via must be 'ori' or 'direct'") }
+            val chosenVia = via?.let { valued<LaunchVia>(it) ?: throw IllegalArgumentException("via must be 'ori' or 'direct'") }
             val ori = agent != null && agent.startsWith(ORI_PREFIX)
             if (ori && chosenVia == LaunchVia.DIRECT) {
                 throw IllegalArgumentException("agent $agent opens through Ori, so via must be 'ori' or left out")

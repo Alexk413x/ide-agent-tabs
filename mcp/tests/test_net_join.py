@@ -7,10 +7,9 @@ import shutil
 import socket
 import threading
 import unittest
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
-from unittest import mock
 
 from ide_agent_tabs.net import pairing, tls, wire
 from ide_agent_tabs.net.client import peers_dir, read_peer_pem
@@ -31,42 +30,13 @@ from ide_agent_tabs.net.policy import (
     save_policy,
 )
 from ide_agent_tabs.version import PACKAGE_VERSION
-from net_support import HAS_OPENSSL, cert_of, create_home, device_of, lock_recorded, make_root, pem_der, wait_until
+from net_support import HAS_OPENSSL, HomesCase, captured_frames, cert_of, device_of, lock_recorded, make_root, pem_der, set_name
+from support import wait_until
 
 HUB_ID = "0123456789abcdef0123456789abcdef"
 OTHER_HUB_ID = "fedcba9876543210fedcba9876543210"
 FAST = pairing.Timeouts(first_frame_s=2.0, handshake_s=10.0, consent_s=5.0, connect_s=2.0, min_interval_s=0.0)
 NEEDS = unittest.skipUnless(HAS_OPENSSL and tls.runtime_problem() is None, "needs an openssl and a TLS 1.3 Python")
-
-
-class Capture:
-    def __init__(self) -> None:
-        self.payloads: list[bytes] = []
-
-    @property
-    def frames(self) -> list[dict[str, Any]]:
-        return [json.loads(payload) for payload in self.payloads]
-
-    @property
-    def kinds(self) -> list[str]:
-        return [frame["t"] for frame in self.frames]
-
-
-@contextlib.contextmanager
-def captured_frames() -> Iterator[Capture]:
-    capture = Capture()
-    real = wire.write_frame
-
-    def record(sock: socket.socket, payload: bytes) -> None:
-        capture.payloads.append(payload)
-        real(sock, payload)
-
-    with mock.patch.object(wire, "write_frame", record):
-        yield capture
-
-
-def set_name(home: str, name: str) -> None:
-    Path(home, "config.json").write_text(json.dumps({"network": {"deviceName": name}}), encoding="utf-8")
 
 
 def reset(home: str) -> None:
@@ -136,17 +106,8 @@ def dial(server: JoinServer, home: str, peer_id: str | None = None, handler: Any
 
 
 @NEEDS
-class JoinTest(unittest.TestCase):
-    a: str
-    b: str
-    c: str
-
-    @classmethod
-    def setUpClass(cls) -> None:
-        root = make_root(cls)
-        cls.a, cls.b, cls.c = (create_home(root, name) for name in ("a", "b", "c"))
-        for home, name in ((cls.a, "alpha"), (cls.b, "bravo"), (cls.c, "charlie")):
-            set_name(home, name)
+class JoinTest(HomesCase):
+    named = True
 
     def setUp(self) -> None:
         for home in (self.a, self.b, self.c):
@@ -170,6 +131,16 @@ class JoinTest(unittest.TestCase):
         self.assertEqual((on_a.device_id, on_a.label, on_a.address), (device_of(self.b), "bravo", "127.0.0.1"))
         self.assertEqual((on_b.device_id, on_b.label, on_b.address), (device_of(self.a), "alpha", "127.0.0.1"))
         self.assertEqual(server.saved, [("bravo", "127.0.0.1")])
+
+    def test_a_joining_machine_named_like_a_wsl_guest_gets_another_label(self) -> None:
+        set_name(self.b, "wsl-ubuntu")
+        self.addCleanup(set_name, self.b, "bravo")
+        make_hub(self.b)
+        server = JoinServer(self, self.a)
+        dial(server, self.b)
+        server.wait_result()
+        (on_a,) = self.members(self.a)
+        self.assertEqual(on_a.label, "peer-wsl-ubuntu")
 
     def test_the_listener_with_a_hub_brings_it_to_a_dialer_without_one(self) -> None:
         key = make_hub(self.a)

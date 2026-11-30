@@ -1,7 +1,10 @@
 from __future__ import annotations
 
 import contextlib
+import math
+import ntpath
 import os
+import posixpath
 import threading
 import time
 import uuid
@@ -10,16 +13,20 @@ from typing import TYPE_CHECKING, Any, Callable, NamedTuple, Protocol, TypeVar
 
 from .agent_config import hook_config_file
 from .clock import now_ms, parse_iso
-from .detection import DRIVER_ERRORS, Detection, available_drivers, detect, read_detection, write_detection
+from .detection import DRIVER_ERRORS, Detection, available_drivers, detect, read_detection, unavailable_reason, write_detection
 from .editor_clis import env_value, path_var_of
 from .files import read_text_if_exists, remove_stale_files
-from .ide_catalog import IdeEntry, find_ide_entry, matches_product, product_matches_name
+from .ide_catalog import IdeEntry, entry_for_product, find_ide_entry, matches_product, product_matches_name
 from .ide_client import IdeCall, IdeError
 from .ide_installs import IdeInstall, discover_ides, ide_launch_command, launch_environment, spawn_ide, system_discovery
 from .installed import is_cmd_shim, is_installed
-from .jsjson import js_round, js_string
+from .jsjson import js_round, js_string, trim
 from .launch_plan import ORI_AGENTS, ORI_PREFIX, LaunchPlan, LaunchRequest, plan_launch
+from .mcp_tools import error_text
+from .net.remote_launch import claude_help_text
+from .net.wsl import Paths, is_wsl, windows_profile
 from .parallel import Task, run_all
+from .processes import spawn_detached
 from .profiles import (
     AGENTS_FILE,
     CONFIG_FILE,
@@ -29,6 +36,7 @@ from .profiles import (
     AgentSettings,
     CopilotHttp,
     claude_tab_settings,
+    codex_bridge,
     codex_http,
     codex_python,
     copilot_http,
@@ -36,20 +44,25 @@ from .profiles import (
     is_copilot_command,
     resolve_focus,
     resolve_settings,
+    rex_host_name,
     variant_settings,
 )
 from .registry import Endpoint, Registry, read_registry
 from .request import OpenRequest, validate_open
 from .reveal import RevealDeps, check_reveal_target, file_manager_command, system_reveal
-from .routing import ChoiceError, IdeCandidate, Project, choose_ide, choose_terminal, project_depth
+from .routing import TIE_TEXT, ChoiceError, IdeCandidate, Project, choose_ide, choose_terminal, rank_windows, same_folder
 from .spec import launch_spec
 from .tab_store import TabStore
-from .terminals import default_terminal_name
+from .terminals import default_terminal_name, terminal_platform
 from .terminals.driver import OpenOptions, TerminalContext, TerminalDriver, TerminalTab
 from .terminals.powershell import ShellProbe, list_power_shells, pick_power_shell, system_probe
+from .terminals.rex import REX, Rex
+from .terminals.rex_remote import REX_NOTE, RexOpen, is_rex_link, is_rex_remote, parse_rex_open, remote_command
+from .wsl_editors import REMOTE_KIND, remote_wsl_launch, wsl_installs
 
 if TYPE_CHECKING:
     from .closed import TranscriptDirs
+    from .net.rex_transport import RexTransport
 
 SPEC_MAX_AGE_MS = 60 * 60 * 1000
 FRESH_TAB_START_MS = 10_000
@@ -57,6 +70,8 @@ IDE_POLL_MS = 500
 IDE_SYNC_WAIT_MS = 40_000
 IDE_PROGRESS_MS = 5_000
 SELF_CLOSE_DELAY_MS = 500
+LINK_TAB_GRACE_MS = 120_000
+LINK_TAB_LIFETIME_MS = 24 * 60 * 60 * 1000
 
 
 def random_uuid() -> str:
@@ -109,17 +124,29 @@ class ServiceDeps(NamedTuple):
     log: Callable[[str], None] | None = None
     presence: PresenceOps | None = None
     user_home: str | None = None
+    claude_help: Callable[[], str] | None = None
+    rex_link: RexTransport | None = None
 
 
 class SystemIdes:
     def __init__(self, platform: str, env: Mapping[str, str]) -> None:
         self.platform = platform
         self.env = env
+        self._paths = Paths()
 
     def discover(self) -> list[IdeInstall]:
-        return discover_ides(system_discovery(self.platform, self.env))
+        ctx = system_discovery(self.platform, self.env)
+        found = discover_ides(ctx)
+        if not is_wsl(self.env, self.platform):
+            return found
+        return wsl_installs(found, windows_profile, self._paths, ctx.fs.read_text, ctx.fs.exists)
 
     def launch(self, install: IdeInstall, folder: str) -> None:
+        if install.kind == REMOTE_KIND:
+            fs = system_discovery(self.platform, self.env).fs
+            remote = remote_wsl_launch(install, folder, self.env, self._paths, fs.read_text, fs.exists)
+            spawn_detached(remote.args, {**launch_environment(self.env), **remote.env}, remote.cwd)
+            return
         comspec = env_value(self.env, "ComSpec", "COMSPEC")
         spawn_ide(ide_launch_command(install, folder, self.platform, comspec), launch_environment(self.env))
 
@@ -129,6 +156,7 @@ class IdeInfo(NamedTuple):
     product: str
     version: str
     projects: list[Project]
+    focused_at: float = 0.0
 
 
 class Started(NamedTuple):
@@ -136,8 +164,22 @@ class Started(NamedTuple):
     why: str | None = None
 
 
-def error_text(e: BaseException) -> str:
-    return str(e) if e.args else type(e).__name__
+def _with_note(result: dict[str, Any], note: str) -> dict[str, Any]:
+    return {**result, "note": note if result.get("note") is None else f"{note} {result['note']}"}
+
+
+def _ide_errors(errors: Sequence[Mapping[str, str]]) -> str:
+    return f" IDE errors: {'; '.join(e['error'] for e in errors)}" if errors else ""
+
+
+def _launch(via: str, model: str | None, product: str, project: object = None) -> dict[str, Any]:
+    launch: dict[str, Any] = {"via": via}
+    if isinstance(project, str) and project != "":
+        launch["project"] = project
+    if model is not None:
+        launch["model"] = model
+    launch["product"] = product
+    return launch
 
 
 def projects_of(reply: Mapping[str, Any]) -> list[Project]:
@@ -154,6 +196,13 @@ def projects_of(reply: Mapping[str, Any]) -> list[Project]:
             Project(js_string(name) if name is not None else "", js_string(path) if path is not None else "", p.get("focused") is True)
         )
     return projects
+
+
+def focused_at_of(reply: Mapping[str, Any]) -> float:
+    value = reply.get("focusedAt")
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0:
+        return 0.0
+    return float(value)
 
 
 def _copy_present(source: Mapping[str, Any], keys: Sequence[str], into: dict[str, Any]) -> None:
@@ -178,6 +227,41 @@ def _pending_reply(entry: IdeEntry, request: OpenRequest, settings: AgentSetting
     }
 
 
+UPDATE_IDE_HINT = "run /ide-agent-tabs:update to update it"
+
+
+def _plural(n: int, word: str) -> str:
+    return f"{n} {word}" if n == 1 else f"{n} {word}s"
+
+
+def _window_outcome(reply: Mapping[str, Any], product: str) -> dict[str, Any]:
+    window = reply.get("window")
+    if window == "closing":
+        return {"windowClosing": True}
+    if window == "kept":
+        left = reply.get("tabsLeft")
+        held = f" {_plural(left, 'agent tab')}" if isinstance(left, int) and not isinstance(left, bool) else " other agent tabs"
+        return {"windowClosing": False, "note": f"The {product} window stays open because it still holds{held}."}
+    return {
+        "windowClosing": False,
+        "note": f"The Agent Tabs plugin in {product} is too old to close windows, so the window stays open; {UPDATE_IDE_HINT}.",
+    }
+
+
+# An IDE plugin from before close-window answers 404 for the route: VS Code with its own JSON error, a JetBrains
+# IDE with its built-in server's page.
+def _close_window_error(e: IdeError, product: str) -> str:
+    body = e.body if isinstance(e.body, dict) else None
+    given = body.get("error") if body is not None else None
+    if e.status == 404 and (not isinstance(given, str) or "route" in given):
+        return f"the Agent Tabs plugin in {product} is too old to close windows; {UPDATE_IDE_HINT}"
+    return error_text(e)
+
+
+def _candidate(info: IdeInfo) -> IdeCandidate:
+    return IdeCandidate(info.endpoint.id, info.endpoint.started_at, info.projects, info.focused_at)
+
+
 def _profile_for(settings: AgentSettings, request: OpenRequest) -> AgentProfile:
     if request.agent is None:
         return settings.default_agent
@@ -200,11 +284,11 @@ class Service:
     def is_windows(self) -> bool:
         return self.deps.platform == "win32"
 
-    def _copilot_http(self, command: str) -> CopilotHttp | None:
+    def _copilot_http(self, command: str, pipe: bool) -> CopilotHttp | None:
         if not is_copilot_command(command):
             return None
         hooks_file = hook_config_file("copilot", self.deps.env, self.deps.user_home or os.path.expanduser("~"), self.deps.platform)
-        return copilot_http(self.deps.home, self.is_windows, hooks_file)
+        return copilot_http(self.deps.home, self.is_windows, hooks_file, pipe=pipe)
 
     def settings(self) -> AgentSettings:
         agents_path = os.path.join(self.deps.home, AGENTS_FILE)
@@ -244,6 +328,7 @@ class Service:
             product if isinstance(product, str) else endpoint.product,
             version if isinstance(version, str) else endpoint.version,
             projects_of(reply),
+            focused_at_of(reply),
         )
 
     def _infos(self, endpoints: Sequence[Endpoint]) -> tuple[list[IdeInfo], list[dict[str, str]]]:
@@ -405,7 +490,10 @@ class Service:
         except DRIVER_ERRORS:
             return []
 
-    def open_tab(self, given: Mapping[str, Any], wait: str = "full", on_progress: Progress | None = None) -> dict[str, Any]:
+    # A peer's open passes start_ide=False, so a remote request never starts the IDE that startIde names.
+    def open_tab(
+        self, given: Mapping[str, Any], wait: str = "full", on_progress: Progress | None = None, *, start_ide: bool = True
+    ) -> dict[str, Any]:
         try:
             request = validate_open(dict(given))
         except ValueError as e:
@@ -413,17 +501,19 @@ class Service:
         endpoints = self._registry().endpoints
         settings = self.settings()
         request = request.with_focus(resolve_focus(settings.terminal.focus_new_tabs, request.focus))
+        if request.new_window:
+            return self._open_new_window(request, endpoints, settings, wait, on_progress)
         if request.ide is not None:
             driver = self._driver(request.ide)
             if driver is not None:
                 if not self._driver_available(driver):
-                    raise ToolError(f"terminal {driver.name} is not available on this machine")
+                    raise ToolError(f"terminal {driver.name} is not available on this machine: {unavailable_reason(driver, self.ctx)}")
                 return self._open_in_terminal(driver, request, "named by ide")
             endpoint = next((e for e in endpoints if e.id == request.ide), None)
             if endpoint is not None:
                 return self._open_in_ide(endpoint, request, "named by ide")
             return self._open_named(request.ide, request, endpoints, settings, wait, on_progress)
-        return self._route(request, endpoints, settings)
+        return self._route(request, endpoints, settings, wait, on_progress, start_ide)
 
     def _caller_host(self) -> tuple[str | None, str | None]:
         own = self.deps.env.get(TAB_ID_ENV)
@@ -434,23 +524,73 @@ class Service:
         except (OSError, ValueError, IdeError):
             return own, None
 
-    def _route(self, request: OpenRequest, endpoints: Sequence[Endpoint], settings: AgentSettings) -> dict[str, Any]:
+    def _route(
+        self,
+        request: OpenRequest,
+        endpoints: Sequence[Endpoint],
+        settings: AgentSettings,
+        wait: str = "full",
+        on_progress: Progress | None = None,
+        start_ide: bool = True,
+    ) -> dict[str, Any]:
+        host = settings.terminal.tab_host
+        if settings.terminal.tab_routing == "fixed" and host is not None:
+            fixed = self._open_fixed(host, request, endpoints, settings, wait, on_progress, start_ide)
+            if fixed is not None:
+                return fixed
+            routed = self._route_in_order(request, endpoints, settings, wait, on_progress, start_ide)
+            return _with_note(routed, f"tabHost {host} isn't available here, so the tab opened by the usual order.")
+        return self._route_in_order(request, endpoints, settings, wait, on_progress, start_ide)
+
+    def _open_fixed(
+        self,
+        host: str,
+        request: OpenRequest,
+        endpoints: Sequence[Endpoint],
+        settings: AgentSettings,
+        wait: str,
+        on_progress: Progress | None,
+        start_ide: bool,
+    ) -> dict[str, Any] | None:
+        driver = self._driver(host)
+        if driver is not None:
+            if not self._driver_available(driver):
+                return None
+            return self._open_in_terminal(driver, request, f"tabRouting is fixed; tabHost {host}")
+        if find_ide_entry(host) is None:
+            return None
+        if any(product_matches_name(e.product, host) for e in endpoints) or start_ide:
+            opened = self._open_named(host, request, endpoints, settings, wait, on_progress)
+            return {**opened, "reason": f"tabRouting is fixed; {opened['reason']}"}
+        return None
+
+    def _route_in_order(
+        self,
+        request: OpenRequest,
+        endpoints: Sequence[Endpoint],
+        settings: AgentSettings,
+        wait: str,
+        on_progress: Progress | None,
+        start_ide: bool,
+    ) -> dict[str, Any]:
         own, caller_host = self._caller_host()
         caller_terminal = self._driver(caller_host)
         if settings.terminal.tab_routing == "caller" and caller_terminal is not None and self._driver_available(caller_terminal):
             near = self._stored_tab(own)
             return self._open_in_terminal(caller_terminal, request, "tabRouting is caller; the caller's terminal window", near)
         infos, errors = self._infos(endpoints)
-        candidates = [IdeCandidate(i.endpoint.id, i.endpoint.started_at, i.projects) for i in infos]
+        candidates = [_candidate(i) for i in infos]
         choice = choose_ide(candidates, request.path, self.is_windows, caller_host, settings.terminal.tab_routing)
         if choice is not None:
             endpoint = next(i.endpoint for i in infos if i.endpoint.id == choice.name)
             return self._open_in_ide(endpoint, request, choice.reason)
+        if start_ide and settings.terminal.start_ide is not None:
+            return self._open_named(settings.terminal.start_ide, request, endpoints, settings, wait, on_progress)
         available = [d.name for d in self._available_drivers()]
-        terminal = choose_terminal(settings.terminal.preferred_terminal, default_terminal_name(self.deps.platform, available), available)
+        default = default_terminal_name(terminal_platform(self.deps.platform, self.deps.env), available)
+        terminal = choose_terminal(settings.terminal.preferred_terminal, default, available)
         if isinstance(terminal, ChoiceError):
-            detail = f" IDE errors: {'; '.join(e['error'] for e in errors)}" if errors else ""
-            raise ToolError(f"{terminal.error}.{detail}")
+            raise ToolError(f"{terminal.error}.{_ide_errors(errors)}")
         driver = next(d for d in self.deps.drivers if d.name == terminal.name)
         return self._open_in_terminal(driver, request, terminal.reason)
 
@@ -472,6 +612,17 @@ class Service:
                 f"no running IDE or terminal with id {name}, and no IDE by that name; pass an IDE name such as vscode, idea or "
                 "android-studio, or an id that the Agent Tabs command line's list-ides prints"
             )
+        return self._start_and_open(entry, request, endpoints, settings, wait, on_progress)
+
+    def _start_and_open(
+        self,
+        entry: IdeEntry,
+        request: OpenRequest,
+        endpoints: Sequence[Endpoint],
+        settings: AgentSettings,
+        wait: str,
+        on_progress: Progress | None,
+    ) -> dict[str, Any]:
         install = next((i for i in self._discover() if i.key == entry.key), None)
         if install is None:
             return self._fallback(request, f"{entry.name} isn't installed")
@@ -490,20 +641,65 @@ class Service:
 
     def _open_in_running(self, entry: IdeEntry | None, matching: Sequence[Endpoint], request: OpenRequest) -> dict[str, Any]:
         infos, _ = self._infos(matching)
-
-        def depth_of(i: IdeInfo) -> int:
-            depths = [project_depth(p.path, request.path, self.is_windows) for p in i.projects]
-            return max([-1, *(d if d is not None else -1 for d in depths)])
-
-        ranked = sorted(((i, depth_of(i)) for i in infos), key=lambda r: (-r[1], -r[0].endpoint.started_at))
-        best = ranked[0] if ranked else None
-        endpoint = best[0].endpoint if best is not None else max(matching, key=lambda e: e.started_at)
+        _, caller = self._caller_host()
+        ranked = rank_windows([_candidate(i) for i in infos], request.path, self.is_windows, caller)
+        endpoint = (
+            next(i.endpoint for i in infos if i.endpoint.id == ranked.candidate.id)
+            if ranked is not None
+            else max(matching, key=lambda e: e.started_at)
+        )
         label = entry.name if entry is not None else endpoint.product
-        if best is not None and best[1] >= 0:
-            reason = f"{label} is running; an open project contains the path"
+        tie = TIE_TEXT.get(ranked.tie) if ranked is not None else None
+        if ranked is not None and ranked.depth >= 0:
+            reason = f"{label} is running; an open project contains the path" + (f"; {tie}" if tie else "")
         else:
-            reason = f"{label} is running; most recently started"
+            reason = f"{label} is running; " + (f"no open project contains the path; {tie}" if tie else "most recently started")
         return self._open_in_ide(endpoint, request, reason)
+
+    def _open_new_window(
+        self,
+        request: OpenRequest,
+        endpoints: Sequence[Endpoint],
+        settings: AgentSettings,
+        wait: str,
+        on_progress: Progress | None,
+    ) -> dict[str, Any]:
+        if request.ide is not None and (self._driver(request.ide) is not None or any(e.id == request.ide for e in endpoints)):
+            raise ToolError(
+                f"newWindow opens an IDE window and needs an IDE name, but ide is {request.ide}, a terminal or an endpoint id; "
+                "pass an IDE name such as vscode or idea, or leave ide out"
+            )
+        _, caller = self._caller_host()
+        entry = self._new_window_ide(request, endpoints, settings, caller)
+        matching = [e for e in endpoints if matches_product(entry, e.product)]
+        infos, _ = self._infos(matching)
+        holders = [i for i in infos if any(same_folder(p.path, request.path, self.is_windows) for p in i.projects)]
+        holder = rank_windows([_candidate(i) for i in holders], request.path, self.is_windows, caller)
+        if holder is None:
+            return self._start_and_open(entry, request, endpoints, settings, wait, on_progress)
+        endpoint = next(i.endpoint for i in holders if i.endpoint.id == holder.candidate.id)
+        opened = self._open_in_ide(endpoint, request, f"newWindow; a {entry.name} window already has the folder open")
+        note = f"A {entry.name} window already has {request.path} open, and editors focus that window instead of opening a second one."
+        return {**opened, "note": note}
+
+    def _new_window_ide(self, request: OpenRequest, endpoints: Sequence[Endpoint], settings: AgentSettings, caller: str | None) -> IdeEntry:
+        if request.ide is not None:
+            named = find_ide_entry(request.ide)
+            if named is None:
+                raise ToolError(f"no IDE by the name {request.ide}; pass an IDE name such as vscode, idea or android-studio")
+            return named
+        own = next((e for e in endpoints if e.id == caller), None)
+        found = entry_for_product(own.product) if own is not None else None
+        if found is None and settings.terminal.start_ide is not None:
+            found = find_ide_entry(settings.terminal.start_ide)
+        if found is None:
+            infos, _ = self._infos(endpoints)
+            products = {i.endpoint.id: i.product for i in infos if entry_for_product(i.product) is not None}
+            best = rank_windows([_candidate(i) for i in infos if i.endpoint.id in products], request.path, self.is_windows)
+            found = entry_for_product(products[best.candidate.id]) if best is not None else None
+        if found is None:
+            raise ToolError("newWindow needs an IDE and none is running or configured; pass ide with an IDE name such as vscode or idea")
+        return found
 
     def _finish_start(self, entry: IdeEntry, request: OpenRequest, s: Started) -> dict[str, Any]:
         if s.endpoint is None:
@@ -610,37 +806,25 @@ class Service:
             near = self._stored_tab(own)
             opened = self._open_in_terminal(driver, request, f"{why}; the caller's terminal", near)
         else:
-            routed = self._route(request, endpoints, settings)
+            routed = self._route(request, endpoints, settings, start_ide=False)
             opened = {**routed, "reason": f"{why}; {routed['reason']}"}
-        note = f"{why}, so the tab opened in {js_string(opened.get('product'))} instead."
-        return {**opened, "note": note if opened.get("note") is None else f"{note} {opened['note']}"}
+        return _with_note(opened, f"{why}, so the tab opened in {js_string(opened.get('product'))} instead.")
 
     def _open_in_ide(self, endpoint: Endpoint, request: OpenRequest, reason: str) -> dict[str, Any]:
-        body: dict[str, Any] = {"path": request.path}
-        if request.agent is not None:
-            body["agent"] = request.agent
-        if request.prompt is not None:
-            body["prompt"] = request.prompt
-        if request.args:
-            body["args"] = request.args
-        if request.env:
-            body["env"] = request.env
-        if request.model is not None:
-            body["model"] = request.model
-        if request.via is not None:
-            body["via"] = request.via
-        body["focus"] = request.focus is True
+        fields = (
+            ("agent", request.agent),
+            ("prompt", request.prompt),
+            ("args", request.args or None),
+            ("env", request.env or None),
+            ("model", request.model),
+            ("via", request.via),
+        )
+        body: dict[str, Any] = {"path": request.path, **{k: v for k, v in fields if v is not None}, "focus": request.focus is True}
         try:
             reply = self.call_ide(endpoint, "open", body)
         except Exception as e:
             raise ToolError(error_text(e)) from e
-        launch: dict[str, Any] = {"via": "ori" if reply.get("via") == "ori" else "direct"}
-        project = reply.get("project")
-        if isinstance(project, str) and project != "":
-            launch["project"] = project
-        if request.model is not None:
-            launch["model"] = request.model
-        launch["product"] = endpoint.product
+        launch = _launch("ori" if reply.get("via") == "ori" else "direct", request.model, endpoint.product, reply.get("project"))
         self._mark_opened(reply.get("id"), endpoint.id, request.prompt is None, launch)
         result: dict[str, Any] = {}
         _copy_present(reply, ["id"], result)
@@ -674,16 +858,16 @@ class Service:
         power_shell = self._power_shell(settings.terminal.shell)
         ctx = self.ctx if power_shell is None else self.ctx.with_power_shell(power_shell)
         try:
-            opened = driver.open(ctx, spec, profile.label, OpenOptions(settings.terminal.terminal_window, near, request.focus is True))
+            options = OpenOptions(
+                settings.terminal.terminal_window, near, request.focus is True, settings.terminal.windows_terminal_profile
+            )
+            opened = driver.open(ctx, spec, profile.label, options)
         except Exception as e:
             raise ToolError(f"{driver.label}: {error_text(e)}") from e
         tab = {k: v for k, v in opened.items() if k != "note"}
         note = opened.get("note")
         self.store.add(tab)
-        launch: dict[str, Any] = {"via": plan.via}
-        if request.model is not None:
-            launch["model"] = request.model
-        launch["product"] = driver.label
+        launch = _launch(plan.via, request.model, driver.label)
         self._mark_opened(tab["id"], driver.name, request.prompt is None, launch)
         result: dict[str, Any] = {
             "id": tab["id"],
@@ -702,6 +886,9 @@ class Service:
     def _plan_terminal_launch(
         self, profile: AgentProfile, request: OpenRequest, settings: AgentSettings, detection: Detection | None, tab_id: str
     ) -> LaunchPlan:
+        http = codex_http(self.deps.home, self.is_windows, tab_id, profile.name)
+        pipe = settings.terminal.shared_transport == "pipe"
+        bridge = codex_bridge(http, self.is_windows) if pipe else None
         try:
             return plan_launch(
                 profile,
@@ -716,8 +903,9 @@ class Service:
                     via=request.via,
                     cmd_shim=self.is_windows and is_cmd_shim(profile.command, self.ctx.path_var),
                     python=codex_python(self.deps.home, self.is_windows),
-                    http=codex_http(self.deps.home, self.is_windows, tab_id, profile.name),
-                    copilot=self._copilot_http(profile.command),
+                    http=http,
+                    bridge=bridge,
+                    copilot=self._copilot_http(profile.command, pipe),
                     claude_settings=claude_tab_settings(self.deps.home, self.is_windows),
                     cwd=request.path,
                 ),
@@ -767,7 +955,7 @@ class Service:
         dead: set[str] = set()
         errors: list[dict[str, str]] = []
         for driver in [only] if only is not None else self._available_drivers():
-            mine = [t for t in tabs if t["terminal"] == driver.name]
+            mine = [t for t in tabs if t["terminal"] == driver.name and not is_rex_remote(t)]
             if not mine:
                 continue
             try:
@@ -815,10 +1003,232 @@ class Service:
             alive, terminal_errors = self._terminal_tabs(driver)
             tabs.extend({"id": t["id"], "agent": t["agent"], "path": t["path"], "ide": t["terminal"]} for t in alive)
             errors.extend(terminal_errors)
+            if driver is None or driver.name == REX:
+                tabs.extend(self._rex_remote_rows())
+                tabs.extend(self._rex_link_rows())
         result: dict[str, Any] = {"tabs": tabs}
         if errors:
             result["errors"] = errors
         return result
+
+    def rex_host(self, host: str) -> str | None:
+        return next((label for label in self.settings().terminal.rex_hosts if rex_host_name(label) == host), None)
+
+    def rex_tab(self, tab_id: str | None) -> TerminalTab | None:
+        record = self._stored_tab(tab_id)
+        return record if record is not None and is_rex_remote(record) else None
+
+    def _rex_driver(self) -> Rex:
+        driver = self._driver(REX)
+        if not isinstance(driver, Rex):
+            raise ToolError("Rex is not available to this server")
+        if not self._driver_available(driver):
+            raise ToolError(f"terminal rex is not available on this machine: {unavailable_reason(driver, self.ctx)}")
+        return driver
+
+    def rex_link(self) -> RexTransport:
+        if self.deps.rex_link is not None:
+            return self.deps.rex_link
+        from .net.rex_transport import transport_for
+
+        return transport_for(self.deps.home)
+
+    # The link request needs a task and carries no focus, so an open without a prompt or with focus set takes the direct route.
+    def _open_through_link(self, label: str, request: RexOpen, sender: Mapping[str, str] | None) -> dict[str, Any] | None:
+        from .messaging.sessions import SESSION_ID
+        from .net.client import NetClientError
+        from .net.outbound import PEER_REPLY_INVALID, refusal_text
+        from .net.rex_transport import NoInbox
+
+        if request.prompt is None or request.focus is not None:
+            return None
+        body: dict[str, Any] = {"agent": request.agent, "path": request.path, "task": request.prompt}
+        if request.model is not None:
+            body["model"] = request.model
+        if sender is not None:
+            body["from"] = dict(sender)
+        try:
+            reply = self.rex_link().request(label, "open", body)
+        except NoInbox:
+            return None
+        except NetClientError as e:
+            raise ToolError(f"Rex: {error_text(e)}") from e
+        name = rex_host_name(label)
+        if reply.get("ok") is not True:
+            raise ToolError(refusal_text(name, reply, body))
+        answered = reply.get("body")
+        tab_id = answered.get("tab") if isinstance(answered, dict) else None  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
+        if not isinstance(tab_id, str) or SESSION_ID.fullmatch(tab_id) is None:
+            raise ToolError(PEER_REPLY_INVALID)
+        self.store.add(
+            {
+                "id": tab_id,
+                "terminal": REX,
+                "agent": request.agent,
+                "path": request.path,
+                "createdAt": now_ms(),
+                "rexHost": label,
+                "rexLink": True,
+            }
+        )
+        return {"remote": name, "tab": tab_id, "via": "rex-link"}
+
+    def open_rex_tab(self, label: str, given: Mapping[str, Any], admit: Callable[[], Mapping[str, str] | None]) -> dict[str, Any]:
+        try:
+            request = parse_rex_open(given)
+        except ValueError as e:
+            raise ToolError(error_text(e)) from e
+        sender = admit()
+        driver = self._rex_driver()
+        linked = self._open_through_link(label, request, sender)
+        if linked is not None:
+            return linked
+        try:
+            argv = remote_command(request, self.deps.claude_help or claude_help_text)
+        except ValueError as e:
+            raise ToolError(error_text(e)) from e
+        settings = self.settings()
+        profile = find_profile(settings.profiles, request.agent)
+        focus = resolve_focus(settings.terminal.focus_new_tabs, request.focus)
+        dedicated = settings.terminal.terminal_window == "dedicated"
+        try:
+            block, window, session = driver.open_remote(
+                self.ctx, label, profile.label if profile is not None else request.agent, request.path, focus, dedicated, argv
+            )
+        except Exception as e:
+            raise ToolError(f"Rex: {error_text(e)}") from e
+        tab_id = (self.deps.new_id or random_uuid)()
+        tab: TerminalTab = {
+            "id": tab_id,
+            "terminal": REX,
+            "agent": request.agent,
+            "path": request.path,
+            "createdAt": now_ms(),
+            "terminalId": block,
+            "session": session,
+            "rexHost": label,
+        }
+        if window is not None:
+            tab["window"] = window
+        self.store.add(tab)
+        return {"remote": rex_host_name(label), "tab": tab_id, "via": "rex", "agent": request.agent, "note": REX_NOTE}
+
+    def _close_through_link(self, record: TerminalTab, label: str) -> dict[str, Any]:
+        from .net.client import NetClientError
+        from .net.outbound import refusal_text
+        from .net.rex_transport import NoInbox
+
+        name = rex_host_name(label)
+        body = {"tab": record["id"]}
+        try:
+            reply = self.rex_link().request(label, "close", body)
+        except NoInbox as e:
+            raise ToolError(f"{error_text(e)}. Close tab {record['id']} on that machine.") from e
+        except NetClientError as e:
+            raise ToolError(f"Rex: {error_text(e)}") from e
+        if reply.get("ok") is not True:
+            raise ToolError(refusal_text(name, reply, body))
+        self.store.remove({record["id"]})
+        return {"id": record["id"], "remote": name, "via": "rex-link", "closed": True}
+
+    def close_rex_tab(
+        self, record: TerminalTab, host: str | None, close_window: bool, admit: Callable[[], Mapping[str, str] | None]
+    ) -> dict[str, Any]:
+        label = record["rexHost"]
+        name = rex_host_name(label)
+        if host is not None and host != name:
+            raise ToolError(f"tab {record['id']} is on {name}, not {host}")
+        if close_window:
+            raise ToolError("closeWindow can't be set for a tab on another machine; the other machine closes its own windows")
+        if label not in self.settings().terminal.rex_hosts:
+            raise ToolError(f"{label} is not in rexHosts in config.json, so this server doesn't use it")
+        admit()
+        if is_rex_link(record):
+            return self._close_through_link(record, label)
+        driver = self._rex_driver()
+        try:
+            driver.close_remote(self.ctx, label, record)
+        except Exception as e:
+            raise ToolError(f"Rex: {error_text(e)}") from e
+        self.store.remove({record["id"]})
+        return {"id": record["id"], "remote": name, "via": "rex", "closed": True}
+
+    def _rex_remote_rows(self) -> list[dict[str, Any]]:
+        hosts = set(self.settings().terminal.rex_hosts)
+        remote = [t for t in self.store.read() if is_rex_remote(t) and not is_rex_link(t) and t["rexHost"] in hosts]
+        if not remote:
+            return []
+        driver = self._driver(REX)
+        rex = driver if isinstance(driver, Rex) and self._driver_available(driver) else None
+        groups = list(dict.fromkeys((t["rexHost"], t.get("session")) for t in remote))
+
+        def blocks(group: tuple[str, Any]) -> set[str] | None:
+            host, session = group
+            return rex.remote_blocks(self.ctx, host, session) if rex is not None and isinstance(session, str) else None
+
+        found = dict(zip(groups, run_all([lambda g=g: blocks(g) for g in groups])))
+        rows: list[dict[str, Any]] = []
+        gone: set[str] = set()
+        for t in remote:
+            answered = found[(t["rexHost"], t.get("session"))]
+            if answered is not None and t.get("terminalId") not in answered:
+                gone.add(t["id"])
+                continue
+            row: dict[str, Any] = {
+                "id": t["id"],
+                "agent": t["agent"],
+                "path": t["path"],
+                "ide": REX,
+                "remote": rex_host_name(t["rexHost"]),
+                "via": "rex",
+            }
+            if answered is None:
+                row["offline"] = True
+            rows.append(row)
+        if gone:
+            self.store.remove(gone)
+        return rows
+
+    def _rex_link_rows(self) -> list[dict[str, Any]]:
+        from .net.client import NetClientError
+
+        hosts = set(self.settings().terminal.rex_hosts)
+        linked = [t for t in self.store.read() if is_rex_link(t) and t["rexHost"] in hosts]
+        if not linked:
+            return []
+        link = self.rex_link()
+        labels = list(dict.fromkeys(t["rexHost"] for t in linked))
+
+        def listed(label: str) -> set[str] | None:
+            try:
+                return {s.id for s in link.inventory(label).sessions}
+            except NetClientError:
+                return None
+
+        found = dict(zip(labels, run_all([lambda label=label: listed(label) for label in labels])))
+        now = now_ms()
+        rows: list[dict[str, Any]] = []
+        gone: set[str] = set()
+        for t in linked:
+            age = now - t["createdAt"]
+            ids = found[t["rexHost"]]
+            if age >= (LINK_TAB_LIFETIME_MS if ids is None else LINK_TAB_GRACE_MS) and (ids is None or t["id"] not in ids):
+                gone.add(t["id"])
+                continue
+            row: dict[str, Any] = {
+                "id": t["id"],
+                "agent": t["agent"],
+                "path": t["path"],
+                "ide": REX,
+                "remote": rex_host_name(t["rexHost"]),
+                "via": "rex-link",
+            }
+            if ids is None:
+                row["offline"] = True
+            rows.append(row)
+        if gone:
+            self.store.remove(gone)
+        return rows
 
     def reveal(self, target: str, preferred: str | None, session_folders: Sequence[str]) -> dict[str, Any]:
         endpoints = self._registry().endpoints
@@ -845,7 +1255,7 @@ class Service:
             errors.append(error_text(e))
         return {"ok": False, "reason": "; ".join(errors)}
 
-    def close_tab(self, tab_id: str | None = None) -> dict[str, Any]:
+    def close_tab(self, tab_id: str | None = None, close_window: bool = False) -> dict[str, Any]:
         own = self.deps.env.get(TAB_ID_ENV)
         target = tab_id if tab_id is not None else own
         if not target:
@@ -855,17 +1265,29 @@ class Service:
             with contextlib.suppress(Exception):
                 ending = self.deps.presence.read(self.deps.home, target)
         record = self._stored_tab(target)
+        if record is not None and is_rex_remote(record):
+            return self.close_rex_tab(record, None, close_window, lambda: None)
         if record is not None:
-            return self._close_terminal_tab(record, target, target == own, ending)
+            closed = self._close_terminal_tab(record, target, target == own, ending)
+            if close_window:
+                closed["note"] = f"{closed['product']} closes a window by itself once the window's last tab closes."
+            closed.pop("product", None)
+            return closed
         owner = self._ide_owner(target)
         if owner is None:
             raise ToolError(f"no open agent tab with id {target}; list_tabs shows the open ones")
+        body: dict[str, Any] = {"id": target}
+        if close_window:
+            body["closeWindow"] = True
         try:
-            self.call_ide(owner, "close", {"id": target})
+            reply = self.call_ide(owner, "close", body)
         except Exception as e:
             raise ToolError(error_text(e)) from e
         self._record_ended(ending)
-        return {"id": target, "ide": owner.id, "closed": True}
+        result: dict[str, Any] = {"id": target, "ide": owner.id, "closed": True}
+        if close_window:
+            result.update(_window_outcome(reply, owner.product))
+        return result
 
     def _close_terminal_tab(self, record: TerminalTab, target: str, is_self: bool, ending: dict[str, Any] | None) -> dict[str, Any]:
         driver = self._driver(record["terminal"])
@@ -884,13 +1306,46 @@ class Service:
                     close()
 
             threading.Timer(self.deps.self_close_delay_ms / 1000, close_quietly).start()
-            return {"id": target, "ide": driver.name, "closing": True}
+            return {"id": target, "ide": driver.name, "closing": True, "product": driver.label}
         try:
             close()
         except Exception as e:
             raise ToolError(f"{driver.label}: {error_text(e)}") from e
         self._record_ended(ending)
-        return {"id": target, "ide": driver.name, "closed": True}
+        return {"id": target, "ide": driver.name, "closed": True, "product": driver.label}
+
+    # An IDE window is closed only when the IDE itself finds no agent tab in it, so the check and the close happen
+    # together there. A terminal window needs no tool: it closes by itself with its last tab, and one with no agent
+    # tab left holds only the user's own shells.
+    def close_window(self, path: str, ide: str | None = None) -> dict[str, Any]:
+        if trim(path) == "" or not (ntpath.isabs(path) if self.is_windows else posixpath.isabs(path)):
+            raise ToolError(f"path must be an absolute folder path: {path}")
+        driver = self._driver(ide)
+        if driver is not None:
+            raise ToolError(
+                f"{driver.label} closes a window by itself once its last tab closes, and a {driver.label} window with no agent tab "
+                "holds only the user's own shells, so Agent Tabs leaves it open"
+            )
+        endpoints = self._registry().endpoints
+        if ide is not None:
+            endpoints = [e for e in endpoints if e.id == ide] or [e for e in endpoints if product_matches_name(e.product, ide)]
+            if not endpoints:
+                raise ToolError(f"no running IDE matches {ide}; the Agent Tabs command line's list-ides prints the ids")
+        infos, errors = self._infos(endpoints)
+        found = [(i, p) for i in infos for p in i.projects if same_folder(p.path, path, self.is_windows)]
+        if not found:
+            raise ToolError(f"no IDE window has {path} open.{_ide_errors(errors)}")
+        if len(found) > 1:
+            listed = ", ".join(f"{i.endpoint.id} ({i.product})" for i, _ in found)
+            raise ToolError(f"{len(found)} IDE windows have {path} open: {listed}; pass ide set to one of those ids")
+        info, project = found[0]
+        try:
+            self.call_ide(info.endpoint, "close-window", {"path": project.path})
+        except IdeError as e:
+            raise ToolError(_close_window_error(e, info.product)) from e
+        except Exception as e:
+            raise ToolError(error_text(e)) from e
+        return {"ide": info.endpoint.id, "product": info.product, "path": project.path, "closing": True}
 
     def _record_ended(self, ending: dict[str, Any] | None) -> None:
         if ending is None:
@@ -916,7 +1371,7 @@ class Service:
 
     def find_host(self, tab_id: str) -> str | None:
         record = self._stored_tab(tab_id)
-        if record is not None:
+        if record is not None and not is_rex_remote(record):
             return record["terminal"]
         owner = self._ide_owner(tab_id)
         return owner.id if owner is not None else None
@@ -926,7 +1381,7 @@ class Service:
         if driver is not None:
             if not driver.can_input:
                 return {"ok": False, "reason": f"{driver.label} can't take input from outside", "canInput": False, "host": host}
-            record = next((t for t in self.store.read() if t["id"] == tab_id and t["terminal"] == host), None)
+            record = next((t for t in self.store.read() if t["id"] == tab_id and t["terminal"] == host and not is_rex_remote(t)), None)
             if record is None:
                 return {"ok": False, "reason": f"no {driver.label} tab with id {tab_id}"}
             try:

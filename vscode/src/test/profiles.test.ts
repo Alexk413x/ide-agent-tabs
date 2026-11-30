@@ -7,22 +7,52 @@ import { test } from 'node:test';
 import { AgentSettings, readDefaultAgent } from '../agentSettings';
 import {
   CWD_ENV,
+  codexBridgeArg,
   codexHttpArg,
   cwdHeader,
   isCopilotCommand,
+  launchContext,
   launchOf,
   LaunchContext,
   planLaunch,
+  withCodexBridge,
   withCodexHttp,
   withCodexPython,
   withCopilotHttp,
 } from '../launchPlan';
-import { answersHealth, CLAUDE_TAB_SETTINGS_FILE, claudeTabSettings, codexHttp, codexPython, copilotHooksFile, copilotHttp } from '../mcpHome';
+import {
+  answersHealth,
+  CLAUDE_TAB_SETTINGS_FILE,
+  claudeTabSettingsOf,
+  codexBridgeOf,
+  codexHttpOf,
+  codexPythonOf,
+  copilotHooksFile,
+  copilotHttp,
+  recordedPython,
+} from '../mcpHome';
 import { findOnPath, isInstalled } from '../pathLookup';
 import { AGENTS_FILE, agentEntries, AgentProfile, BUILTIN_PROFILES, CODEX_TAB_ARGS, findProfile, profile } from '../profiles';
 import { BadRequest, checkEnv } from '../request';
-import { CONFIG_FILE, DETECTED_FILE, DetectedOri, parseDetected, SHARED_DEFAULTS, SharedSettings, userSettingValue, withSharedValue } from '../sharedSettings';
+import {
+  CONFIG_FILE,
+  DETECTED_FILE,
+  DetectedOri,
+  parseDetected,
+  pickedRexHosts,
+  readSharedSettings,
+  rexHostChoices,
+  SHARED_DEFAULTS,
+  SharedSettings,
+  SharedTransport,
+  userSettingValue,
+  withSharedValue,
+} from '../sharedSettings';
 import { onWindows, tempDir } from './support';
+
+const codexPython = (home: string, windows: boolean) => codexPythonOf(recordedPython(home, windows), windows);
+const codexHttp = (home: string, windows: boolean, tab: string, agent: string) => codexHttpOf(recordedPython(home, windows), home, windows, tab, agent);
+const claudeTabSettings = (home: string, windows: boolean) => claudeTabSettingsOf(recordedPython(home, windows), home);
 
 function fixture() {
   const home = tempDir('iat-agents-');
@@ -279,14 +309,14 @@ test('shared settings default when config.json is missing or lacks the keys', ()
   assert.deepEqual(settings.shared(), SHARED_DEFAULTS);
   assert.deepEqual(settings.sharedFound(), {});
   write(CONFIG_FILE, '{"defaultAgent": "codex"}');
-  assert.deepEqual(settings.shared(), { tabRouting: 'project', terminal: 'auto', shell: 'auto', terminalWindow: 'last', launchVia: 'direct', closeAfterHandoff: true, allowResume: true, showOriAgents: false, showLmStudioAgents: false, showOllamaAgents: false, focusNewTabs: 'auto', claudeMod: 'on' });
+  assert.deepEqual(settings.shared(), { tabRouting: 'project', tabHost: 'auto', terminal: 'auto', shell: 'auto', terminalWindow: 'last', launchVia: 'direct', closeAfterHandoff: true, allowResume: true, showOriAgents: false, showLmStudioAgents: false, showOllamaAgents: false, focusNewTabs: 'auto', claudeMod: 'on', sharedTransport: 'pipe', rexHosts: [] });
   assert.deepEqual(warnings, []);
 });
 
 test('shared settings read the seven keys and drop invalid values', () => {
   const { settings, write, warnings } = fixture();
   write(CONFIG_FILE, '{"tabRouting": "caller", "terminal": "wezterm", "shell": "/opt/pwsh", "terminalWindow": "dedicated", "launchVia": "ori"}');
-  assert.deepEqual(settings.shared(), { tabRouting: 'caller', terminal: 'wezterm', shell: '/opt/pwsh', terminalWindow: 'dedicated', launchVia: 'ori', closeAfterHandoff: true, allowResume: true, showOriAgents: false, showLmStudioAgents: false, showOllamaAgents: false, focusNewTabs: 'auto', claudeMod: 'on' });
+  assert.deepEqual(settings.shared(), { tabRouting: 'caller', tabHost: 'auto', terminal: 'wezterm', shell: '/opt/pwsh', terminalWindow: 'dedicated', launchVia: 'ori', closeAfterHandoff: true, allowResume: true, showOriAgents: false, showLmStudioAgents: false, showOllamaAgents: false, focusNewTabs: 'auto', claudeMod: 'on', sharedTransport: 'pipe', rexHosts: [] });
   write(CONFIG_FILE, '{"tabRouting": "nowhere", "terminal": 3, "shell": " ", "terminalWindow": "", "launchVia": "both"}');
   assert.deepEqual(settings.sharedFound(), { shell: 'auto' });
   assert.deepEqual(settings.shared(), SHARED_DEFAULTS);
@@ -294,6 +324,25 @@ test('shared settings read the seven keys and drop invalid values', () => {
   assert.equal(settings.sharedFound(), undefined);
   assert.deepEqual(settings.shared(), SHARED_DEFAULTS);
   assert.equal(warnings.length, 2);
+});
+
+test('shared settings read tabRouting fixed and tabHost, and ignore an invalid tabHost', () => {
+  const { settings, write } = fixture();
+  write(CONFIG_FILE, '{"tabRouting": "fixed", "tabHost": "wezterm"}');
+  assert.deepEqual(settings.sharedFound(), { tabRouting: 'fixed', tabHost: 'wezterm' });
+  assert.equal(settings.shared().tabRouting, 'fixed');
+  assert.equal(settings.shared().tabHost, 'wezterm');
+  write(CONFIG_FILE, '{"tabHost": "android-studio"}');
+  assert.deepEqual(settings.sharedFound(), { tabHost: 'android-studio' });
+  write(CONFIG_FILE, '{"tabHost": "auto"}');
+  assert.deepEqual(settings.sharedFound(), { tabHost: 'auto' });
+  write(CONFIG_FILE, '{"tabRouting": "project"}');
+  assert.equal(settings.shared().tabHost, 'auto');
+  for (const junk of ['"emacs"', '""', '3', 'null', '["vscode"]']) {
+    write(CONFIG_FILE, `{"tabHost": ${junk}}`);
+    assert.deepEqual(settings.sharedFound(), {}, junk);
+    assert.equal(settings.shared().tabHost, 'auto', junk);
+  }
 });
 
 test('saving a shared setting keeps unknown keys', () => {
@@ -336,7 +385,7 @@ test('saving a shared setting leaves a broken config alone', () => {
 
 test('detection lists terminals and shells, and is empty when the file is missing or broken', () => {
   const { settings, write } = fixture();
-  assert.deepEqual(settings.detected(), { terminals: [], shells: [], ori: null });
+  assert.deepEqual(settings.detected(), { terminals: [], shells: [], ori: null, rexHosts: [] });
   write(
     DETECTED_FILE,
     JSON.stringify({
@@ -349,12 +398,13 @@ test('detection lists terminals and shells, and is empty when the file is missin
     terminals: [{ id: 'wezterm', name: 'WezTerm' }, { id: 'kitty', name: 'kitty' }],
     shells: [{ path: '/opt/pwsh', label: 'PowerShell 7.5.2 (MSI)' }, { path: '/opt/ps', label: '/opt/ps' }],
     ori: null,
+    rexHosts: [],
   });
   write(DETECTED_FILE, '{"terminals": "none", "shells": {}}');
-  assert.deepEqual(settings.detected(), { terminals: [], shells: [], ori: null });
+  assert.deepEqual(settings.detected(), { terminals: [], shells: [], ori: null, rexHosts: [] });
   write(DETECTED_FILE, 'broken');
-  assert.deepEqual(settings.detected(), { terminals: [], shells: [], ori: null });
-  assert.deepEqual(parseDetected('{}'), { terminals: [], shells: [], ori: null });
+  assert.deepEqual(settings.detected(), { terminals: [], shells: [], ori: null, rexHosts: [] });
+  assert.deepEqual(parseDetected('{}'), { terminals: [], shells: [], ori: null, rexHosts: [] });
 });
 
 test('only the user-level value of a shared setting is shared; workspace values are ignored', () => {
@@ -362,6 +412,8 @@ test('only the user-level value of a shared setting is shared; workspace values 
   assert.equal(userSettingValue('shell', workspace), 'auto');
   assert.equal(userSettingValue('terminal', { ...workspace, globalValue: 'wezterm' }), 'wezterm');
   assert.equal(userSettingValue('tabRouting', { workspaceValue: 'caller' }), 'project');
+  assert.equal(userSettingValue('tabHost', { workspaceValue: 'cursor' }), 'auto');
+  assert.equal(userSettingValue('tabHost', { globalValue: 'cursor', workspaceValue: 'kitty' }), 'cursor');
   assert.equal(userSettingValue('terminalWindow', { globalValue: ' ', workspaceValue: 'dedicated' }), 'last');
   assert.equal(userSettingValue('shell', undefined), 'auto');
 });
@@ -606,6 +658,24 @@ test('a launchVia value in config.json is read and survives writes to other keys
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(home, CONFIG_FILE), 'utf8')), { defaultAgent: 'codex', launchVia: 'ori', allowResume: false });
 });
 
+test('sharedTransport reads pipe or http and treats an absent key or any other value as pipe', () => {
+  assert.equal(SHARED_DEFAULTS.sharedTransport, 'pipe');
+  assert.deepEqual(readSharedSettings('{}'), {});
+  assert.deepEqual(readSharedSettings('{"sharedTransport": "pipe"}'), { sharedTransport: 'pipe' });
+  assert.deepEqual(readSharedSettings('{"sharedTransport": "http"}'), { sharedTransport: 'http' });
+  for (const junk of ['"HTTP"', '"tcp"', '""', 'true', '0', 'null', '["http"]']) {
+    assert.deepEqual(readSharedSettings(`{"sharedTransport": ${junk}}`), {}, junk);
+  }
+  const { settings, write } = fixture();
+  assert.equal(settings.shared().sharedTransport, 'pipe');
+  write(CONFIG_FILE, '{"sharedTransport": "http"}');
+  assert.equal(settings.shared().sharedTransport, 'http');
+  write(CONFIG_FILE, '{"sharedTransport": "junk"}');
+  assert.equal(settings.shared().sharedTransport, 'pipe');
+  write(CONFIG_FILE, 'broken');
+  assert.equal(settings.shared().sharedTransport, 'pipe');
+});
+
 test('closeAfterHandoff defaults to true, reads a boolean and drops other values', () => {
   const { settings, write } = fixture();
   assert.equal(settings.shared().closeAfterHandoff, true);
@@ -779,6 +849,91 @@ test('planLaunch gives a Codex tab the HTTP server argument when http is set and
   assert.deepEqual(planLaunch(claudeProfile, context({ http })).args, []);
 });
 
+function bridgeHome(options: { bridge?: boolean } = {}): string {
+  const home = httpHome();
+  if (options.bridge !== false) fs.writeFileSync(path.join(home, 'mcp', 'py', 'launch', 'bridge.py'), '');
+  return home;
+}
+
+test('a Codex tab gets the bridge entry with the arguments the Python side builds', () => {
+  const home = bridgeHome();
+  const http = codexHttp(home, onWindows, 'tab-1', 'codex')!;
+  const bridge = codexBridgeOf(http, onWindows)!;
+  const stub = path.join(home, 'mcp', 'py', 'launch', 'bridge.py');
+  assert.deepEqual(bridge, {
+    python: http.python,
+    bridge: onWindows ? stub.replace(/\\/g, '/') : stub,
+    port: 47828,
+    tab: 'tab-1',
+    agent: 'codex',
+    home,
+  });
+  assert.equal(
+    codexBridgeArg(bridge),
+    `mcp_servers.ide-agent-tabs={ command = '${http.python}', args = ['-I', '-S', '${bridge.bridge}', '--tab', 'tab-1', '--agent', 'codex', '--port', '47828', '--home', '${home}'], startup_timeout_sec = 30, tool_timeout_sec = 660 }`,
+  );
+  assert.equal(
+    codexBridgeArg({ python: '/p/python', bridge: '/h/mcp/py/launch/bridge.py', port: 47831, tab: 't-1', agent: 'codex-ollama', home: '/h' }),
+    "mcp_servers.ide-agent-tabs={ command = '/p/python', args = ['-I', '-S', '/h/mcp/py/launch/bridge.py', '--tab', 't-1', '--agent', 'codex-ollama', '--port', '47831', '--home', '/h'], startup_timeout_sec = 30, tool_timeout_sec = 660 }",
+  );
+  const swapped = withCodexBridge(CODEX_TAB_ARGS, bridge)!;
+  assert.deepEqual(swapped.filter((a, i) => a !== CODEX_TAB_ARGS[i]), [codexBridgeArg(bridge)]);
+  assert.equal(swapped.length, CODEX_TAB_ARGS.length);
+  assert.equal(withCodexBridge(CODEX_TAB_ARGS, undefined), undefined);
+  assert.equal(withCodexBridge(['--other'], bridge), undefined);
+});
+
+test('a Codex tab has no bridge without an HTTP entry, a bridge stub or a safe stub path', () => {
+  assert.equal(codexBridgeOf(undefined, onWindows), undefined);
+  const noStub = bridgeHome({ bridge: false });
+  assert.equal(codexBridgeOf(codexHttp(noStub, onWindows, 'tab-1', 'codex'), onWindows), undefined);
+  const http = codexHttp(bridgeHome(), onWindows, 'tab-1', 'codex')!;
+  assert.equal(codexBridgeOf({ ...http, home: `${http.home} x` }, onWindows), undefined);
+});
+
+test('planLaunch orders the Codex entries bridge, HTTP, then Python', () => {
+  const codex = BUILTIN_PROFILES[1]!;
+  const http = codexHttp(bridgeHome(), onWindows, 'tab-1', 'codex')!;
+  const bridge = codexBridgeOf(http, onWindows)!;
+  const python = ['/usr/bin/python3'];
+  const others = (args: string[]) => args.filter((_, i) => i !== 2);
+  const bridged = planLaunch(codex, context({ http, bridge, python }));
+  assert.equal(bridged.args[2], codexBridgeArg(bridge));
+  assert.deepEqual(others(bridged.args), others([...CODEX_TAB_ARGS]));
+  assert.equal(planLaunch(codex, context({ http, python })).args[2], codexHttpArg(http));
+  assert.match(planLaunch(codex, context({ bridge, python })).args[2]!, /command = '\/usr\/bin\/python3', args = \['-I'/);
+  assert.equal(planLaunch(codex, context({ bridge })).args[2], CODEX_TAB_ARGS[2]);
+  assert.deepEqual(planLaunch(claudeProfile, context({ http, bridge })).args, []);
+});
+
+test('launchContext builds the bridge only for the pipe setting and a bridge stub', () => {
+  const codex = BUILTIN_PROFILES[1]!;
+  const environment = { windows: onWindows, searchPath: '' };
+  const plan = (home: string, config?: string) => {
+    if (config !== undefined) fs.writeFileSync(path.join(home, CONFIG_FILE), config);
+    const ctx = launchContext(new AgentSettings(home, () => {}), codex, environment, { tab: 'tab-1' });
+    return { ctx, args: planLaunch(codex, ctx).args };
+  };
+  const piped = plan(bridgeHome());
+  assert.ok(piped.ctx.bridge);
+  assert.equal(piped.args[2], codexBridgeArg(piped.ctx.bridge));
+  assert.match(piped.args[2]!, /^mcp_servers\.ide-agent-tabs=\{ command = '[^']+', args = \['-I', '-S', '[^']+bridge\.py', '--tab', 'tab-1', '--agent', 'codex', /);
+  const explicit = plan(bridgeHome(), '{"sharedTransport": "pipe"}');
+  assert.equal(explicit.args[2], codexBridgeArg(explicit.ctx.bridge!));
+  const off = plan(bridgeHome(), '{"sharedTransport": "http"}');
+  assert.equal(off.ctx.bridge, undefined);
+  assert.equal(off.args[2], codexHttpArg(off.ctx.http!));
+  const noStub = plan(bridgeHome({ bridge: false }));
+  assert.equal(noStub.ctx.bridge, undefined);
+  assert.equal(noStub.args[2], codexHttpArg(noStub.ctx.http!));
+  const noHttp = plan(bridgeHome(), '{"sharedTransport": "pipe"}');
+  fs.rmSync(path.join(noHttp.ctx.http!.home, 'mcp', 'port.json'));
+  const stdio = plan(noHttp.ctx.http!.home);
+  assert.equal(stdio.ctx.http, undefined);
+  assert.equal(stdio.ctx.bridge, undefined);
+  assert.match(stdio.args[2]!, /^mcp_servers\.ide-agent-tabs=\{ command = '[^']+', args = \['-I', '-S', '-c', '''/);
+});
+
 test('a Claude Code tab gets the tab settings file after its profile arguments', () => {
   const home = tempDir('iat-claude-');
   const settings = path.join(home, 'mcp', CLAUDE_TAB_SETTINGS_FILE);
@@ -886,13 +1041,20 @@ test('the Claude settings merge logs a settings value it cannot read or write an
   assert.deepEqual(planLaunch(claude, { ...context({ ori: null, claudeSettings: settings }), args: ['--settings', broken] }).args, ['--settings', broken]);
 });
 
-function copilotHome(options: { port?: number | null; configPort?: number | null; prefix?: string; hooks?: boolean } = {}): string {
+function copilotHome(
+  options: { port?: number | null; configPort?: number | null; prefix?: string; hooks?: boolean; bridgePort?: string | number | null } = {},
+): string {
   const home = tempDir(options.prefix ?? 'iat-copilot-');
   fs.mkdirSync(path.join(home, 'mcp'));
   if (options.port !== null) fs.writeFileSync(path.join(home, 'mcp', 'port.json'), JSON.stringify({ port: options.port ?? 47951 }));
   if (options.configPort !== null) {
     const entry = { type: 'http', url: `http://127.0.0.1:${options.configPort ?? 47951}/mcp`, headers: {}, tools: ['*'] };
     fs.writeFileSync(path.join(home, 'mcp', 'copilot-http.json'), JSON.stringify({ mcpServers: { 'ide-agent-tabs': entry } }));
+  }
+  if (options.bridgePort !== undefined && options.bridgePort !== null) {
+    const args = ['-I', '-S', '/h/mcp/py/launch/bridge.py', '--port', options.bridgePort, '--home', '/h', '--cwd-from', 'IDE_AGENT_TABS_CWD'];
+    const entry = { type: 'local', command: '/p/python', args, env: {}, tools: ['*'] };
+    fs.writeFileSync(path.join(home, 'mcp', 'copilot-bridge.json'), JSON.stringify({ mcpServers: { 'ide-agent-tabs': entry } }));
   }
   if (options.hooks !== false) {
     const hooks = hooksOf(home);
@@ -906,8 +1068,12 @@ function hooksOf(home: string): string {
   return copilotHooksFile({}, path.join(home, 'user'));
 }
 
-function copilotTab(home: string, answers: (port: number) => Promise<boolean>) {
-  return copilotHttp(home, onWindows, hooksOf(home), answers);
+function copilotTab(home: string, answers: (port: number) => Promise<boolean>, transport?: SharedTransport) {
+  return copilotHttp(home, onWindows, hooksOf(home), answers, transport);
+}
+
+function slashed(file: string): string {
+  return onWindows ? file.replace(/\\/g, '/') : file;
 }
 
 test('a Copilot tab uses the shared server when the port, the config and a running server agree', async () => {
@@ -917,6 +1083,45 @@ test('a Copilot tab uses the shared server when the port, the config and a runni
   const file = path.join(home, 'mcp', 'copilot-http.json');
   assert.deepEqual(http, { config: onWindows ? file.replace(/\\/g, '/') : file, port: 47951 });
   assert.deepEqual(asked, [47951]);
+});
+
+test('a Copilot tab uses the bridge file when the setting is pipe and the file names the port', async () => {
+  const yes = async () => true;
+  const http = (home: string) => slashed(path.join(home, 'mcp', 'copilot-http.json'));
+  const bridge = (home: string) => slashed(path.join(home, 'mcp', 'copilot-bridge.json'));
+  const home = copilotHome({ bridgePort: '47951' });
+  assert.deepEqual(await copilotTab(home, yes), { config: bridge(home), port: 47951 });
+  assert.deepEqual(await copilotTab(home, yes, 'pipe'), { config: bridge(home), port: 47951 });
+  assert.deepEqual(await copilotTab(home, yes, 'http'), { config: http(home), port: 47951 });
+  const mismatch = copilotHome({ bridgePort: '47952' });
+  assert.deepEqual(await copilotTab(mismatch, yes), { config: http(mismatch), port: 47951 });
+  const missing = copilotHome();
+  assert.deepEqual(await copilotTab(missing, yes), { config: http(missing), port: 47951 });
+  for (const junk of ['47951x', '', ' 47951', '047951x', 47951]) {
+    const odd = copilotHome({ bridgePort: junk });
+    assert.deepEqual(await copilotTab(odd, yes), { config: http(odd), port: 47951 }, String(junk));
+  }
+  const bridgeOnly = copilotHome({ bridgePort: '47951', configPort: null });
+  assert.deepEqual(await copilotTab(bridgeOnly, yes), { config: bridge(bridgeOnly), port: 47951 });
+  assert.equal(await copilotTab(bridgeOnly, yes, 'http'), undefined);
+  const spaced = copilotHome({ bridgePort: '47951', prefix: 'iat-copilot sp ace-' });
+  assert.equal(await copilotTab(spaced, yes), undefined);
+});
+
+test('the bridge file still needs the hooks file, a port and a running server', async () => {
+  const asked: number[] = [];
+  const answers = async (port: number) => (asked.push(port), true);
+  assert.equal(await copilotTab(copilotHome({ bridgePort: '47951', hooks: false }), answers), undefined);
+  assert.equal(await copilotTab(copilotHome({ bridgePort: '47951', port: null }), answers), undefined);
+  assert.deepEqual(asked, []);
+  assert.equal(await copilotTab(copilotHome({ bridgePort: '47951' }), async () => false), undefined);
+});
+
+test('planLaunch passes the bridge file to a Copilot tab like the HTTP file', () => {
+  const bridge = { config: 'C:/h/mcp/copilot-bridge.json', port: 47951 };
+  const launch = planLaunch(copilotProfile, context({ copilot: bridge, cwd: '/w', prompt: 'hi' }));
+  assert.deepEqual(launch.args, ['--additional-mcp-config', '@C:/h/mcp/copilot-bridge.json', '-i']);
+  assert.deepEqual(launch.env, { [CWD_ENV]: '/w' });
 });
 
 test('a Copilot tab stays on the stdio server without a server, a port, a matching config or a safe path', async () => {
@@ -975,4 +1180,63 @@ test('the folder header percent-encodes as the Python server copy does', () => {
   assert.equal(cwdHeader('C:\\work\\my repo\\100%'), 'C:\\work\\my repo\\100%25');
   assert.equal(cwdHeader('/tmp/Zoë/${HOME}/a&b~c'), '/tmp/Zo%C3%AB/%24%7BHOME%7D/a%26b~c');
   assert.equal(cwdHeader('/tmp/日本'), '/tmp/%E6%97%A5%E6%9C%AC');
+});
+
+test('shared settings read rexHosts as a list of trimmed unique non-empty strings', () => {
+  const { settings, write } = fixture();
+  write(CONFIG_FILE, '{"rexHosts": ["Office Pc", " Lab Mac ", "Office Pc", "", "  ", 3, null, ["x"]]}');
+  assert.deepEqual(settings.sharedFound(), { rexHosts: ['Office Pc', 'Lab Mac'] });
+  assert.deepEqual(settings.shared().rexHosts, ['Office Pc', 'Lab Mac']);
+  write(CONFIG_FILE, '{"rexHosts": []}');
+  assert.deepEqual(settings.sharedFound(), { rexHosts: [] });
+  for (const junk of ['"Office Pc"', '3', 'null', '{"a": 1}', 'true']) {
+    write(CONFIG_FILE, `{"rexHosts": ${junk}}`);
+    assert.deepEqual(settings.sharedFound(), {}, junk);
+    assert.deepEqual(settings.shared().rexHosts, [], junk);
+  }
+  write(CONFIG_FILE, '{"tabHost": "kitty"}');
+  assert.deepEqual(settings.sharedFound(), { tabHost: 'kitty' });
+  assert.deepEqual(settings.shared().rexHosts, []);
+});
+
+test('saving rexHosts writes a list, removes the key when empty and keeps other keys', () => {
+  const { settings, home } = fixture();
+  const config = path.join(home, CONFIG_FILE);
+  fs.writeFileSync(config, '{"defaultAgent": "codex", "jev": {"enabled": true}}');
+  assert.ok(settings.setShared('rexHosts', ['Office Pc', ' Lab Mac', 'Office Pc']));
+  assert.deepEqual(JSON.parse(fs.readFileSync(config, 'utf8')), { defaultAgent: 'codex', jev: { enabled: true }, rexHosts: ['Office Pc', 'Lab Mac'] });
+  assert.ok(settings.setShared('rexHosts', []));
+  assert.deepEqual(JSON.parse(fs.readFileSync(config, 'utf8')), { defaultAgent: 'codex', jev: { enabled: true } });
+  assert.equal(withSharedValue('{"rexHosts": ["A"]}', 'rexHosts', ['', ' ']), '{}\n');
+});
+
+test('the workspace value of rexHosts is ignored, and the user value is cleaned', () => {
+  assert.deepEqual(userSettingValue('rexHosts', { workspaceValue: ['Evil'], workspaceFolderValue: ['Evil'] }), []);
+  assert.deepEqual(userSettingValue('rexHosts', { globalValue: ['Office Pc'], workspaceValue: ['Evil'] }), ['Office Pc']);
+  assert.deepEqual(userSettingValue('rexHosts', { globalValue: [' A ', 'A', '', 5] }), ['A']);
+  assert.deepEqual(userSettingValue('rexHosts', { globalValue: 'Office Pc' }), []);
+  assert.deepEqual(userSettingValue('rexHosts', undefined), []);
+});
+
+test('detection lists the Rex hosts and ignores malformed entries', () => {
+  const entries = [{ label: 'Office Pc', host: 'office-pc' }, { label: 'Lab', host: 'Lab' }, { label: 'No host' }, { host: 'no-label' }, { label: '', host: 'x' }, { label: 'Y', host: '' }, 'text', null, 4];
+  assert.deepEqual(parseDetected(JSON.stringify({ rexHosts: entries })).rexHosts, [
+    { label: 'Office Pc', host: 'office-pc' },
+    { label: 'Lab', host: 'Lab' },
+  ]);
+  assert.deepEqual(parseDetected('{}').rexHosts, []);
+  assert.deepEqual(parseDetected('{"rexHosts": {"label": "A", "host": "a"}}').rexHosts, []);
+  assert.deepEqual(parseDetected('{"rexHosts": []}').rexHosts, []);
+});
+
+test('the Rex host picker preselects the current hosts, keeps undetected ones and returns the labels', () => {
+  const detected = [{ label: 'Office Pc', host: 'office-pc' }, { label: 'Lab Mac', host: 'lab-mac' }];
+  assert.deepEqual(rexHostChoices(detected, ['Lab Mac', 'Old Box']), [
+    { label: 'Office Pc', description: 'office-pc', picked: false },
+    { label: 'Lab Mac', description: 'lab-mac', picked: true },
+    { label: 'Old Box', description: 'not detected', picked: true },
+  ]);
+  assert.deepEqual(rexHostChoices(detected, []).map(c => c.picked), [false, false]);
+  assert.deepEqual(pickedRexHosts(rexHostChoices(detected, ['Lab Mac', 'Old Box']).filter(c => c.picked)), ['Lab Mac', 'Old Box']);
+  assert.deepEqual(pickedRexHosts([]), []);
 });

@@ -44,17 +44,13 @@ def notify_local(home: str, session_id: str) -> None:
         _dispatch(folder, session_id)
 
 
-def data_version(home: str) -> int:
+def _read_version(home: str) -> int | None:
     def read(db: Db) -> int:
         row = db.one("PRAGMA data_version")
         return int(row[0]) if row is not None else 0
 
-    return query(home, read)
-
-
-def _read_version(home: str) -> int | None:
     try:
-        return data_version(home)
+        return query(home, read)
     except (MailError, sqlite3.Error, OSError):
         return None
 

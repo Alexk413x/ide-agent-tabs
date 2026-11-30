@@ -12,7 +12,7 @@ from ide_agent_tabs.messaging.sessions import read_presence
 from ide_agent_tabs.net import outbound, wire
 from ide_agent_tabs.net.client import NetClientError
 from ide_agent_tabs.net.dispatch import session_generation
-from ide_agent_tabs.net.origin import REMOTE_ORIGIN_REFUSAL, Caller
+from ide_agent_tabs.net.origin import REMOTE_ORIGIN_REFUSAL, REMOTE_REPLY_REFUSAL, Caller
 from ide_agent_tabs.net.outbound import (
     FOLDER_NOT_ALLOWED,
     FOLDER_REFUSAL,
@@ -63,7 +63,6 @@ class SendTest(NetCase):
         assert generation is not None
         store = self.store()
         self.assertEqual(store.find_reply_grant(PEER, "tab-a", generation, MESSAGE_ID, self.clock()), "tab-r")
-        self.assertTrue(store.check_reply(PEER, "tab-r", "tab-a", generation, MESSAGE_ID, self.clock()))
         self.assertIsNone(store.find_reply_grant(OTHER, "tab-a", generation, MESSAGE_ID, self.clock()))
         self.assertEqual(self.nudges, [(self.home, PEER)])
 
@@ -128,12 +127,75 @@ class SendTest(NetCase):
         caller = Caller("tab-a", inner)
         self.assertEqual(self.net.send(caller, {"to": "tab-r@laptop", "text": "hi"})["delivery"], "remote")
 
-    def test_a_remote_origin_session_may_not_send_to_peers(self) -> None:
+    def test_a_remote_origin_session_may_send_to_the_peer_that_opened_it(self) -> None:
+        self.record_remote_tab("tab-a")
+        self.assertEqual(self.send(), {"id": MESSAGE_ID, "delivery": "remote"})
+        self.assertEqual(len(self.request.calls), 1)
+        call = self.request.calls[0]
+        self.assertEqual((call["peer"], call["op"]), (PEER, "send"))
+        self.assertEqual(call["body"], {"to": "tab-r", "text": "hello", "from": {"id": "tab-a"}})
+
+    def test_a_remote_origin_session_may_send_to_the_opening_peer_by_listed_name(self) -> None:
+        self.record_remote_tab("tab-a")
+        rows = [wire.RemoteSession("tab-r", "worker-1", "claude", "idle")]
+        self.store().put_inventory(PEER, json.dumps(wire.inventory_body(rows)), self.clock())
+        self.assertEqual(self.send(to="worker-1@laptop")["delivery"], "remote")
+        self.assertEqual(self.request.calls[0]["body"]["to"], "tab-r")
+
+    def test_the_opener_found_by_the_launch_record_may_be_answered(self) -> None:
+        store = self.store()
+        store.reserve_open(PEER, "r1", "digest", store.generation(), self.clock(), 3, 4, 10, [])
+        store.dispatch_handoff(PEER, "r1", store.generation(), lambda: True)
+        store.complete(PEER, "r1", "tab-a")
+        self.assertEqual(self.send()["delivery"], "remote")
+        self.assertEqual(self.request.calls[0]["peer"], PEER)
+
+    def test_a_remote_origin_session_may_send_from_a_folder_outside_outbound_folders(self) -> None:
+        self.record_remote_tab("tab-a")
+        for folders in ([os.path.join(self.home, "elsewhere")], []):
+            self.enable(outboundFolders=folders)
+            self.assertEqual(self.send()["delivery"], "remote")
+        self.assertEqual(len(self.request.calls), 2)
+
+    def test_a_remote_origin_session_may_not_send_to_another_peer(self) -> None:
+        write_policy(self.home, [peer_grant(), peer_grant(OTHER, "desk", "192.168.1.10")])
         self.record_remote_tab("tab-a")
         with self.assertRaises(OutboundError) as caught:
-            self.send()
-        self.assertEqual(str(caught.exception), REMOTE_ORIGIN_REFUSAL)
+            self.send(to="tab-r@desk")
+        self.assertEqual(str(caught.exception), REMOTE_REPLY_REFUSAL)
         self.assertEqual(self.request.calls, [])
+        self.assertEqual(self.nudges, [])
+
+    def test_a_remote_origin_session_with_no_known_opener_may_not_send(self) -> None:
+        self.store().begin_launch(PEER, "r1", self.folder, self.clock())
+        with self.assertRaises(OutboundError) as caught:
+            self.send()
+        self.assertEqual(str(caught.exception), REMOTE_REPLY_REFUSAL)
+        self.assertEqual(self.request.calls, [])
+
+    def test_a_remote_origin_session_may_not_send_while_the_network_is_off(self) -> None:
+        self.record_remote_tab("tab-a")
+        for network in ({"network": "off"}, {}):
+            write_config(self.home, **network)
+            with self.assertRaises(OutboundError) as caught:
+                self.send()
+            self.assertEqual(str(caught.exception), NETWORK_OFF)
+        self.assertEqual(self.request.calls, [])
+
+    def test_a_remote_origin_session_to_an_unknown_label_gets_the_unknown_peer_error(self) -> None:
+        self.record_remote_tab("tab-a")
+        with self.assertRaisesRegex(OutboundError, "no trusted peer is labeled desk"):
+            self.send(to="tab-r@desk")
+        self.assertEqual(self.request.calls, [])
+
+    def test_a_remote_origin_send_is_rate_limited(self) -> None:
+        self.record_remote_tab("tab-a")
+        for _ in range(RATE_LIMIT):
+            self.send()
+            self.clock.at += 1000
+        with self.assertRaisesRegex(OutboundError, "last minute"):
+            self.send()
+        self.assertEqual(len(self.request.calls), RATE_LIMIT)
 
     def test_the_eleventh_request_in_a_minute_is_refused_and_the_next_minute_starts_clean(self) -> None:
         for _ in range(RATE_LIMIT):
@@ -245,7 +307,10 @@ class OpenTest(NetCase):
         self.assertEqual(self.open(agent="codex", model="gpt-6.1"), {"remote": "laptop", "tab": "tab-77"})
         call = self.request.calls[0]
         self.assertEqual((call["peer"], call["op"]), (PEER, "open"))
-        self.assertEqual(call["body"], {"agent": "codex", "folder": "proj", "task": "fix the build", "model": "gpt-6.1"})
+        self.assertEqual(
+            call["body"],
+            {"agent": "codex", "folder": "proj", "task": "fix the build", "model": "gpt-6.1", "from": {"id": "tab-a"}},
+        )
         wire.parse_request({"id": "r1", "op": "open", "body": call["body"]})
         self.assertEqual(self.nudges, [(self.home, PEER)])
 
@@ -254,8 +319,67 @@ class OpenTest(NetCase):
         self.open()
         self.assertNotIn("model", self.request.calls[0]["body"])
 
-    def test_args_env_ide_via_and_focus_are_refused(self) -> None:
-        for field, value in (("args", ["--yolo"]), ("env", {"A": "b"}), ("ide", "vscode"), ("via", "ori"), ("focus", True)):
+    def test_the_open_body_carries_the_sessions_id(self) -> None:
+        self.request.reply = {"re": "r", "ok": True, "body": {"tab": "tab-77"}}
+        self.open()
+        self.assertEqual(self.request.calls[0]["body"]["from"], {"id": "tab-a"})
+
+    def test_the_open_body_carries_the_session_name_when_the_session_is_live(self) -> None:
+        self.request.reply = {"re": "r", "ok": True, "body": {"tab": "tab-77"}}
+        self.clock.at = now_ms()
+        net = self.make_outbound(alive=lambda _pid: True)
+        net.open(self.messaging.caller(), {"host": "laptop", "path": "proj", "agent": "claude", "prompt": "go"})
+        body = self.request.calls[0]["body"]
+        self.assertEqual(body["from"]["id"], "tab-a")
+        self.assertRegex(body["from"]["name"], r"\S")
+        parsed = wire.parse_request({"id": "r" * 32, "op": "open", "body": body}).body
+        assert isinstance(parsed, wire.OpenBody)
+        self.assertEqual((parsed.from_id, parsed.from_name), ("tab-a", body["from"]["name"]))
+
+    def test_a_refusal_without_a_reason_is_retried_once_without_from_and_succeeds(self) -> None:
+        self.request.replies = [{"re": "r", "ok": False, "refused": True}, {"re": "r", "ok": True, "body": {"tab": "tab-77"}}]
+        self.assertEqual(self.open(), {"remote": "laptop", "tab": "tab-77"})
+        self.assertEqual(len(self.request.calls), 2)
+        first, second = (c["body"] for c in self.request.calls)
+        self.assertIn("from", first)
+        self.assertEqual(second, {k: v for k, v in first.items() if k != "from"})
+        self.assertEqual(self.nudges, [(self.home, PEER)])
+
+    def test_a_refusal_with_a_reason_is_not_retried(self) -> None:
+        self.request.reply = {"re": "r", "ok": False, "refused": True, "reason": "folder-not-allowed"}
+        with self.assertRaises(OutboundError) as caught:
+            self.open()
+        self.assertEqual(str(caught.exception), PEER_REFUSED)
+        self.assertEqual(len(self.request.calls), 1)
+        self.assertEqual(self.nudges, [])
+
+    def test_two_refusals_without_a_reason_give_the_generic_refusal(self) -> None:
+        self.request.reply = {"re": "r", "ok": False, "refused": True}
+        with self.assertRaises(OutboundError) as caught:
+            self.open()
+        self.assertEqual(str(caught.exception), PEER_REFUSED)
+        self.assertEqual(len(self.request.calls), 2)
+        self.assertNotIn("from", self.request.calls[1]["body"])
+        self.assertEqual(self.nudges, [])
+
+    def test_a_retry_takes_no_second_rate_limit_slot(self) -> None:
+        self.request.replies = [{"re": "r", "ok": False, "refused": True}, {"re": "r", "ok": True, "body": {"tab": "tab-77"}}]
+        self.request.reply = {"re": "r", "ok": True, "body": {"tab": "tab-77"}}
+        self.open()
+        for _ in range(RATE_LIMIT - 1):
+            self.open()
+        with self.assertRaisesRegex(OutboundError, "last minute"):
+            self.open()
+
+    def test_args_env_ide_via_focus_and_new_window_are_refused(self) -> None:
+        for field, value in (
+            ("args", ["--yolo"]),
+            ("env", {"A": "b"}),
+            ("ide", "vscode"),
+            ("via", "ori"),
+            ("focus", True),
+            ("newWindow", True),
+        ):
             with self.subTest(field=field), self.assertRaisesRegex(OutboundError, f"{field} can't be set"):
                 self.open(**{field: value})
         self.assertEqual(self.request.calls, [])
@@ -329,6 +453,101 @@ class OpenTest(NetCase):
         failed, text = self.call("open_tab", {"host": "laptop", "path": "proj", "agent": "claude", "prompt": "go", "ide": "vscode"})
         self.assertTrue(failed)
         self.assertIn("ide can't be set", text)
+        self.assertEqual(self.request.calls, [])
+
+
+class CloseTest(NetCase):
+    def close(self, **fields: Any) -> dict[str, Any]:
+        given: dict[str, Any] = {"host": "laptop", "id": "tab-77"}
+        given.update(fields)
+        return self.net.close_tab(self.messaging.caller(), given)
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.request.reply = {"re": "r", "ok": True, "body": {"closed": True}}
+
+    def test_a_remote_close_sends_the_tab_to_the_peer_and_reports_it_closed(self) -> None:
+        self.assertEqual(self.close(), {"id": "tab-77", "remote": "laptop", "closed": True})
+        call = self.request.calls[0]
+        self.assertEqual((call["peer"], call["op"], call["body"]), (PEER, "close", {"tab": "tab-77"}))
+        wire.parse_request({"id": "r1", "op": "close", "body": call["body"]})
+        self.assertEqual(self.nudges, [(self.home, PEER)])
+
+    def test_a_close_needs_a_peer_label_and_a_tab_id_and_refuses_close_window(self) -> None:
+        cases: tuple[dict[str, Any], ...] = (
+            {"host": "Laptop"},
+            {"host": None},
+            {"id": None},
+            {"id": ""},
+            {"id": "two words"},
+            {"id": "../etc"},
+            {"closeWindow": True},
+        )
+        for fields in cases:
+            with self.subTest(fields=repr(fields)), self.assertRaises(OutboundError):
+                self.close(**fields)
+        self.assertEqual(self.request.calls, [])
+
+    def test_the_outbound_checks_apply_to_a_close(self) -> None:
+        write_config(self.home, network="off")
+        with self.assertRaisesRegex(OutboundError, "network is off"):
+            self.close()
+        self.enable(outboundFolders=[])
+        with self.assertRaises(OutboundError) as caught:
+            self.close()
+        self.assertEqual(str(caught.exception), FOLDER_REFUSAL)
+        self.enable()
+        with self.assertRaisesRegex(OutboundError, "no trusted peer is labeled desk"):
+            self.close(host="desk")
+        self.record_remote_tab("tab-a")
+        with self.assertRaises(OutboundError) as caught:
+            self.close()
+        self.assertEqual(str(caught.exception), REMOTE_ORIGIN_REFUSAL)
+        self.assertEqual(self.request.calls, [])
+
+    def test_a_refused_close_is_an_error_and_is_not_retried_or_nudged(self) -> None:
+        self.request.reply = {"re": "r", "ok": False, "refused": True}
+        with self.assertRaises(OutboundError) as caught:
+            self.close()
+        self.assertEqual(str(caught.exception), PEER_REFUSED)
+        self.assertEqual(len(self.request.calls), 1)
+        self.assertEqual(self.nudges, [])
+
+    def test_a_transport_failure_is_an_error(self) -> None:
+        self.request.error = NetClientError("the peer did not answer")
+        with self.assertRaisesRegex(OutboundError, "the peer did not answer"):
+            self.close()
+
+    def test_closes_opens_and_sends_share_one_rate_limit(self) -> None:
+        self.request.reply = {"re": "r", "ok": True, "body": {"tab": "tab-77", "id": MESSAGE_ID, "closed": True}}
+        for _ in range(RATE_LIMIT // 2):
+            self.close()
+            self.net.send(self.messaging.caller(), {"to": "tab-r@laptop", "text": "x"})
+        with self.assertRaisesRegex(OutboundError, "last minute"):
+            self.close()
+
+    def test_the_tool_closes_remotely_with_host_and_locally_without_it(self) -> None:
+        failed, text = self.call("close_tab", {"host": "laptop", "id": "tab-77"})
+        self.assertFalse(failed, text)
+        self.assertEqual(json.loads(text), {"id": "tab-77", "remote": "laptop", "closed": True})
+        self.assertEqual(len(self.request.calls), 1)
+
+    def test_the_tool_refuses_close_window_and_a_missing_id_with_host(self) -> None:
+        for given, message in (
+            ({"host": "laptop", "id": "tab-77", "closeWindow": True}, "closeWindow can't be set"),
+            ({"host": "laptop"}, "id must be"),
+        ):
+            with self.subTest(given=given):
+                failed, text = self.call("close_tab", given)
+                self.assertTrue(failed)
+                self.assertIn(message, text)
+        self.assertEqual(self.request.calls, [])
+
+    def test_the_tool_without_host_closes_a_local_tab_and_sends_nothing(self) -> None:
+        failed, text = self.call("close_tab", {"id": "tab-9"})
+        self.assertFalse(failed, text)
+        self.assertEqual(json.loads(text), {"id": "tab-9", "closed": True})
+        self.assertEqual(self.service.closed, ["tab-9"])
         self.assertEqual(self.request.calls, [])
 
 
@@ -425,12 +644,26 @@ class RowsTest(NetCase):
         self.seed([{"id": "z", "name": "z", "agent": "codex", "status": "idle"}], peer=OTHER)
         self.assertEqual([r["id"] for r in self.remote_rows()], ["z@desk", "b@laptop", "a@laptop"])
 
-    def test_a_remote_origin_session_gets_no_remote_rows(self) -> None:
+    def test_a_remote_origin_session_sees_only_the_rows_of_the_peer_that_opened_it(self) -> None:
+        write_policy(self.home, [peer_grant(), peer_grant(OTHER, "desk", "192.168.1.10")])
         self.seed([{"id": "tab-r", "name": "n", "agent": "claude", "status": "idle"}])
-        self.assertEqual(len(self.remote_rows()), 1)
+        self.seed([{"id": "tab-s", "name": "m", "agent": "claude", "status": "idle"}], peer=OTHER)
+        self.assertEqual([r["id"] for r in self.remote_rows()], ["tab-s@desk", "tab-r@laptop"])
         self.record_remote_tab("tab-a")
+        self.assertEqual([r["id"] for r in self.remote_rows()], ["tab-r@laptop"])
+        self.assertEqual([r["id"] for r in self.messaging.list_sessions()["sessions"]], ["tab-a", "tab-r@laptop"])
+
+    def test_a_remote_origin_session_with_no_known_opener_sees_no_remote_rows(self) -> None:
+        self.seed([{"id": "tab-r", "name": "n", "agent": "claude", "status": "idle"}])
+        self.store().begin_launch(PEER, "r1", self.folder, self.clock())
         self.assertEqual(self.remote_rows(), [])
         self.assertEqual([r["id"] for r in self.messaging.list_sessions()["sessions"]], ["tab-a"])
+
+    def test_a_remote_origin_session_outside_outbound_folders_still_sees_the_opener(self) -> None:
+        self.seed([{"id": "tab-r", "name": "n", "agent": "claude", "status": "idle"}])
+        self.record_remote_tab("tab-a")
+        self.enable(outboundFolders=[])
+        self.assertEqual([r["id"] for r in self.remote_rows()], ["tab-r@laptop"])
 
     def test_no_remote_rows_while_the_network_is_off_or_the_folder_is_not_allowed(self) -> None:
         self.seed([{"id": "tab-r", "name": "n", "agent": "claude", "status": "idle"}])
@@ -471,7 +704,10 @@ class MemberOpenTest(NetCase):
         self.assertEqual(self.open(agent="codex", model="gpt-6.1"), {"remote": "laptop", "tab": "tab-77"})
         call = self.request.calls[0]
         self.assertEqual((call["peer"], call["op"]), (PEER, "open"))
-        self.assertEqual(call["body"], {"agent": "codex", "path": self.path, "task": "fix the build", "model": "gpt-6.1"})
+        self.assertEqual(
+            call["body"],
+            {"agent": "codex", "path": self.path, "task": "fix the build", "model": "gpt-6.1", "from": {"id": "tab-a"}},
+        )
         parsed = wire.parse_request({"id": "r1", "op": "open", "body": call["body"]})
         assert isinstance(parsed.body, wire.OpenBody)
         self.assertEqual((parsed.body.path, parsed.body.folder), (self.path, None))
@@ -523,6 +759,19 @@ class MemberOpenTest(NetCase):
         )
         self.assertNotIn('net folders add "', text)
         self.assertEqual(self.nudges, [])
+        self.assertEqual(len(self.request.calls), 1)
+
+    def test_a_reasonless_refusal_of_a_member_open_is_retried_once_without_from(self) -> None:
+        self.request.replies = [{"re": "r", "ok": False, "refused": True}, {"re": "r", "ok": True, "body": {"tab": "tab-77"}}]
+        self.assertEqual(self.open()["tab"], "tab-77")
+        self.assertEqual(len(self.request.calls), 2)
+        self.assertEqual(self.request.calls[0]["body"]["from"], {"id": "tab-a"})
+        self.assertNotIn("from", self.request.calls[1]["body"])
+        self.assertEqual(self.request.calls[1]["body"]["path"], self.path)
+
+    def test_a_member_open_refused_twice_without_a_reason_gives_the_generic_refusal(self) -> None:
+        self.assertEqual(self.refuse(), PEER_REFUSED)
+        self.assertEqual(len(self.request.calls), 2)
 
     def test_a_refusal_with_no_reason_or_an_unknown_one_is_generic(self) -> None:
         self.assertEqual(self.refuse(), PEER_REFUSED)
@@ -537,7 +786,10 @@ class MemberOpenTest(NetCase):
     def test_a_non_member_peer_still_gets_the_alias_form_and_refuses_a_path(self) -> None:
         write_member_policy(self.home, [peer_grant(OTHER, "desk", "192.168.1.10", member=True), peer_grant()])
         self.open(host="laptop", path="proj")
-        self.assertEqual(self.request.calls[0]["body"], {"agent": "claude", "folder": "proj", "task": "fix the build"})
+        self.assertEqual(
+            self.request.calls[0]["body"],
+            {"agent": "claude", "folder": "proj", "task": "fix the build", "from": {"id": "tab-a"}},
+        )
         with self.assertRaisesRegex(OutboundError, "folder alias"):
             self.open(host="laptop")
 

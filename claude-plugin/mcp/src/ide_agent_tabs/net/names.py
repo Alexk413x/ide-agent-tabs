@@ -9,6 +9,7 @@ from ..jev.settings import CONFIG_FILE
 from ..jsjson import parse
 from .pairing import valid_device_name
 from .policy import Policy
+from .wsl import link_label
 
 _NAME_UNSAFE = re.compile(r"[^A-Za-z0-9 ._-]+")
 _LABEL_UNSAFE = re.compile(r"[^a-z0-9-]+")
@@ -38,11 +39,13 @@ def device_name_of(home: str) -> str:
     return cleaned if cleaned and valid_device_name(cleaned) else "this-machine"
 
 
-def default_label(name: str, policy: Policy) -> str:
+def default_label(name: str, policy: Policy, avoid_link: bool = False) -> str:
     base = _LABEL_UNSAFE.sub("-", name.lower()).strip("-")[:32].strip("-") or "peer"
+    if avoid_link and link_label(base):
+        base = f"peer-{base}"[:32].rstrip("-")
     taken = {peer.label for peer in policy.peers}
     label, number = base, 2
-    while label in taken:
+    while label in taken or (avoid_link and link_label(label)):
         suffix = f"-{number}"
         label, number = base[: 32 - len(suffix)] + suffix, number + 1
     return label

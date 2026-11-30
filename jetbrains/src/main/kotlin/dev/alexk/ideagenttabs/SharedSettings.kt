@@ -1,5 +1,6 @@
 package dev.alexk.ideagenttabs
 
+import com.google.gson.JsonArray
 import com.google.gson.JsonObject
 
 // Pure module: no IDE types, so the shared settings test without a running IDE.
@@ -12,47 +13,33 @@ interface Valued {
     val value: String
 }
 
-private fun <T : Valued> List<T>.withValue(value: String?): T? = firstOrNull { it.value == value }
+inline fun <reified T> valued(value: String?): T? where T : Enum<T>, T : Valued = enumValues<T>().firstOrNull { it.value == value }
 
 enum class TabRouting(override val value: String, val label: String) : Valued {
     PROJECT("project", "IDE that has the project open"),
     CALLER("caller", "IDE the request came from"),
-    ;
-
-    companion object {
-        fun of(value: String?): TabRouting? = entries.withValue(value)
-    }
+    FIXED("fixed", "Always the tab host")
 }
 
 enum class TerminalWindow(override val value: String, val label: String) : Valued {
     LAST("last", "Use my last window"),
-    DEDICATED("dedicated", "A dedicated Agent Tabs window"),
-    ;
-
-    companion object {
-        fun of(value: String?): TerminalWindow? = entries.withValue(value)
-    }
+    DEDICATED("dedicated", "A dedicated Agent Tabs window")
 }
 
 enum class LaunchVia(override val value: String) : Valued {
     DIRECT("direct"),
-    ORI("ori"),
-    ;
+    ORI("ori")
+}
 
-    companion object {
-        fun of(value: String?): LaunchVia? = entries.withValue(value)
-    }
+enum class SharedTransport(override val value: String) : Valued {
+    PIPE("pipe"),
+    HTTP("http")
 }
 
 enum class FocusNewTabs(override val value: String, val label: String) : Valued {
     AUTO_FOCUS(AUTO, "When you asked for the tab"),
     ALWAYS("always", "Always"),
-    NEVER("never", "Never"),
-    ;
-
-    companion object {
-        fun of(value: String?): FocusNewTabs? = entries.withValue(value)
-    }
+    NEVER("never", "Never")
 }
 
 data class SharedSettings(
@@ -61,6 +48,7 @@ data class SharedSettings(
     val shell: String = AUTO,
     val terminalWindow: TerminalWindow = TerminalWindow.LAST,
     val launchVia: LaunchVia = LaunchVia.DIRECT,
+    val sharedTransport: SharedTransport = SharedTransport.PIPE,
     val closeAfterHandoff: Boolean = true,
     val allowResume: Boolean = true,
     val showOriAgents: Boolean = false,
@@ -68,11 +56,15 @@ data class SharedSettings(
     val showOllamaAgents: Boolean = false,
     val focusNewTabs: FocusNewTabs = FocusNewTabs.AUTO_FOCUS,
     val claudeMod: Boolean = true,
+    val tabHost: String? = null,
+    val rexHosts: List<String> = emptyList(),
 )
 
 data class DetectedTerminal(val id: String, val name: String)
 
 data class DetectedShell(val path: String, val label: String)
+
+data class DetectedRexHost(val label: String, val host: String)
 
 data class DetectedOri(val path: String, val version: String?, val agents: List<String>)
 
@@ -80,23 +72,27 @@ data class Detected(
     val terminals: List<DetectedTerminal> = emptyList(),
     val shells: List<DetectedShell> = emptyList(),
     val ori: DetectedOri? = null,
+    val rexHosts: List<DetectedRexHost> = emptyList(),
 )
 
 fun readSharedSettings(text: String): SharedSettings {
     val root = parseJsonObject(text, CONFIG_FILE)
     return SharedSettings(
-        tabRouting = TabRouting.of(root.stringOrNull("tabRouting")) ?: TabRouting.PROJECT,
+        tabRouting = valued<TabRouting>(root.stringOrNull("tabRouting")) ?: TabRouting.PROJECT,
         terminal = root.stringOrNull("terminal")?.ifBlank { AUTO } ?: AUTO,
         shell = root.stringOrNull("shell")?.ifBlank { AUTO } ?: AUTO,
-        terminalWindow = TerminalWindow.of(root.stringOrNull("terminalWindow")) ?: TerminalWindow.LAST,
-        launchVia = LaunchVia.of(root.stringOrNull("launchVia")) ?: LaunchVia.DIRECT,
+        terminalWindow = valued<TerminalWindow>(root.stringOrNull("terminalWindow")) ?: TerminalWindow.LAST,
+        launchVia = valued<LaunchVia>(root.stringOrNull("launchVia")) ?: LaunchVia.DIRECT,
+        sharedTransport = valued<SharedTransport>(root.stringOrNull("sharedTransport")) ?: SharedTransport.PIPE,
         closeAfterHandoff = root.booleanOrNull("closeAfterHandoff") ?: true,
         allowResume = root.booleanOrNull("allowResume") ?: true,
         showOriAgents = root.booleanOrNull("showOriAgents") ?: false,
         showLmStudioAgents = root.booleanOrNull("showLmStudioAgents") ?: false,
         showOllamaAgents = root.booleanOrNull("showOllamaAgents") ?: false,
-        focusNewTabs = FocusNewTabs.of(root.stringOrNull("focusNewTabs")) ?: FocusNewTabs.AUTO_FOCUS,
+        focusNewTabs = valued<FocusNewTabs>(root.stringOrNull("focusNewTabs")) ?: FocusNewTabs.AUTO_FOCUS,
         claudeMod = root.stringOrNull("claudeMod") != CLAUDE_MOD_OFF,
+        tabHost = root.stringOrNull("tabHost")?.takeIf { it.isNotBlank() && it != AUTO },
+        rexHosts = root.stringList("rexHosts"),
     )
 }
 
@@ -114,6 +110,17 @@ fun withSharedFlag(existing: String?, key: String, value: Boolean, default: Bool
     if (value == default) it.remove(key) else it.addProperty(key, value)
 }
 
+fun withSharedList(existing: String?, key: String, value: List<String>): String = editConfig(existing) {
+    val items = value.map { item -> item.trim() }.filter { item -> item.isNotEmpty() }.distinct()
+    if (items.isEmpty()) {
+        it.remove(key)
+    } else {
+        val array = JsonArray()
+        items.forEach { item -> array.add(item) }
+        it.add(key, array)
+    }
+}
+
 fun parseDetected(text: String): Detected {
     val root = parseJsonObject(text, DETECTED_FILE)
     val terminals = root.objects("terminals").mapNotNull { entry ->
@@ -124,7 +131,12 @@ fun parseDetected(text: String): Detected {
         val path = entry.stringOrNull("path")?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
         DetectedShell(path, entry.stringOrNull("label")?.takeIf { it.isNotEmpty() } ?: path)
     }
-    return Detected(terminals, shells, parseOri(root))
+    val rexHosts = root.objects("rexHosts").mapNotNull { entry ->
+        val label = entry.stringOrNull("label")?.trim()?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+        val host = entry.stringOrNull("host")?.trim()?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+        DetectedRexHost(label, host)
+    }
+    return Detected(terminals, shells, parseOri(root), rexHosts)
 }
 
 private fun parseOri(root: JsonObject): DetectedOri? {
@@ -140,6 +152,16 @@ private fun parseOri(root: JsonObject): DetectedOri? {
 private fun JsonObject.stringOrNull(key: String): String? {
     val value = get(key) ?: return null
     return if (value.isJsonPrimitive && value.asJsonPrimitive.isString) value.asString else null
+}
+
+private fun JsonObject.stringList(key: String): List<String> {
+    val value = get(key) ?: return emptyList()
+    if (!value.isJsonArray) return emptyList()
+    return value.asJsonArray
+        .filter { it.isJsonPrimitive && it.asJsonPrimitive.isString }
+        .map { it.asString.trim() }
+        .filter { it.isNotEmpty() }
+        .distinct()
 }
 
 private fun JsonObject.booleanOrNull(key: String): Boolean? {

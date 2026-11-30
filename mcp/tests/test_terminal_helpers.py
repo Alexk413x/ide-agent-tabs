@@ -6,7 +6,7 @@ import unittest
 from typing import Any
 
 from ide_agent_tabs.processes import terminal_environment
-from ide_agent_tabs.terminals import default_terminal_name, ghostty, kitty, processes, tmux, wezterm
+from ide_agent_tabs.terminals import default_terminal_name, ghostty, kitty, processes, terminal_platform, tmux, wezterm
 from ide_agent_tabs.terminals import windows_terminal as wt
 from ide_agent_tabs.terminals.driver import OpenOptions, TerminalTab
 from ide_agent_tabs.terminals.shell import LoginShell, surface_argv, surface_command
@@ -65,6 +65,22 @@ class DefaultTerminalTest(unittest.TestCase):
         self.assertEqual(default_terminal_name("linux", ["tmux"]), "tmux")
         self.assertIsNone(default_terminal_name("linux", ["windows-terminal"]))
         self.assertIsNone(default_terminal_name("freebsd", ["tmux"]))
+
+    def test_the_wsl_order_is_windows_terminal_tmux_wezterm_kitty_ghostty(self) -> None:
+        everything = ["ghostty", "kitty", "wezterm", "tmux", "windows-terminal"]
+        self.assertEqual(default_terminal_name("wsl", everything), "windows-terminal")
+        remaining = [name for name in everything if name != "windows-terminal"]
+        for expected in ("tmux", "wezterm", "kitty", "ghostty"):
+            self.assertEqual(default_terminal_name("wsl", remaining), expected)
+            remaining.remove(expected)
+        self.assertIsNone(default_terminal_name("wsl", ["iterm2"]))
+
+    def test_the_terminal_platform_is_wsl_only_for_linux_with_a_distribution_name(self) -> None:
+        self.assertEqual(terminal_platform("linux", {"WSL_DISTRO_NAME": "Ubuntu"}), "wsl")
+        self.assertEqual(terminal_platform("linux", {}), "linux")
+        self.assertEqual(terminal_platform("linux", {"WSL_DISTRO_NAME": ""}), "linux")
+        self.assertEqual(terminal_platform("win32", {"WSL_DISTRO_NAME": "Ubuntu"}), "win32")
+        self.assertEqual(terminal_platform("darwin", {}), "darwin")
 
 
 class PidTabsAliveTest(unittest.TestCase):

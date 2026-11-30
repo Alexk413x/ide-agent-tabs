@@ -512,12 +512,6 @@ class TailscaleTransportTest(unittest.TestCase):
         for address in ("100.63.255.255", "100.128.0.0", "192.168.1.2", "127.0.0.1", "fd7a:115c:a1e0::1"):
             self.assertFalse(subject.allows_bind(address))
 
-    def test_bind_address_returns_an_allowed_bind_only(self) -> None:
-        subject, _ = transport_for_test({})
-        self.assertEqual(subject.bind_address(NetworkConfig(network="tailscale", bind=SELF_IP)), SELF_IP)
-        self.assertIsNone(subject.bind_address(NetworkConfig(network="tailscale")))
-        self.assertIsNone(subject.bind_address(NetworkConfig(network="tailscale", bind="192.168.1.10")))
-
     def test_candidates_keep_only_the_own_tailscale_address(self) -> None:
         subject, runner = transport_for_test({IP4: SELF_IP})
         described: list[str] = []

@@ -6,12 +6,12 @@ import re
 import sys
 
 from ..clock import now_ms
-from ..files import discard_file, write_new_private_file
+from ..files import write_new_private_file
 from ..installed import exists, find_on_path
 from ..jsjson import is_safe_integer
 from ..processes import run, terminal_environment
 from ..spec import LaunchSpec, power_shell_spec
-from .driver import OpenOptions, TerminalContext, TerminalDriver, TerminalTab, caps
+from .driver import OpenOptions, TerminalContext, TerminalDriver, TerminalTab, caps, discard_on_error, new_tab
 from .powershell import default_power_shell
 from .processes import STARTUP_GRACE_MS, read_pid, start_detached
 from .shell import LAUNCHER_PS1, check_argv_paths, tab_title
@@ -86,6 +86,11 @@ class WindowsTerminal(TerminalDriver):
     def available(self, ctx: TerminalContext) -> bool:
         return sys.platform == "win32" and find_windows_terminal(ctx.path_var, ctx.env.get("LOCALAPPDATA")) is not None
 
+    def missing(self, ctx: TerminalContext) -> str:
+        if sys.platform != "win32":
+            return "this Windows Terminal driver runs on Windows only; in WSL the server uses its WSL driver"
+        return "wt.exe was not found; install Windows Terminal from the Microsoft Store"
+
     def open(self, ctx: TerminalContext, spec: LaunchSpec, title: str, options: OpenOptions | None = None) -> TerminalTab:
         wt = find_windows_terminal(ctx.path_var, ctx.env.get("LOCALAPPDATA"))
         if not wt:
@@ -97,19 +102,9 @@ class WindowsTerminal(TerminalDriver):
         shell = ctx.power_shell or default_power_shell(ctx.env)
         args = wt_args(title, shell, os.path.join(ctx.scripts_dir, LAUNCHER_PS1), spec_file, window)
         write_new_private_file(spec_file, power_shell_spec(spec.with_pid_file(pid_file)))
-        try:
+        with discard_on_error(spec_file):
             start_detached(wt, args, terminal_environment(ctx.env), WT_SETTLE_MS)
-        except BaseException:
-            discard_file(spec_file)
-            raise
-        tab: TerminalTab = {
-            "id": spec.id,
-            "terminal": WINDOWS_TERMINAL,
-            "agent": spec.agent,
-            "path": spec.cwd,
-            "createdAt": now_ms(),
-            "pidFile": pid_file,
-        }
+        tab = new_tab(WINDOWS_TERMINAL, spec, pidFile=pid_file)
         if window != WT_LAST_WINDOW:
             tab["window"] = window
         return tab

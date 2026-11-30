@@ -1,16 +1,15 @@
 from __future__ import annotations
 
 import os
-import shutil
 import stat
 import subprocess
 import sys
-import tempfile
 import unittest
 from pathlib import Path
 
 from ide_agent_tabs.net.private_files import check_private, ensure_private_dir
 from ide_agent_tabs.net.secrets import SecretsError, load_passphrase, new_passphrase, store_passphrase
+from net_support import make_root
 
 WINDOWS = sys.platform == "win32"
 STORED = "passphrase.dpapi" if WINDOWS else "passphrase"
@@ -27,8 +26,7 @@ class NewPassphraseTest(unittest.TestCase):
 
 class StoreTest(unittest.TestCase):
     def setUp(self) -> None:
-        base = Path(os.path.realpath(tempfile.mkdtemp(prefix="iat-secret-")))
-        self.addCleanup(shutil.rmtree, str(base), True)
+        base = Path(make_root(self, "iat-secret-"))
         self.folder = base / "net"
         ensure_private_dir(self.folder)
 

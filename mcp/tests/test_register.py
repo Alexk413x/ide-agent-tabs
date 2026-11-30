@@ -40,11 +40,12 @@ HERMES_EVENTS = ["pre_llm_call", "post_tool_call", "pre_approval_request", "post
 
 
 class Setup:
-    def __init__(self, test: unittest.TestCase, installed: tuple[str, ...] = AGENTS) -> None:
+    def __init__(self, test: unittest.TestCase, installed: tuple[str, ...] = AGENTS, transport: str | None = None) -> None:
         self.root = temp_home(test, "iat-register-")
         self.bin = os.path.join(self.root, "bin")
         self.user = os.path.join(self.root, "user")
         os.makedirs(self.bin)
+        os.makedirs(os.path.join(self.user, ".codex"))
         for agent in installed:
             fake_cli(self.bin, agent, "codex" if agent == "codex" else None)
         self.env = system_env(
@@ -57,6 +58,11 @@ class Setup:
             }
         )
         self.ctx = context(make_source(self.root), self.user, self.env)
+        if transport is not None:
+            self.set_transport(transport)
+
+    def set_transport(self, transport: str) -> None:
+        write(os.path.join(self.ctx.home, "config.json"), json.dumps({"sharedTransport": transport}))
 
     def file(self, agent: str) -> str:
         return config_file(agent, self.env, self.user, os.path.exists, self.ctx.platform)
@@ -67,7 +73,7 @@ class Setup:
 
 class Register(unittest.TestCase):
     def test_registers_and_unregisters_every_agent_keeping_the_user_entries(self) -> None:
-        s = Setup(self)
+        s = Setup(self, transport="http")
         ctx = s.ctx
         server = server_copy_path(ctx.home, ctx.platform)
         hook = hook_copy_path(ctx.home, ctx.platform)

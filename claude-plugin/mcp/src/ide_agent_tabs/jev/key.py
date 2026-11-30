@@ -147,18 +147,11 @@ def _read_command(runner: CommandRunner, env: Mapping[str, str], command: str, a
     return key if result.code == 0 and key != "" else None
 
 
-class KeyDeps:
-    def __init__(
-        self,
-        env: Mapping[str, str],
-        platform: str,
-        run_command: CommandRunner | None = None,
-        read_credential: CredentialReader | None = None,
-    ) -> None:
-        self.env = env
-        self.platform = platform
-        self.run_command = run_command
-        self.read_credential = read_credential
+class KeyDeps(NamedTuple):
+    env: Mapping[str, str]
+    platform: str
+    run_command: CommandRunner | None = None
+    read_credential: CredentialReader | None = None
 
 
 def _read_store(deps: KeyDeps, problems: list[str]) -> str | None:

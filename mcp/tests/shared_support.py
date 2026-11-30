@@ -4,14 +4,19 @@ import http.client
 import json
 import os
 import socket
+import sys
 import threading
 import unittest
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any, Callable
 
 from ide_agent_tabs.shared.ancestry import Lookup
-from ide_agent_tabs.shared.host import ToolHost
+from ide_agent_tabs.shared.host import Binding, BoundSession, ToolHost
+from ide_agent_tabs.shared.peer import endpoint_for
 from ide_agent_tabs.shared.server import SharedServer
+from ide_agent_tabs.shared.socket_owner import current_connection_pid
+from store_host import Catalog
 
 PROTOCOL = "2026-07-28"
 RESERVED_PORTS = range(47821, 47830)
@@ -122,6 +127,7 @@ def serve(
     version: str = "test",
     now: Callable[[], float] | None = None,
     process_info: Callable[[], Lookup] | None = None,
+    socket_owner: Callable[[socket.socket, Sequence[int]], int | None] | None = None,
 ) -> SharedServer:
     port = free_port()
     # The tests report invented start times for real pids, so by default no process start is readable.
@@ -130,6 +136,8 @@ def serve(
         kwargs["alive"] = alive
     if now is not None:
         kwargs["now"] = now
+    if socket_owner is not None:
+        kwargs["socket_owner"] = socket_owner
     server = SharedServer(home, port, host, **kwargs)
     test.assertTrue(server.claim())
     thread = threading.Thread(target=server.serve, daemon=True)
@@ -142,3 +150,46 @@ def serve(
     test.addCleanup(reset_store_mode)
     test.addCleanup(stop)
     return server
+
+
+class _Owner:
+    def __init__(self, host: OwnerHost) -> None:
+        self.host = host
+
+    @property
+    def id(self) -> str:
+        return "s-owner"
+
+    def call(self, name: str, arguments: dict[str, Any], cancel: threading.Event, meta: Mapping[str, Any]) -> dict[str, Any]:
+        self.host.calls += 1
+        return {"content": [{"type": "text", "text": json.dumps({"owner": current_connection_pid()})}]}
+
+    def end(self) -> None:
+        return None
+
+    def release(self) -> None:
+        return None
+
+
+class OwnerHost(Catalog):
+    def __init__(self, home: str) -> None:
+        super().__init__(home)
+        self.calls = 0
+
+    def bind(self, binding: Binding) -> BoundSession:
+        return _Owner(self)
+
+    def close(self) -> None:
+        return None
+
+
+def unix_socket() -> socket.socket:
+    assert sys.platform != "win32"
+    return socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+
+
+def endpoint_of(test: unittest.TestCase, home: str, port: int) -> str:
+    found = endpoint_for(home, port)
+    if found is None:
+        test.skipTest("no local endpoint on this platform")
+    return found

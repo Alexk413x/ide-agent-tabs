@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import socket
@@ -7,7 +8,7 @@ import sys
 import threading
 import time
 import unittest
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 from ide_agent_tabs.clock import now_iso
@@ -17,8 +18,9 @@ from ide_agent_tabs.shared.ancestry import Lookup, ProcessInfo
 from ide_agent_tabs.shared.host import Binding, BoundSession
 from ide_agent_tabs.shared.hub import UNOWNED_IDLE_S, Identity, derived_id, root_path, session_key
 from ide_agent_tabs.shared.server import IDLE_EXIT_MS, SharedServer
+from ide_agent_tabs.shared.socket_owner import current_connection_pid
 from ide_agent_tabs.shared.state import port_from_url, read_state, state_path
-from shared_support import PROTOCOL, McpHttp, Reply, free_port, pid_headers, request, reset_store_mode, serve
+from shared_support import PROTOCOL, McpHttp, OwnerHost, Reply, free_port, pid_headers, request, reset_store_mode, serve
 from store_host import Catalog, StoreHost
 from support import temp_home
 
@@ -89,6 +91,72 @@ class GatedHost(Catalog):
 
     def close(self) -> None:
         return None
+
+
+class ConnectionOwnerTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.home = temp_home(self, "iat-shared-owner-")
+        self.asked: list[tuple[int, tuple[int, ...]]] = []
+
+    def owner_of(self, sock: socket.socket, hints: Sequence[int]) -> int | None:
+        self.asked.append((sock.getpeername()[1], tuple(hints)))
+        return 4242
+
+    def keepalive_calls(self, port: int, token: str, headers: dict[str, str], times: int) -> list[Any]:
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=30)
+        self.addCleanup(conn.close)
+        owners: list[Any] = []
+        for n in range(times):
+            params = {"name": "list_sessions", "arguments": {}, "inputResponses": {"agent-tabs-roots": {"roots": [{"uri": "file:///"}]}}}
+            meta = {"io.modelcontextprotocol/protocolVersion": PROTOCOL, "io.modelcontextprotocol/clientCapabilities": {"roots": {}}}
+            body = json.dumps({"jsonrpc": "2.0", "id": n + 1, "method": "tools/call", "params": {**params, "_meta": meta}})
+            sent = {
+                "Host": f"127.0.0.1:{port}",
+                "Authorization": f"Bearer {token}",
+                "Content-Type": "application/json",
+                "Accept": "application/json",
+                "mcp-protocol-version": PROTOCOL,
+                "mcp-method": "tools/call",
+                "mcp-name": "list_sessions",
+                **headers,
+            }
+            conn.request("POST", "/mcp", body=body.encode("utf-8"), headers=sent)
+            reply = json.loads(conn.getresponse().read().decode("utf-8"))
+            owners.append(json.loads(reply["result"]["content"][0]["text"])["owner"])
+        return owners
+
+    def test_a_tool_call_sees_the_owner_of_its_connection_found_once_per_connection_and_never_for_health(self) -> None:
+        server = serve(self, self.home, OwnerHost(self.home), socket_owner=self.owner_of)
+        self.assertEqual(request(server.port, "/health", "GET").status, 200)
+        self.assertEqual(self.asked, [])
+        headers = pid_headers(os.getpid(), 9)
+        self.assertEqual(self.keepalive_calls(server.port, server.token, headers, 3), [4242, 4242, 4242])
+        self.assertEqual(len(self.asked), 1)
+        self.assertEqual(self.asked[0][1], (os.getpid(),), "the pid the headers name is the hint")
+        self.assertEqual(self.keepalive_calls(server.port, server.token, {"x-agent-tabs-client": "no-pid"}, 1), [4242])
+        self.assertEqual([hints for _, hints in self.asked], [(os.getpid(),), ()], "a new connection looks again")
+
+    def test_a_link_post_sees_the_identity_it_claimed_and_the_owner_of_its_connection(self) -> None:
+        host = OwnerHost(self.home)
+        seen: list[tuple[Identity, int | None]] = []
+
+        def net_link(_payload: object, identity: Identity) -> dict[str, Any]:
+            seen.append((identity, current_connection_pid()))
+            return {"role": None}
+
+        host.net_link = net_link  # type: ignore[attr-defined]
+        server = serve(self, self.home, host, socket_owner=self.owner_of)
+        headers = {"Authorization": f"Bearer {server.token}", "Content-Type": "application/json", **pid_headers(os.getpid(), 9)}
+        self.assertEqual(request(server.port, "/net/link", headers=headers, body='{"op":"status"}').json, {"role": None})
+        ((identity, owner),) = seen
+        self.assertEqual((identity.pid, identity.pid_start, owner), (os.getpid(), 9, 4242))
+        self.assertEqual(self.asked[0][1], (os.getpid(),))
+
+    @unittest.skipUnless(sys.platform.startswith("linux") or sys.platform == "win32", "the owner is found on Linux and Windows")
+    def test_the_server_finds_the_real_owner_of_a_connection_that_names_no_process(self) -> None:
+        server = serve(self, self.home, OwnerHost(self.home))
+        owners = self.keepalive_calls(server.port, server.token, {"x-agent-tabs-client": "no-pid"}, 1)
+        self.assertEqual(owners, [os.getpid()])
 
 
 class FrontTest(unittest.TestCase):
@@ -282,6 +350,24 @@ class FrontTest(unittest.TestCase):
         self.assertEqual(me, derived_id("client:only-client"))
         self.assertEqual(read_presence(self.home, me)["pid"], os.getpid())  # type: ignore[index]
         self.assertEqual(self.server.hub.end_pid(os.getpid()), 0)
+
+    def test_link_posts_need_the_token_and_reach_the_host_only_when_it_serves_the_link(self) -> None:
+        token = {"Authorization": f"Bearer {self.server.token}", "Content-Type": "application/json"}
+        self.assertEqual(request(self.port, "/net/link", headers=token, body='{"op":"status"}').status, 404)
+        seen: list[object] = []
+
+        def net_link(payload: object, _identity: Identity) -> dict[str, Any]:
+            seen.append(payload)
+            return {"role": None}
+
+        self.host.net_link = net_link  # type: ignore[attr-defined]
+        server = serve(self, self.home, self.host)
+        token = {"Authorization": f"Bearer {server.token}", "Content-Type": "application/json"}
+        self.assertEqual(request(server.port, "/net/link", headers={}, body='{"op":"status"}').status, 403)
+        self.assertEqual(request(server.port, "/net/link", headers=token, body="{nope").status, 400)
+        self.assertEqual(request(server.port, "/net/link", headers=token, body='{"op":"status"}').json, {"role": None})
+        self.assertEqual(seen, [{"op": "status"}])
+        self.assertEqual(request(server.port, "/net/link", "GET", token).status, 404)
 
     def test_end_posts_need_a_pid_and_the_token(self) -> None:
         token = {"Authorization": f"Bearer {self.server.token}", "Content-Type": "application/json"}

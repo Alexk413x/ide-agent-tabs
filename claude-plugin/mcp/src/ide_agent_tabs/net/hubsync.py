@@ -29,6 +29,7 @@ from .pairing import MAX_JOIN_MEMBERS, MemberRef, PairingError, canonical_pem, c
 from .peers import LabelTaken, remove_peer, save_peer
 from .policy import DEFAULT_PORT, PeerGrant, PolicyError, grant_for, load_network_config, load_policy
 from .tailscale import is_tailscale_address
+from .wsl import link_label
 
 SEND_TIMEOUT_S = 5.0
 WORKERS = 4
@@ -171,6 +172,18 @@ def push_key(home: str, request: Request = send_request) -> Report:
     return report
 
 
+def _fan_out(
+    home: str, request: Request, report: Report, op: str, body: Mapping[str, Any], subject: str, members: Sequence[PeerGrant]
+) -> None:
+    def one(peer: PeerGrant) -> None:
+        delivery = _deliver(home, request, peer.device_id, op, body)
+        _classify(report, peer, delivery)
+        if delivery.outcome == "unreachable":
+            _queue(home, [Pending(peer.device_id, op, subject, now_ms())])
+
+    _each(members, one)
+
+
 def announce_removal(home: str, removed: str, request: Request = send_request) -> Report:
     hub = load_policy(home).hub
     if hub is None:
@@ -180,15 +193,7 @@ def announce_removal(home: str, removed: str, request: Request = send_request) -
         rotate_key(home)
     except HubStateError as error:
         report.state_problem = str(error)
-    body = {"hub": hub.id, "device": removed, "rotate": False}
-
-    def one(peer: PeerGrant) -> None:
-        delivery = _deliver(home, request, peer.device_id, "remove", body)
-        _classify(report, peer, delivery)
-        if delivery.outcome == "unreachable":
-            _queue(home, [Pending(peer.device_id, "remove", removed, now_ms())])
-
-    _each(_members(home, removed), one)
+    _fan_out(home, request, report, "remove", {"hub": hub.id, "device": removed, "rotate": False}, removed, _members(home, removed))
     try:
         keyed = push_key(home, request)
     except HubStateError as error:
@@ -206,15 +211,7 @@ def introduce_member(home: str, device_id: str, request: Request = send_request)
     if policy.hub is None or ref is None:
         return Report()
     report = Report()
-    body = introduce_body(policy.hub.id, ref)
-
-    def one(peer: PeerGrant) -> None:
-        delivery = _deliver(home, request, peer.device_id, "introduce", body)
-        _classify(report, peer, delivery)
-        if delivery.outcome == "unreachable":
-            _queue(home, [Pending(peer.device_id, "introduce", device_id, now_ms())])
-
-    _each(_members(home, device_id), one)
+    _fan_out(home, request, report, "introduce", introduce_body(policy.hub.id, ref), device_id, _members(home, device_id))
     return report
 
 
@@ -303,7 +300,7 @@ def flush_pending(home: str, request: Request = send_request) -> int:
     return len(delivered)
 
 
-def _start(task: Callable[[], None]) -> None:
+def spawn_thread(task: Callable[[], None]) -> None:
     threading.Thread(target=task, daemon=True).start()
 
 
@@ -315,7 +312,7 @@ class HubSync:
         notice: Callable[[str], None],
         bump_generation: Callable[[], object],
         request: Request = send_request,
-        spawn: Callable[[Callable[[], None]], None] = _start,
+        spawn: Callable[[Callable[[], None]], None] = spawn_thread,
         allow_address: Callable[[str], bool] | None = None,
     ) -> None:
         self._home = home
@@ -384,13 +381,13 @@ class HubSync:
             return {"added": False}
         if sum(1 for p in policy.peers if p.member) >= MAX_JOIN_MEMBERS:
             raise HubRefusal("too-many-members")
-        label = ref.label
+        label = default_label(ref.label, policy, avoid_link=True) if link_label(ref.label) else ref.label
         for _attempt in range(3):
             try:
                 save_peer(self._home, ref.device_id, ref.pem, ref.address, label, member=True)
                 break
             except LabelTaken:
-                label = default_label(ref.label, load_policy(self._home))
+                label = default_label(ref.label, load_policy(self._home), avoid_link=True)
         else:
             raise HubRefusal("label-taken")
         remember_member(self._home, replace(ref, label=label))

@@ -2,11 +2,13 @@ package dev.alexk.ideagenttabs
 
 import com.google.gson.JsonArray
 import com.intellij.openapi.application.ApplicationManager
+import com.intellij.openapi.application.ModalityState
 import com.intellij.openapi.application.PathManager
 import com.intellij.openapi.fileEditor.FileEditorManager
 import com.intellij.openapi.fileEditor.FileEditorManagerKeys
 import com.intellij.openapi.progress.ProcessCanceledException
 import com.intellij.openapi.project.Project
+import com.intellij.openapi.project.ProjectManager
 import com.intellij.openapi.util.Disposer
 import com.intellij.openapi.util.SystemInfo
 import com.intellij.openapi.wm.ToolWindowManager
@@ -141,6 +143,14 @@ object AgentTabLauncher {
         if (!entry.project.isDisposed) FileEditorManager.getInstance(entry.project).closeFile(entry.file)
     }
 
+    // Later, so the request that asked is answered before the frame closes; the platform still asks about
+    // unsaved changes or running processes as it does for File | Close Project.
+    fun closeProjectLater(project: Project) {
+        ApplicationManager.getApplication().invokeLater({
+            if (!project.isDisposed) ProjectManager.getInstance().closeAndDispose(project)
+        }, ModalityState.nonModal())
+    }
+
     // Codex reads characters that arrive under 8 ms apart as a paste and turns a following Enter into a
     // newline (paste_burst.rs), even 500 ms later on Windows, so the line is typed one character at a time.
     @RequiresEdt
@@ -198,12 +208,14 @@ fun shellLaunch(
 }
 
 // home is the Agent Tabs folder when the IDE was pointed at another one, so the tab's agent and MCP server use it too.
-private fun launchEnv(agent: AgentLaunch, tabId: String, home: String?): MutableMap<String, String> =
+private fun launchEnv(agent: AgentLaunch, tabId: String, home: String?, script: Path): MutableMap<String, String> =
     agent.env.toMutableMap().apply {
         this[TAB_ID_ENV] = tabId
         this[AGENT_ENV] = agent.agent
         this[COMMAND_ENV] = agent.command
         if (home != null) this[HOME_ENV] = home
+        if (agent.prompt != null) this[PROMPT_ENV] = agent.prompt
+        this[STARTUP_ENV] = script.toString()
     }
 
 // The terminal starts the shell with the IDE's own environment, and a tab can only add or replace variables. An
@@ -228,10 +240,8 @@ fun powerShellLaunch(
     home: String? = null,
     inherited: Map<String, String> = emptyMap(),
 ): ShellLaunch {
-    val env = launchEnv(agent, tabId, home)
+    val env = launchEnv(agent, tabId, home, script)
     if (agent.args.isNotEmpty()) env[ARGS_ENV] = JsonArray().apply { agent.args.forEach(::add) }.toString()
-    if (agent.prompt != null) env[PROMPT_ENV] = agent.prompt
-    env[STARTUP_ENV] = script.toString()
     return ShellLaunch(listOf(shell), env.emptyInheritedReserved(inherited))
 }
 
@@ -244,12 +254,10 @@ fun sourcedLaunch(
     home: String? = null,
     inherited: Map<String, String> = emptyMap(),
 ): ShellLaunch {
-    val env = launchEnv(agent, tabId, home)
+    val env = launchEnv(agent, tabId, home, script)
     if (agent.args.isNotEmpty()) {
         env[ARG_COUNT_ENV] = agent.args.size.toString()
         agent.args.forEachIndexed { i, arg -> env["$ARG_ENV_PREFIX$i"] = arg }
     }
-    if (agent.prompt != null) env[PROMPT_ENV] = agent.prompt
-    env[STARTUP_ENV] = script.toString()
     return ShellLaunch(listOf(shell.path) + shell.flags, env.emptyInheritedReserved(inherited))
 }

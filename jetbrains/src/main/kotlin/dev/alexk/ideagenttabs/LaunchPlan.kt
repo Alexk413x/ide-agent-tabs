@@ -29,6 +29,7 @@ class LaunchContext(
     val searchPath: String = "",
     val python: List<String>? = null,
     val http: CodexHttp? = null,
+    val bridge: CodexBridge? = null,
     val copilot: CopilotHttp? = null,
     val claudeSettings: String? = null,
     val cwd: String? = null,
@@ -83,7 +84,8 @@ fun planVia(requested: AgentProfile, context: LaunchContext): LaunchVia {
 
 fun planLaunch(requested: AgentProfile, context: LaunchContext): AgentLaunch {
     val unplanned = withoutPrompt(requested, context.prompt)
-    val codexArgs = withCodexHttp(unplanned.args, context.http) ?: withCodexPython(unplanned.args, context.python)
+    val bridged = if (context.http != null) withCodexBridge(unplanned.args, context.bridge) else null
+    val codexArgs = bridged ?: withCodexHttp(unplanned.args, context.http) ?: withCodexPython(unplanned.args, context.python)
     val (copilotArgs, copilotEnv) = withCopilotHttp(unplanned.command, codexArgs, unplanned.env, context.copilot, context.cwd)
     val codex = unplanned.copy(args = copilotArgs, env = copilotEnv)
     val (ownArgs, callerArgs) = withClaudeSettings(codex.command, codex.args, context.args, context.claudeSettings, context.cwd, context.warn)

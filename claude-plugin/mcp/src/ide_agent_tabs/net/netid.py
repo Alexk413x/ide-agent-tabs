@@ -105,14 +105,6 @@ def upgraded_allowed(allowed_networks: Sequence[str], network_id: str | None) ->
     return tuple(network_id if item == legacy else item for item in allowed_networks)
 
 
-def check_network(allowed_networks: Sequence[str], bind: str, read: Callable[[str], str | None]) -> GateState:
-    try:
-        found = read(bind)
-    except (OSError, ValueError, InterfaceError):
-        found = None
-    return gate_state(allowed_networks, found)
-
-
 def _checked(identifier: str) -> str | None:
     return identifier if NETWORK_ID.fullmatch(identifier) is not None else None
 

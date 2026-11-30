@@ -1,13 +1,14 @@
 from __future__ import annotations
 
 import os
+import sys
 import threading
 from collections.abc import Mapping
 from urllib.parse import quote
 
 from ..home import agent_tabs_home
 from ..version import PACKAGE_VERSION
-from .ancestry import LOOKUP_TIMEOUT_S, ProcessInfo, find_agent_process
+from .ancestry import LOOKUP_TIMEOUT_S, ProcessInfo, find_agent_process, process_lookup
 from .client import ensure_server, server_command
 from .state import (
     AGENT_NAME,
@@ -54,6 +55,8 @@ def helper_headers(
     wait_ms: float = HELPER_START_WAIT_MS,
     version: str = PACKAGE_VERSION,
     launcher: str | None = None,
+    cwd_header: str | None = None,
+    owner_self: bool = False,
 ) -> dict[str, str]:
     port = port_from_url(env.get("CLAUDE_CODE_MCP_SERVER_URL")) or parse_port(env.get(PORT_OPTION_ENV)) or DEFAULT_PORT
     home = agent_tabs_home(env)
@@ -64,16 +67,20 @@ def helper_headers(
     agent = env.get("IDE_AGENT_TABS_AGENT")
     if agent is not None and AGENT_NAME.fullmatch(agent):
         headers["X-Agent-Tabs-Agent"] = agent
-    try:
-        cwd = os.getcwd()
-    except OSError:
-        cwd = ""
-    if cwd and len(cwd) <= MAX_CWD_CHARS:
-        headers["X-Agent-Tabs-Cwd"] = quote(cwd, safe="/: \\")
+    if cwd_header is not None:
+        headers["X-Agent-Tabs-Cwd"] = cwd_header
+    else:
+        try:
+            cwd = os.getcwd()
+        except OSError:
+            cwd = ""
+        if cwd and len(cwd) <= MAX_CWD_CHARS:
+            headers["X-Agent-Tabs-Cwd"] = quote(cwd, safe="/: \\")
     found: list[ProcessInfo | None] = [None]
 
+    # The shared Codex daemon starts every session's MCP child, so its pid can't name the owner of one session.
     def lookup() -> None:
-        found[0] = find_agent_process(None, lookup_timeout_s)
+        found[0] = process_lookup(sys.platform, lookup_timeout_s)(os.getpid()) if owner_self else find_agent_process(None, lookup_timeout_s)
 
     finder = threading.Thread(target=lookup, daemon=True)
     finder.start()

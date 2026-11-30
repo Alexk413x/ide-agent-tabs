@@ -6,14 +6,15 @@ from collections.abc import Mapping, Sequence
 from typing import Any, Callable, NamedTuple
 
 from .clock import iso, iso_ms, now_ms
-from .files import file_lock, read_text_if_exists, write_atomically, write_new_private_file
+from .files import file_lock, read_records, read_text_if_exists, write_atomically, write_new_private_file
 from .jsjson import parse, stringify, trim, utf16_len
+from .mcp_tools import error_text
 from .messaging.messaging import MAX_WAIT_S
 from .messaging.sessions import is_session_id, update_presence
 from .messaging.store import mail_to
 from .profiles import CONFIG_FILE, TAB_ID_ENV
 from .retention import HANDOFFS_DIR
-from .service import ToolError, error_text
+from .service import ToolError
 
 CLOSE_AFTER_KEY = "closeAfterHandoff"
 HANDOFF_TIMEOUT_MS = MAX_WAIT_S * 1000
@@ -263,18 +264,7 @@ class Handoffs:
 
     def _records(self) -> list[HandoffRecord]:
         folder = os.path.join(self.deps.home, HANDOFFS_DIR)
-        try:
-            names = [n for n in os.listdir(folder) if n.endswith(".json")]
-        except OSError:
-            names = []
-        records: list[HandoffRecord] = []
-        for name in names:
-            try:
-                parsed = _parse_record(read_text_if_exists(os.path.join(folder, name)))
-            except OSError:
-                parsed = None
-            if parsed is not None:
-                records.append(parsed)
+        records = read_records(folder, _parse_record)
         records.sort(key=lambda r: r["createdAt"], reverse=True)
         return records
 

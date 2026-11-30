@@ -76,6 +76,12 @@ class CatalogTest(unittest.TestCase):
             keywords(tool["inputSchema"], found)
         self.assertLessEqual(found, KNOWN_KEYWORDS, "a new JSON Schema keyword needs support in the Python validator")
 
+    def test_close_tab_takes_the_same_host_label_as_open_tab(self) -> None:
+        tools = {t["name"]: t["inputSchema"]["properties"] for t in self.catalog["tools"]}
+        self.assertEqual(tools["close_tab"]["host"]["pattern"], tools["open_tab"]["host"]["pattern"])
+        description = next(t["description"] for t in self.catalog["tools"] if t["name"] == "close_tab")
+        self.assertIn("With host, it closes a tab this machine opened on that trusted peer", description)
+
     def test_instructions_cover_both_jev_states(self) -> None:
         self.assertIn("jev_", self.catalog["instructions"]["jev"])
         self.assertNotIn("jev_", self.catalog["instructions"]["plain"])

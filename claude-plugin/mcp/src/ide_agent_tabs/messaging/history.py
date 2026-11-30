@@ -1,12 +1,11 @@
 from __future__ import annotations
 
-import re
 from collections.abc import Sequence
 from typing import Any, NamedTuple
 
 from ..clock import iso_ms
 from ..jsjson import code_units, stringify, utf16_len, utf16_slice
-from .store import new_message_id, stored_for
+from .store import MESSAGE_ID, new_message_id, stored_for
 
 HISTORY_MAX = 500
 # Claude Code replaces an MCP result over its output limit (about 25,000 tokens) with an error. JSON of ids,
@@ -17,7 +16,6 @@ PREVIEW_CHARS = 200
 PIECE_CHARS = 30_000
 _NATIVE_SAME_MS = 120_000
 _STATUS = {"unread": "unread", "held": "delivering", "read": "read"}
-_LOG_ID = re.compile(r"m-[0-9a-f]{16}")
 
 HistoryItem = dict[str, Any]
 
@@ -25,10 +23,6 @@ HistoryItem = dict[str, Any]
 class Who(NamedTuple):
     id: str | None
     names: list[str]
-
-
-def _units(text: str) -> bytes:
-    return code_units(text)
 
 
 def text_piece(text: str, offset: int, budget: int = PIECE_CHARS) -> str:
@@ -49,12 +43,12 @@ def older_than(items: Sequence[HistoryItem], before: str | None) -> Sequence[His
     at = next((i for i, m in enumerate(items) if m["id"] == before), -1)
     if at != -1:
         return items[:at]
-    limit = _units(before)
-    return [m for m in items if _units(m["at"]) < limit]
+    limit = code_units(before)
+    return [m for m in items if code_units(m["at"]) < limit]
 
 
 def log_id(value: str | None) -> str:
-    return value if value is not None and _LOG_ID.fullmatch(value) is not None else new_message_id()
+    return value if value is not None and MESSAGE_ID.fullmatch(value) is not None else new_message_id()
 
 
 def _by_id(who: Who, p: dict[str, Any]) -> bool:
@@ -134,7 +128,7 @@ def _select(stored: Sequence[dict[str, Any]], who: Who) -> list[HistoryItem]:
     for item in items:
         by_id.setdefault(item["id"], item)
     unique: list[HistoryItem] = []
-    for item in sorted(by_id.values(), key=lambda i: (_units(i["at"]), _units(i["id"]))):
+    for item in sorted(by_id.values(), key=lambda i: (code_units(i["at"]), code_units(i["id"]))):
         if not any(_same_native(u, item) for u in unique):
             unique.append(item)
     return unique[-HISTORY_MAX:]

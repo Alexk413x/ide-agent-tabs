@@ -1,6 +1,6 @@
 ---
 name: setup
-description: Set up Agent Tabs on this machine - check Python, install the IDE extensions that ship with this plugin into JetBrains IDEs, VS Code and editors built on it, pick a default agent and where new tabs open, let other agent CLIs use Agent Tabs, and optionally add OpenAI's Codex plugin and turn on Jev judgments. Use after installing the ide-agent-tabs plugin, or when the user asks to set up, repair or check Agent Tabs.
+description: Set up Agent Tabs on this machine - check Python, report which terminals and IDEs this machine offers, install the IDE extensions that ship with this plugin into JetBrains IDEs, VS Code and editors built on it, pick a default agent and where new tabs open, let other agent CLIs use Agent Tabs, and optionally add OpenAI's Codex plugin and turn on Jev judgments. Use after installing the ide-agent-tabs plugin, or when the user asks to set up, repair or check Agent Tabs.
 argument-hint: "[--check]"
 disable-model-invocation: true
 ---
@@ -42,7 +42,144 @@ On Windows, Git Bash is optional: the plugin runs in PowerShell without it.
      `/usr/bin/python3` that the Xcode Command Line Tools install is Python 3.9 and works.
    - Linux: the distribution's `python3` package, such as `sudo apt install python3`.
 
-## 2. Find the IDEs
+## 2. Read the setup report
+
+Run the report before you change anything. It is read-only: it reads files and looks up programs on `PATH`,
+and it starts no terminal, IDE, server or `wt.exe` process. When Rex is installed, it runs `rex hosts --json` once.
+
+```sh
+"${CLAUDE_PLUGIN_ROOT}/mcp/launch/agent-tabs" setup
+```
+
+Add `--json` for one JSON object with the same content. Read these parts:
+
+- **Environment**: the platform. In WSL, also the distribution and whether Windows interop is on.
+- **Terminals**: every terminal the server can drive, whether it is available, and why not when it isn't.
+  A line under a terminal gives what limits it. `named in config.json` marks the terminal that `terminal`
+  names, and `platform default here` marks the one the server uses when `config.json` names none.
+- **An `open_tab` with no `ide`**: the terminal that a call would use when no running IDE has the project,
+  and why. When `config.json` names a terminal that isn't available, this line says the server falls back
+  to the platform default.
+- **IDEs**: the installed IDEs with their kind, and the running ones.
+- **Rex hosts**: the hosts that `rex hosts` lists, each with the `host` value for `open_tab` and whether
+  `rexHosts` lists it. Listing a host is the user's choice.
+- **Settings**: the current `terminal`, `startIde`, `windowsTerminalProfile`, `tabHost`, `tabRouting`,
+  `rexHosts`, `rexInbox` and `terminalWindow`, and any warnings from reading `config.json`.
+- **Network**: the network mode. In WSL, run `agent-tabs net wsl status` for the link.
+
+Show the user the terminals that are available and the one a tab would open in. Then follow the section in
+step 3 for the platform that the report names. With `--check`, report what steps 2 to 4 find and change
+nothing.
+
+## 3. Your environment
+
+Each section lists the terminals and IDEs that the server supports there, what each needs, the
+`config.json` key that chooses it, and what doesn't work. Settings go in `~/.ide-agent-tabs/config.json`;
+step 9 lists every key.
+
+### Windows
+
+Terminals, in the order the server tries them when `terminal` isn't set:
+
+| `terminal` | Needs | Notes |
+|---|---|---|
+| `windows-terminal` | `wt.exe` from the Microsoft Store | Tracked tabs; closing is best effort. No wake line can be typed, so an idle agent reads a message on its next turn. |
+| `wezterm` | WezTerm | Tabs; the wake line can be typed. |
+| `rex` | The Rex app running, and `rex.com` in `%LOCALAPPDATA%\Superlogical\Rex` or on `PATH` | Tabs; the wake line can be typed. |
+
+- IDEs: JetBrains IDEs and VS Code and the editors built on it, such as Cursor, Windsurf, Antigravity,
+  Kiro, Positron and Trae. Name one in `startIde` and `open_tab` starts it when no running IDE has the
+  project.
+- Config keys: `terminal` picks the terminal, `shell` picks the PowerShell that runs the agent,
+  `terminalWindow` picks the last window or a window kept for Agent Tabs, and `tabRouting` picks the IDE
+  that has the project, the IDE of the caller, or with `fixed` the one terminal or IDE that `tabHost` names.
+- Doesn't work: Ghostty, iTerm2, kitty and tmux. The server doesn't drive them on Windows.
+
+### WSL
+
+A server in a WSL 2 distribution drives Windows programs through Windows interop. The report's Environment
+section shows whether interop is on. Terminals, in the order the server tries them:
+
+| `terminal` | Needs | Notes |
+|---|---|---|
+| `windows-terminal` | Windows interop, and `wt.exe` (install Windows Terminal from the Microsoft Store) | Opens a Windows Terminal tab that runs the agent in the distribution. No wake line can be typed, so an idle agent there reads a message on its next turn. `windowsTerminalProfile` names the Windows Terminal profile for these tabs. |
+| `tmux` | `tmux` in the distribution | A tab is a tmux window. See the tmux note in step 9. |
+| `wezterm` | WezTerm in the distribution | Tabs; the wake line can be typed. |
+| `kitty` | kitty in the distribution, with remote control (see Linux) | Tabs. WSLg shows the window. |
+| `ghostty` | Ghostty in the distribution, and a dedicated GPU | One window for each agent. See below. |
+| `rex` | The Rex app running on Windows, and `rex` found by the server | Tabs; the wake line can be typed. See below. |
+
+- **Windows-side commands.** The network, hub and Tailscale commands (`net discoverable`, `net hub`,
+  `net tailscale`) belong on the Windows side, and the distribution needs no network setup. To run one from
+  WSL, call the Windows launcher through `powershell.exe`, for example
+  `powershell.exe -NoProfile -Command "& '<Windows plugin folder>\mcp\launch\agent-tabs.ps1' net status"`.
+  The Windows plugin folder is the plugin's install folder on the Windows side, usually under
+  `C:\Users\<you>\.claude\plugins\cache\`. The `network` skill has the steps and the WSL link checks.
+- **Windows Terminal.** The tab opens, lists and closes from the Linux side, but nothing can type into it.
+  Set `"windowsTerminalProfile"` to a profile name or GUID with no space, `;` or `"`, or leave it unset for
+  the default profile.
+- **Rex.** Start the Rex app on Windows first: the server never starts Rex, because a tab in a Rex server
+  that no window shows is invisible. The server looks for `rex` on `PATH` and in `~/.local/bin`. If the
+  report says `rex` isn't found, run `rex skill setup` or link the Windows `rex.com` to `~/.local/bin/rex`.
+  Choose it with `"terminal": "rex"`. `"terminalWindow": "dedicated"` uses a Rex session named
+  `agent-tabs`.
+- **tmux.** A tab opens in a session with an attached client, else in the session `agents`. A tab in a
+  session with no attached client is not visible.
+- **Ghostty.** Ghostty needs OpenGL 4.3, and WSL's default graphics adapter is often an integrated GPU
+  that offers 4.1, so Ghostty opens no window. When the distribution has an NVIDIA adapter, the server
+  starts Ghostty with `MESA_D3D12_DEFAULT_ADAPTER_NAME=NVIDIA`. For a Ghostty you start by hand, add
+  `export MESA_D3D12_DEFAULT_ADAPTER_NAME=NVIDIA` to `~/.profile`. For another vendor's card, set the
+  variable to part of that adapter's name. The report prints a note for Ghostty when it finds no NVIDIA
+  adapter and the variable is unset. An AMD GPU is untested.
+- **IDEs.** The server finds the VS Code-family editors installed on Windows and the JetBrains IDEs
+  installed in the distribution.
+  - Antigravity (and other editors that bundle their own remote support) starts as a Remote-WSL window on the
+    folder, so its extension runs in the distribution. The report lists such an editor with kind
+    `vscode-wsl`.
+  - VS Code opens a Remote-WSL window only when Microsoft's Remote-WSL extension is installed. The report
+    marks VS Code with this note. This path is untested.
+  - `"startIde": "antigravity"` starts that editor when no running IDE has the project, before a terminal
+    opens a tab.
+- Config keys: `terminal`, `startIde`, `windowsTerminalProfile`, `tabHost`, `tabRouting`, `rexHosts`, `rexInbox` and `terminalWindow`.
+- Doesn't work: iTerm2 (macOS only), a distribution with interop off (Windows Terminal and Rex need it), WSL 1,
+  and the WSL link with a distribution that has its own network turned on.
+
+### macOS
+
+Terminals, in the order the server tries them:
+
+| `terminal` | Needs | Notes |
+|---|---|---|
+| `ghostty` | Ghostty 1.3 or later | Tabs. The first tab makes macOS ask whether the app that runs the agent may control Ghostty. Allow it in **System Settings > Privacy & Security > Automation**. |
+| `iterm2` | iTerm2 | Tabs. The first tab makes macOS ask whether the app that runs the agent may control iTerm. Allow it. If the user denies it, `open_tab` returns an error that names the setting, and the server skips iTerm2 until it restarts. |
+| `kitty` | kitty, with remote control | Tabs with remote control, a new window for each agent without it. Add `allow_remote_control socket-only` and `listen_on unix:${TMPDIR}/kitty-agent-tabs` to `kitty.conf` and restart kitty. |
+| `wezterm` | WezTerm | Tabs. |
+| `tmux` | tmux 3.0 or later | A tab is a tmux window. See the tmux note in step 9. |
+| `rex` | The Rex app running, and `rex` | Untested on macOS. |
+
+- IDEs: JetBrains IDEs, and VS Code and the editors built on it. `startIde` takes any of their names.
+- Config keys: `terminal`, `startIde`, `tabHost`, `tabRouting`, `rexHosts`, `rexInbox` and `terminalWindow`.
+- Doesn't work: Windows Terminal. The `shell` and `windowsTerminalProfile` keys apply to Windows and WSL
+  only.
+- Untested: every macOS driver. No terminal is tested on a real Mac.
+
+### Linux
+
+Terminals, in the order the server tries them:
+
+| `terminal` | Needs | Notes |
+|---|---|---|
+| `ghostty` | Ghostty | One window for each agent, because Ghostty can't open a tab in a running instance. |
+| `kitty` | kitty, with remote control | Tabs with remote control, a new window for each agent without it. Add `allow_remote_control socket-only` and `listen_on unix:${XDG_RUNTIME_DIR}/kitty-agent-tabs` to `kitty.conf` and restart kitty. |
+| `wezterm` | WezTerm | Tabs. |
+| `tmux` | tmux 3.0 or later | A tab is a tmux window. See the tmux note in step 9. |
+| `rex` | The Rex app running, and `rex` | Untested on Linux. |
+
+- IDEs: JetBrains IDEs, and VS Code and the editors built on it. `startIde` takes any of their names.
+- Config keys: `terminal`, `startIde`, `tabHost`, `tabRouting`, `rexHosts`, `rexInbox` and `terminalWindow`.
+- Doesn't work: Windows Terminal and iTerm2.
+
+## 4. Find the IDEs
 
 1. Find VS Code and editors built on it, such as Cursor, Windsurf, VSCodium, Antigravity, Kiro,
    Positron and Trae:
@@ -81,7 +218,7 @@ On Windows, Git Bash is optional: the plugin runs in PowerShell without it.
 
 Stop here with `--check`.
 
-## 3. VS Code and editors built on it
+## 5. VS Code and editors built on it
 
 Install the extension into the editors the user chose. Pass each `cli` name, or the `path` for a tool
 that isn't on `PATH`:
@@ -93,7 +230,7 @@ that isn't on `PATH`:
 The JSON report lists each editor with `ok`, or an `error`. Tell the user to reload open windows
 (**Developer: Reload Window**).
 
-## 4. JetBrains IDEs
+## 6. JetBrains IDEs
 
 1. Create the local plugin repository:
 
@@ -113,7 +250,7 @@ The JSON report lists each editor with `ok`, or an `error`. Tell the user to rel
 3. Tell the user that later versions arrive as normal JetBrains plugin updates. The IDE offers each one
    at its next update check, or at once from **Settings > Plugins > Installed > Check for Updates**.
 
-## 5. Default agent
+## 7. Default agent
 
 1. Call `mcp__plugin_ide-agent-tabs_ide-agent-tabs__list_agents` and show which agent CLIs are installed.
 2. Ask which agent the **New Agent Tab** button opens by default. The default is `claude`, or the only
@@ -122,7 +259,7 @@ The JSON report lists each editor with `ok`, or an `error`. Tell the user to rel
 3. To add a custom agent, such as another agent CLI or a CLI set to a specific model, add a profile to
    `~/.ide-agent-tabs/agents.json`. Read `${CLAUDE_SKILL_DIR}/agent-profiles.md` for the format.
 
-## 6. Other agents
+## 8. Other agents
 
 Codex, Antigravity CLI, Copilot CLI, Grok Build, Pi, Hermes, OpenCode, Qwen Code and Goose can use
 Agent Tabs too. With it, they can list IDEs, open,
@@ -162,7 +299,7 @@ config and would open a console window each time it starts the server.
    `HERMES_HOME` for Hermes, to `~/.qwen/settings.json` for Qwen Code, and as a plugin in
    `~/.agents/plugins/ide-agent-tabs/` for Goose. For Antigravity CLI, it also adds allow rules to
    `permissions.allow` in `~/.gemini/antigravity-cli/settings.json` for the tools that read or message, so
-   the agent doesn't ask before each of those calls. `open_tab`, `close_tab`, `handoff` and the `jev_`
+   the agent doesn't ask before each of those calls. `open_tab`, `close_tab`, `close_window`, `handoff` and the `jev_`
    tools still ask. For Codex, it sets `env_vars` and
    `tool_timeout_sec` in the server's table in `~/.codex/config.toml`; it adds no hooks and leaves
    `~/.codex/hooks.json` alone. The script keeps every other entry in the other files, and saves each
@@ -183,7 +320,7 @@ config and would open a console window each time it starts the server.
    Registering Hermes adds an allowlist entry for each of Agent Tabs' own hook commands and nothing else;
    never set `hooks_auto_accept` or `HERMES_ACCEPT_HOOKS`.
 
-## 7. Tab settings and terminal
+## 9. Tab settings and terminal
 
 Settings in `~/.ide-agent-tabs/config.json` decide where a new tab opens when a request names no IDE or
 terminal, whether it comes to the front, how an agent starts, and what happens to the old tab after a
@@ -194,10 +331,18 @@ handoff. An explicit request always wins: an `open_tab` call that names `ide`, a
 
 | Setting | Key | Values | Default |
 |---|---|---|---|
-| Open new tabs in | `tabRouting` | `project` (IDE that has the project open), `caller` (IDE the request came from) | `project` |
+| Tab host | `tabHost` | `auto` (not set), or a terminal such as `rex`, `ghostty` or `windows-terminal`, or an IDE name such as `vscode`, `antigravity` or `idea` | `auto` |
+| Open new tabs in | `tabRouting` | `project` (IDE that has the project open), `caller` (IDE the request came from), `fixed` (always the tab host) | `project` |
+| Rex hosts | `rexHosts` | A list of Rex host labels, such as `["Office Pc"]`, that `open_tab` and `close_tab` may use as `host` to open and close tabs on that machine through Rex. Set in `config.json` only. | none (off) |
+| Rex inbox | `rexInbox` | `true` lets a machine that lists this one in its `rexHosts` list sessions, open and close tabs and exchange messages with it through Rex. Opens stay inside `network.memberFolders`. Set in `config.json`. | `false` |
+| Start an IDE when none has the project | `startIde` | `auto` (none), or an IDE name such as `vscode`, `antigravity` or `idea` | `auto` |
 | Bring new agent tabs to the front | `focusNewTabs` | `auto` (when you asked for the tab), `always`, `never` | `auto` |
 
 - Open new tabs in: Where a new agent tab opens when no IDE or terminal is named.
+- Start an IDE when none has the project: With a name, an `open_tab` call that names no IDE starts that IDE
+  when no running IDE has the project open, and opens the tab there once the IDE registers. When the IDE
+  isn't installed or doesn't start, the tab opens in a terminal, and the server doesn't start the IDE again.
+  Offer it when the user wants agent tabs in an IDE but doesn't keep one open.
 - Bring new agent tabs to the front: Whether a tab that an agent opens with `open_tab` or `handoff`
   takes focus. With `auto`, it opens behind the current tab unless the agent passes `focus: true`, which
   the skills do when the user asked for the tab. `always` brings it to the front unless the call passes
@@ -209,14 +354,17 @@ handoff. An explicit request always wins: an `open_tab` call that names `ide`, a
 
 | Setting | Key | Values | Default |
 |---|---|---|---|
-| Preferred terminal | `terminal` | `auto`, or a terminal id such as `windows-terminal`, `wezterm`, `kitty`, `tmux`, `ghostty` or `iterm2` | `auto` |
+| Preferred terminal | `terminal` | `auto`, or a terminal id such as `windows-terminal`, `wezterm`, `kitty`, `tmux`, `ghostty`, `iterm2` or `rex` | `auto` |
 | Shell (Windows) | `shell` | `auto`, or the absolute path to a PowerShell executable | `auto` |
 | Terminal window | `terminalWindow` | `last` (use my last window), `dedicated` (a dedicated Agent Tabs window) | `last` |
+| Windows Terminal profile (WSL) | `windowsTerminalProfile` | A Windows Terminal profile name or GUID with no space, `;` or `"`. Applies to a server inside WSL only. | not set |
 
 - Preferred terminal: Terminal for agent tabs when no IDE is running or a terminal is asked for.
 - Shell (Windows): PowerShell that runs agent tabs in a terminal. `auto` picks the newest PowerShell 7
   of any install (Store, MSI or winget), else Windows PowerShell 5.1.
 - Terminal window: Whether terminal tabs join your last window or a window kept for Agent Tabs.
+- Windows Terminal profile (WSL): The profile that holds a Windows Terminal tab opened from a server inside
+  WSL. Leave it unset to use Windows Terminal's default profile.
 
 **Agents**
 
@@ -228,6 +376,7 @@ handoff. An explicit request always wins: an `open_tab` call that names `ide`, a
 | Close the old tab after a handoff | `closeAfterHandoff` | `true`, `false` | `true` |
 | Allow resuming closed sessions | `allowResume` | `true`, `false` | `true` |
 | Use the Claude Code mod (in-process messaging) | `claudeMod` | `on`, `off` | `on` |
+| Shared transport (Claude Code, Codex tabs and Copilot CLI tabs) | `sharedTransport` | `pipe`, `http` | `pipe` |
 
 - Show Ori agents: With `true`, the agent menus and `list_agents` list an entry such as
   **Claude Code - Ori** (`ori:claude`) under each agent Ori can launch, so the user picks per tab.
@@ -278,9 +427,13 @@ terminal app. If not, skip the rest of this step. Otherwise ask which terminal `
 IDE fits, and write the choice as `"terminal"`. Without one, the server uses the first installed
 terminal in this order:
 
-- Windows: `windows-terminal`, `wezterm`.
-- macOS: `ghostty`, `iterm2`, `kitty`, `wezterm`, `tmux`.
-- Linux: `ghostty`, `kitty`, `wezterm`, `tmux`.
+- Windows: `windows-terminal`, `wezterm`, `rex`.
+- macOS: `ghostty`, `iterm2`, `kitty`, `wezterm`, `tmux`, `rex`.
+- Linux: `ghostty`, `kitty`, `wezterm`, `tmux`, `rex`.
+- WSL: `windows-terminal`, `tmux`, `wezterm`, `kitty`, `ghostty`, `rex`.
+
+Step 3 lists what each terminal needs. When `config.json` names a terminal that isn't available, the server
+opens the tab in the first available terminal of this order, and `reason` in the reply says so.
 
 If the user picks `kitty`, tell them to add these two lines to `kitty.conf` (usually
 `~/.config/kitty/kitty.conf`) and restart kitty, so it can open tabs. Without them, each agent opens
@@ -294,9 +447,10 @@ agent may control iTerm. They must allow it. They can change the answer later in
 Privacy & Security > Automation**.
 
 If the user picks `tmux`, tell them that tabs open in their most recently attached session, or in a
-detached session named `agents` that they open with `tmux attach -t agents`.
+detached session named `agents` (`agent-tabs` with `"terminalWindow": "dedicated"`) that they open with
+`tmux attach -t agents`.
 
-## 8. Codex plugin (optional)
+## 10. Codex plugin (optional)
 
 If `codex` is installed, offer OpenAI's Codex plugin for Claude Code. It gives `/codex:review` and
 `/codex:rescue`, and the `delegate` skill uses it when present:
@@ -308,7 +462,7 @@ claude plugin install codex@openai-codex
 
 Then run `/reload-plugins`.
 
-## 9. Jev (optional)
+## 11. Jev (optional)
 
 Jev is TypeSafe's "System One" model. With Jev on, the MCP server adds `jev_` tools that let every
 agent it serves ask Jev for a pick, a yes or no, or a ranking instead of spending a model turn. Each
@@ -350,7 +504,7 @@ skip this step.
      `keyring` writes this entry, so a key stored with it works here too.
 5. Tell the user to restart open agent sessions, so the server lists the Jev tools.
 
-## 10. Check it works
+## 12. Check it works
 
 1. Run `"${CLAUDE_PLUGIN_ROOT}/mcp/launch/agent-tabs" list-ides`. Every IDE with the extension installed and a window
    open appears under `ides`.

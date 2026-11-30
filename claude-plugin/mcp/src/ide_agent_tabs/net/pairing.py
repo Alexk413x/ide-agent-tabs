@@ -26,6 +26,7 @@ from .client import DeadlineSocket, as_socket
 from .identity import device_id as device_id_of
 from .identity import format_digest, parse_device_id
 from .ingress import net_dir
+from .policy import ALIAS, HUB_ID
 from .private_files import check_private, ensure_private_dir, make_private_file
 from .tailscale import TailscaleError
 
@@ -64,13 +65,9 @@ LISTENER = "listener"
 _IDLE_S = 3600.0
 _NAME = re.compile(r"[A-Za-z0-9 ._-]{1,32}")
 _DIGIT_RUN = re.compile(r"[0-9]{6}")
-_IPV4 = re.compile(r"(?:0|[1-9][0-9]{0,2})(?:\.(?:0|[1-9][0-9]{0,2})){3}")
-_HEX32 = re.compile(r"[0-9a-f]{64}")
 _RFC1918 = tuple(ipaddress.IPv4Network(block) for block in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
-_HUB_ID = re.compile(r"[0-9a-f]{32}")
 _PLUGIN_VERSION = re.compile(r"[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,6}")
 _HELLO_KEYS = ("v", "mode", "name", "cert", "commit")
-_HUB_LABEL = re.compile(r"[a-z0-9-]{1,32}")
 _MEMBER_KEYS = frozenset({"deviceId", "label", "address", "port", "certificatePem"})
 _UNCOUNTED_REASONS = (ALREADY_IN_ANOTHER_HUB, NO_HUB, NETWORK_MODE_MISMATCH, "saving the trust entry failed", "the join failed")
 _TRANSPORTS = (LAN_TRANSPORT, "tailscale")
@@ -125,7 +122,7 @@ def full_device_id(value: object) -> str:
 
 
 def _ipv4(value: object, what: str) -> ipaddress.IPv4Address:
-    if not isinstance(value, str) or _IPV4.fullmatch(value) is None:
+    if not isinstance(value, str) or wire.IPV4.fullmatch(value) is None:
         raise PairingError(f"{what} must be a numeric IPv4 address")
     try:
         return ipaddress.IPv4Address(value)
@@ -476,7 +473,7 @@ def parse_certificate(text: object) -> bytes:
 
 
 def _hex32(value: object, what: str) -> bytes:
-    if not isinstance(value, str) or _HEX32.fullmatch(value) is None:
+    if not isinstance(value, str) or wire.HUB_KEY.fullmatch(value) is None:
         raise PairingError(f"{what} is malformed")
     return bytes.fromhex(value)
 
@@ -515,19 +512,19 @@ def _check_hello(frame: dict[str, Any], own_der: bytes) -> tuple[str, bytes]:
 
 
 def check_hub_id(value: object) -> str:
-    if not isinstance(value, str) or _HUB_ID.fullmatch(value) is None:
+    if not isinstance(value, str) or HUB_ID.fullmatch(value) is None:
         raise PairingError("the hub id is malformed")
     return value
 
 
 def check_hub_name(value: object) -> str:
-    if not isinstance(value, str) or _HUB_LABEL.fullmatch(value) is None:
+    if not isinstance(value, str) or ALIAS.fullmatch(value) is None:
         raise PairingError("the hub name is malformed")
     return value
 
 
 def check_hub_key(value: object) -> str:
-    if not isinstance(value, str) or _HEX32.fullmatch(value) is None:
+    if not isinstance(value, str) or wire.HUB_KEY.fullmatch(value) is None:
         raise PairingError("the hub key is malformed")
     return value
 
@@ -551,7 +548,7 @@ def check_member_fields(value: object) -> MemberRef:
         raise PairingError("a member entry has missing or unknown fields")
     device = full_device_id(value["deviceId"])
     label = value["label"]
-    if not isinstance(label, str) or _HUB_LABEL.fullmatch(label) is None:
+    if not isinstance(label, str) or ALIAS.fullmatch(label) is None:
         raise PairingError("a member label is malformed")
     pem, der = canonical_pem(value["certificatePem"])
     if device_id_of(der) != device:
@@ -606,10 +603,6 @@ def parse_hub_message(value: object) -> HubMessage:
     if len({m.device_id for m in refs}) != len(refs):
         raise PairingError("the member list repeats a device")
     return HubMessage(_hub_ref(frame["hub"]), check_hub_key(frame["hubKey"]), refs, epoch, parse_removed(frame["removed"]))
-
-
-def _hub_state(value: object) -> HubRef | None:
-    return None if value is None else _hub_ref(value)
 
 
 def _describe(error: BaseException) -> str:
@@ -682,7 +675,8 @@ class _Session:
                 f"{NETWORK_MODE_MISMATCH}: this machine is in {self.transport} mode and the other machine is in {theirs} mode; "
                 "both machines must use the same mode"
             )
-        return _hub_state(frame["hub"])
+        hub = frame["hub"]
+        return None if hub is None else _hub_ref(hub)
 
     def _no_pending(self) -> None:
         readable, _, _ = select.select([self.conn], [], [], 0)
@@ -693,7 +687,8 @@ class _Session:
 
     def run_dialer(self, peer_id: str) -> PairResult:
         try:
-            return self._dial(peer_id)
+            peer, deadline = self._open(peer_id)
+            return self._finish(peer, deadline)
         except _EXPECTED as error:
             return PairResult("failed", _describe(error), self.peer)
         finally:
@@ -712,10 +707,6 @@ class _Session:
             return None
         finally:
             self.close()
-
-    def _dial(self, peer_id: str) -> PairResult:
-        peer, deadline = self._open(peer_id)
-        return self._finish(peer, deadline)
 
     def run_probe(self, peer_id: str | None) -> JoinProbe:
         try:

@@ -9,7 +9,7 @@ import { isCopilotCommand, launchContext, planLaunch } from './launchPlan';
 import { answersHealth, CopilotHttp, copilotHooksFile, copilotHttp } from './mcpHome';
 import { AgentLaunch, AgentProfile } from './profiles';
 import { ENDPOINT_BASE } from './registry';
-import { BadRequest, checkAdmission, checkRevealTarget, OpenRequest, parseCloseId, parseEmpty, parseInput, parseOpenRequest, parseRevealPath, RevealDeps } from './request';
+import { BadRequest, checkAdmission, checkRevealTarget, OpenRequest, parseClose, parseEmpty, parseWindowPath, parseInput, parseOpenRequest, parseRevealPath, RevealDeps } from './request';
 
 const MAX_BODY_BYTES = 16 * 1024 * 1024;
 
@@ -26,17 +26,27 @@ export interface TabInfo {
   path: string;
 }
 
+// window is set only when the close asked for it: closing once no agent tab is left, else kept.
+export interface Closed {
+  window?: 'closing' | 'kept';
+  tabsLeft?: number;
+}
+
+// undefined: the window has no such folder open. tabsLeft: it still holds agent tabs, so it stays open.
+export type WindowClose = { closing: true } | { tabsLeft: number };
+
 export interface Host {
-  info(): { ide: string; product: string; version: string; pid: number; projects: ProjectInfo[] };
+  info(): { ide: string; product: string; version: string; pid: number; focusedAt: number; projects: ProjectInfo[] };
   isInstalled(profile: AgentProfile): boolean;
   open(request: OpenRequest, profile: AgentProfile, launch: AgentLaunch, id: string): TabInfo | undefined;
-  close(id: string): boolean;
+  close(id: string, closeWindow: boolean): Closed | undefined;
+  closeWindow(path: string): WindowClose | undefined;
   input(id: string, text: string): boolean;
   list(): TabInfo[];
   reveal(path: string): Promise<boolean>;
 }
 
-const ROUTES = new Set(['info', 'agents', 'open', 'close', 'list', 'input', 'reveal']);
+const ROUTES = new Set(['info', 'agents', 'open', 'close', 'close-window', 'list', 'input', 'reveal']);
 
 type Reply = { status: number; body: Record<string, unknown> };
 
@@ -85,8 +95,19 @@ function handle(name: string, body: string, host: Host, settings: AgentSettings,
         return tab ? ok({ ...tab, via: launch.via }) : fail(409, 'no open folder to host the tab');
       }
       case 'close': {
-        const id = parseCloseId(body);
-        return host.close(id) ? ok({ id }) : fail(404, `no open agent tab with id ${id}; only tabs this extension opened can be closed`);
+        const { id, closeWindow } = parseClose(body);
+        const closed = host.close(id, closeWindow);
+        return closed ? ok({ id, ...closed }) : fail(404, `no open agent tab with id ${id}; only tabs this extension opened can be closed`);
+      }
+      case 'close-window': {
+        const target = parseWindowPath(body);
+        const result = host.closeWindow(target);
+        if (!result) return fail(404, `this window has no folder ${target} open`);
+        if ('tabsLeft' in result) {
+          const tabs = result.tabsLeft === 1 ? '1 agent tab' : `${result.tabsLeft} agent tabs`;
+          return fail(409, `the window still holds ${tabs}; close them with close_tab first`);
+        }
+        return ok({ path: target, closing: true });
       }
       case 'input': {
         const { id, text } = parseInput(body);
@@ -130,14 +151,12 @@ async function handleOpen(
   host: Host,
   settings: AgentSettings,
   warn: (message: string) => void,
-  answers: (port: number) => Promise<boolean> = answersHealth,
-  hooksFile: string = copilotHooksFile(process.env, os.homedir()),
 ): Promise<Reply> {
   let copilot: CopilotHttp | undefined;
   try {
     const request = parseOpenRequest(body);
     const profile = request.agent === undefined ? settings.defaultProfile() : settings.profile(request.agent);
-    if (profile !== undefined && isCopilotCommand(profile.command)) copilot = await copilotHttp(settings.home, process.platform === 'win32', hooksFile, answers);
+    if (profile !== undefined && isCopilotCommand(profile.command)) copilot = await copilotHttp(settings.home, process.platform === 'win32', copilotHooksFile(process.env, os.homedir()), answersHealth, settings.shared().sharedTransport);
   } catch (e) {
     if (!(e instanceof BadRequest)) warn(`Opening the tab without the shared Copilot server: ${String(e)}`);
     copilot = undefined;
@@ -145,10 +164,10 @@ async function handleOpen(
   return handle('open', body, host, settings, copilot, warn);
 }
 
-async function handleReveal(body: string, host: Host, deps: RevealDeps = systemReveal): Promise<Reply> {
+async function handleReveal(body: string, host: Host): Promise<Reply> {
   try {
     const known = [...host.info().projects.map(p => p.path), ...host.list().map(t => t.path)];
-    const target = checkRevealTarget(parseRevealPath(body), known, deps);
+    const target = checkRevealTarget(parseRevealPath(body), known, systemReveal);
     return (await host.reveal(target)) ? ok({ path: target }) : fail(500, `could not open ${target}`);
   } catch (e) {
     if (e instanceof BadRequest) return fail(400, e.message);

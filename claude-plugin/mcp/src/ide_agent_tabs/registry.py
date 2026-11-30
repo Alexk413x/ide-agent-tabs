@@ -6,7 +6,7 @@ import re
 from typing import Callable, NamedTuple, Union
 
 from .clock import now_ms
-from .files import mtime_ms, read_bytes
+from .files import list_dir, mtime_ms, read_bytes
 from .jsjson import is_finite, is_number, is_safe_integer, js_string, parse
 from .liveness import pid_alive
 
@@ -123,13 +123,9 @@ def _positive_int(value: object) -> int | None:
 def read_registry(home: str, alive: Callable[[int], bool] = pid_alive, now: float | None = None) -> Registry:
     now = now_ms() if now is None else now
     folder = os.path.join(home, ENDPOINTS_DIR)
-    try:
-        names = os.listdir(folder)
-    except OSError:
-        return Registry([], [])
     endpoints: list[Endpoint] = []
     warnings: list[str] = []
-    for name in sorted(n for n in names if n.endswith(".json")):
+    for name in sorted(n for n in list_dir(folder) if n.endswith(".json")):
         file = os.path.join(folder, name)
         try:
             text = read_bytes(file).decode("utf-8", "replace")

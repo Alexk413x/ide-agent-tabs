@@ -29,16 +29,16 @@ from ..liveness import pid_alive
 from ..messaging.sessions import SESSION_ID
 from ..processes import spawn_detached, terminal_environment
 from ..profiles import TAB_ID_ENV
-from ..shared.client import ensure_server, probe, server_command, verified_state
+from ..shared.client import ensure_server, probe, server_command, stoppable_state
 from ..shared.state import DEFAULT_PORT as SERVER_DEFAULT_PORT
 from ..shared.state import PORT_OPTION_ENV, SERVER_LAUNCHER, parse_port
 from ..version import PACKAGE_VERSION, compare_versions
-from . import elevation, firewall, hubsync, ingress, login_task, selfupdate, tls
+from . import elevation, firewall, hubsync, ingress, link, login_task, selfupdate, tls, wsl
 from .certgen import CertgenError, Identity, generate_identity
 from .client import identity_dir, local_device_id, peer_cert_path, send_request
 from .confirm import ConfirmError, confirm
 from .firewall import FirewallError
-from .hub import default_member_folder
+from .hub import default_member_folder, wide_folder_problem
 from .hubstate import HubStateError, clear_removed, ensure_hub_key, remove_hub_state
 from .identity import der_from_pem, format_digest, parse_device_id
 from .interfaces import InterfaceError, InterfaceInfo, interface_for
@@ -90,7 +90,7 @@ if TYPE_CHECKING:
     from .find import FindRequest, FindResult
     from .hub_cli import PairDeps
 
-USAGE = "net <id|status|off|trust|grant|revoke|rename|lan|hub|folders|discoverable|auto-update|networks|find>"
+USAGE = "net <id|status|off|trust|grant|revoke|rename|lan|hub|folders|discoverable|auto-update|networks|find|wsl>"
 _GRAMMAR = (
     "agent-tabs net id | status | off | revoke <label> | rename <label> <new label>"
     " | trust <cert file> --id <device id> --address <IP> --label <name>"
@@ -104,6 +104,7 @@ _GRAMMAR = (
     " | auto-update [on | off | status]"
     " | networks | networks add | networks remove <network id>"
     " | find [--json] [--bind <address>]"
+    " | wsl [on | off | status]"
 )
 LABEL = re.compile(r"[a-z0-9-]{1,32}")
 _MAX_CERT_BYTES = 65536
@@ -161,9 +162,10 @@ def _server_launcher() -> str:
 
 
 # A server whose state file is in another home belongs to another user or test, so it is neither shown nor replaced.
+# Nothing is sent to it here, so a server older than the health proof counts when its pid and port match.
 def _server_health(home: str, port: int) -> dict[str, Any] | None:
     found = probe(port)
-    if found.kind != "ours" or found.health is None or verified_state(home, port, found.health) is None:
+    if found.health is None or stoppable_state(home, port, found) is None:
         return None
     return found.health
 
@@ -284,6 +286,36 @@ def net_dir_for(home: str) -> Path:
     path = ingress.net_dir(home)
     ensure_private_dir(path)
     return path
+
+
+def load_config(svc: Services) -> NetworkConfig:
+    config, warnings = load_network_config(svc.home)
+    for warning in warnings:
+        svc.err(f"warning: {warning}")
+    return config
+
+
+def require_tls() -> None:
+    problem = tls.runtime_problem()
+    if problem is not None:
+        raise CliError(problem)
+
+
+def require_openssl(found: str | None) -> str:
+    if found is None:
+        raise CliError(
+            "No openssl program was found. Install Git for Windows (or openssl elsewhere), "
+            "or run agent-tabs net lan setup --openssl <absolute path of openssl>, then run the command again."
+        )
+    return found
+
+
+def bump_generation(home: str) -> int:
+    store = NetStore(home)
+    try:
+        return store.bump_generation()
+    finally:
+        store.close()
 
 
 def set_network(home: str, updates: Mapping[str, Any]) -> None:
@@ -471,7 +503,7 @@ def _pairing_state(svc: Services) -> str:
     return f"available; locked for {where} after failed attempts; other addresses can still pair, and `net trust` still works"
 
 
-def _read_network_id(svc: Services, bind: str) -> str | None:
+def read_network_id(svc: Services, bind: str) -> str | None:
     try:
         return svc.network_id(bind)
     except (OSError, ValueError):
@@ -566,7 +598,7 @@ def _cmd_status(svc: Services, args: Sequence[str]) -> int:
     if tailscale:
         gate_open = ts_gate.allowed
     elif network_enabled(config) and config.bind is not None:
-        gate_open = gate_state(config.allowed_networks, _read_network_id(svc, config.bind)).allowed
+        gate_open = gate_state(config.allowed_networks, read_network_id(svc, config.bind)).allowed
     for line in listener_lines(svc, live_listener(svc.home), config.discoverable and gate_open) + server_lines(svc):
         svc.out(line)
     svc.out(f"login task: {svc.login_status(svc.home)}")
@@ -580,9 +612,11 @@ def _cmd_status(svc: Services, args: Sequence[str]) -> int:
     else:
         svc.out(f"allowed networks: {', '.join(config.allowed_networks) or 'none'}")
         if network_enabled(config) and config.bind is not None:
-            gate = gate_state(config.allowed_networks, _read_network_id(svc, config.bind))
+            gate = gate_state(config.allowed_networks, read_network_id(svc, config.bind))
             svc.out(f"current network: {gate.network_id or 'unreadable'}")
             svc.out(f"network gate: {'open' if gate.allowed else gate.reason}")
+    for line in wsl_lines(svc, config):
+        svc.out(line)
     try:
         policy = load_policy(svc.home)
     except PolicyError as error:
@@ -620,9 +654,7 @@ def _cmd_setup(svc: Services, args: Sequence[str]) -> int:
     openssl: str = options.openssl
     if not os.path.isabs(openssl) or "\0" in openssl or not os.path.isfile(openssl):
         raise CliError("--openssl must be the absolute path of an openssl program")
-    problem = tls.runtime_problem()
-    if problem is not None:
-        raise CliError(problem)
+    require_tls()
     existing = local_device_id(svc.home)
     if existing is not None:
         ingress.ensure_ingress_token(svc.home)
@@ -677,9 +709,7 @@ def _cmd_on(svc: Services, args: Sequence[str]) -> int:
         raise CliError("--bind must be a private IPv4 address (10/8, 172.16/12, 192.168/16) or an IPv6 unique local address (fc00::/7)")
     if not svc.bind_available(bind):
         raise CliError(f"{bind} is not assigned to a local interface")
-    problem = tls.runtime_problem()
-    if problem is not None:
-        raise CliError(problem)
+    require_tls()
     if local_device_id(svc.home) is None or ingress.read_ingress_token(svc.home) is None:
         raise CliError("run agent-tabs net lan setup --openssl <absolute path of openssl> first")
     config, _ = load_network_config(svc.home)
@@ -718,17 +748,20 @@ def _cmd_tailscale_on(svc: Services, args: Sequence[str]) -> int:
     parser.add_argument("--at-login", action="store_true")
     options = parser.parse_args(args)
     refuse_remote_origin(svc)
-    problem = tls.runtime_problem()
-    if problem is not None:
-        raise CliError(problem)
-    if local_device_id(svc.home) is None or ingress.read_ingress_token(svc.home) is None:
-        raise CliError("run agent-tabs net lan setup --openssl <absolute path of openssl> first")
+    require_tls()
     client = svc.tailscale or TailscaleClient()
     try:
         own_user_id(client.self_status())
         bind = client.ip4()
     except TailscaleError as error:
-        raise CliError(f"Tailscale mode needs Tailscale installed, running and logged in on this machine: {error}") from error
+        raise CliError(
+            f"Tailscale mode needs Tailscale installed, running and logged in on this machine: {error}{_wsl_hint(svc)}"
+        ) from error
+    openssl: str | None = None
+    if local_device_id(svc.home) is None:
+        from .hub_cli import find_openssl
+
+        openssl = require_openssl(find_openssl(load_network_config(svc.home)[0].openssl, svc.env))
     TailscaleTransport(client, (), svc.interface_for).require_ready(bind, True)
     if not svc.bind_available(bind):
         raise CliError(f"{bind} is not assigned to a local interface")
@@ -740,6 +773,7 @@ def _cmd_tailscale_on(svc: Services, args: Sequence[str]) -> int:
             f"  listener address: {bind} port {config.port} (this machine's Tailscale address)",
             f"  config.json network: tailscale (it is {config.network} now)",
             "  The listener accepts connections only from your own Tailscale devices, and only from peers you trust.",
+            *([f"  identity: a new network identity for this machine, made with openssl at {openssl}"] if openssl is not None else []),
             *(
                 [
                     f"  Windows firewall: one rule for ports 47829 and 47830 from {TAILSCALE_SCOPE} on the Tailscale interface only.",
@@ -760,6 +794,9 @@ def _cmd_tailscale_on(svc: Services, args: Sequence[str]) -> int:
             ),
         ],
     )
+    if openssl is not None:
+        create_identity(svc, openssl)
+    ingress.ensure_ingress_token(svc.home)
     return 0 if enable_lan(svc, bind, config.port, options.at_login, "tailscale") else 1
 
 
@@ -772,23 +809,35 @@ def _cmd_tailscale_off(svc: Services, args: Sequence[str]) -> int:
     return _turn_off(svc)
 
 
-def _cmd_tailscale(svc: Services, args: Sequence[str]) -> int:
-    handlers: dict[str, Callable[[Services, Sequence[str]], int]] = {"on": _cmd_tailscale_on, "off": _cmd_tailscale_off}
+Handler = Callable[[Services, Sequence[str]], int]
+
+
+def _dispatch(handlers: Mapping[str, Handler], usage: str, svc: Services, args: Sequence[str]) -> int:
     if not args or args[0] not in handlers:
-        raise UsageError("agent-tabs net tailscale: expected on or off")
+        raise UsageError(usage)
     return handlers[args[0]](svc, args[1:])
+
+
+def _from_hub_cli(name: str) -> Handler:
+    def run(svc: Services, args: Sequence[str]) -> int:
+        from . import hub_cli
+
+        handler: Handler = getattr(hub_cli, name)
+        return handler(svc, args)
+
+    return run
+
+
+def _cmd_tailscale(svc: Services, args: Sequence[str]) -> int:
+    return _dispatch({"on": _cmd_tailscale_on, "off": _cmd_tailscale_off}, "agent-tabs net tailscale: expected on or off", svc, args)
 
 
 def _cmd_start(svc: Services, args: Sequence[str]) -> int:
     make_parser("lan start").parse_args(args)
-    config, warnings = load_network_config(svc.home)
-    for warning in warnings:
-        svc.err(f"warning: {warning}")
+    config = load_config(svc)
     if not network_enabled(config) or config.bind is None:
         raise CliError("the network is off or has no bind address; run agent-tabs net lan on --bind <address> in a terminal")
-    problem = tls.runtime_problem()
-    if problem is not None:
-        raise CliError(problem)
+    require_tls()
     if local_device_id(svc.home) is None:
         raise CliError("this machine has no identity; run agent-tabs net lan setup")
     started = start_listener(svc)
@@ -816,11 +865,7 @@ def _turn_off(svc: Services) -> int:
         set_network(svc.home, {"network": "off", **({"discoverable": False} if load_network_config(svc.home)[0].discoverable else {})})
     except CliError as error:
         svc.err(f"warning: {error}; the network counts as off until config.json is fixed")
-    store = NetStore(svc.home)
-    try:
-        generation = store.bump_generation()
-    finally:
-        store.close()
+    generation = bump_generation(svc.home)
     svc.out(f"The network is off; the policy generation is {generation}. Requests already handed off may still finish.")
     svc.record("off", generation=generation)
     stopped = _stop_listener(svc)
@@ -857,17 +902,9 @@ def _address(text: str) -> str:
     return str(ip)
 
 
-def store_peer(
-    svc: Services,
-    identity: str,
-    pem: str,
-    address: str,
-    label: str,
-    folders: Sequence[FolderGrant] = (),
-    agents: Sequence[str] = (),
-) -> tuple[PeerGrant, bool]:
+def store_peer(svc: Services, identity: str, pem: str, address: str, label: str) -> tuple[PeerGrant, bool]:
     try:
-        saved = save_peer(svc.home, identity, pem, address, label, folders=folders, agents=agents)
+        saved = save_peer(svc.home, identity, pem, address, label)
     except LabelTaken as error:
         raise CliError(str(error)) from error
     with contextlib.suppress(HubStateError):
@@ -1130,11 +1167,7 @@ def _cmd_revoke(svc: Services, args: Sequence[str]) -> int:
     policy = load_policy(svc.home)
     peer = _peer_by_label(policy, options.label)
     remove_peer(svc.home, peer.device_id)
-    store = NetStore(svc.home)
-    try:
-        generation = store.bump_generation()
-    finally:
-        store.close()
+    generation = bump_generation(svc.home)
     svc.record("revoke", device=peer.device_id, generation=generation)
     svc.out(f"Revoked {peer.label} ({peer.device_id}); the policy generation is {generation}.")
     svc.out("Requests already handed off to a local tab may still finish. Revoking here removes no trust on the other machine.")
@@ -1174,12 +1207,29 @@ def _folder_key(path: str) -> str:
     return os.path.normcase(os.path.normpath(path))
 
 
+# Checks a folder against the home folder as given and as its real path, since a stored folder is a real path.
+def _wide_folder(svc: Services, folder: str) -> str | None:
+    homes = (svc.user_home, os.path.realpath(svc.user_home)) if svc.user_home else ("",)
+    return next((problem for home in homes if (problem := wide_folder_problem(folder, home)) is not None), None)
+
+
 def folder_defaults(svc: Services, config: NetworkConfig, folder: str | None) -> dict[str, list[str]]:
     if config.member_folders and config.outbound_folders:
         return {}
     session = os.path.abspath(folder if folder is not None else svc.cwd())
     _local_folder(session, "the session folder")
-    default = _local_folder(default_member_folder(session, svc.user_home), "the default member folder")
+    found = default_member_folder(session, svc.user_home)
+    default = None if found is None else _local_folder(found, "the default member folder")
+    # Sharing a root, the home folder or a system folder with every member is far too wide, so set nothing and let
+    # the user name a folder.
+    if default is None or _wide_folder(svc, default) is not None:
+        reason = _wide_folder(svc, session) or "it is too close to a system folder or another user's home"
+        svc.err(
+            f"warning: no default member folder was set, because the session folder {session} is too wide to share "
+            f"with the hub ({reason}). Members can open no tabs on this machine, and its sessions can't reach them, "
+            'until you name a folder: agent-tabs net folders add "<folder>" and agent-tabs net folders add --outbound "<folder>".'
+        )
+        return {}
     updates: dict[str, list[str]] = {}
     if not config.member_folders:
         updates["memberFolders"] = [default]
@@ -1189,8 +1239,8 @@ def folder_defaults(svc: Services, config: NetworkConfig, folder: str | None) ->
 
 
 def report_folders(svc: Services, config: NetworkConfig, updates: Mapping[str, Sequence[str]]) -> None:
-    svc.out(f"member folders: {', '.join(updates.get('memberFolders', config.member_folders))}")
-    svc.out(f"outbound folders: {', '.join(updates.get('outboundFolders', config.outbound_folders))}")
+    svc.out(f"member folders: {', '.join(updates.get('memberFolders', config.member_folders)) or 'none'}")
+    svc.out(f"outbound folders: {', '.join(updates.get('outboundFolders', config.outbound_folders)) or 'none'}")
 
 
 def _cmd_hub_create(svc: Services, args: Sequence[str]) -> int:
@@ -1201,9 +1251,7 @@ def _cmd_hub_create(svc: Services, args: Sequence[str]) -> int:
     parser.add_argument("--bind")
     options = parser.parse_args(args)
     refuse_remote_origin(svc)
-    config, warnings = load_network_config(svc.home)
-    for warning in warnings:
-        svc.err(f"warning: {warning}")
+    config = load_config(svc)
     name: str = options.name if options.name is not None else default_label(device_name(svc), Policy())
     if LABEL.fullmatch(name) is None:
         raise CliError("--name is 1 to 32 characters of a-z, 0-9 and -")
@@ -1260,9 +1308,7 @@ def _member_state(svc: Services, peer: PeerGrant) -> str:
 
 def _cmd_hub_status(svc: Services, args: Sequence[str]) -> int:
     make_parser("hub status").parse_args(args)
-    config, warnings = load_network_config(svc.home)
-    for warning in warnings:
-        svc.err(f"warning: {warning}")
+    config = load_config(svc)
     policy = load_policy(svc.home)
     if policy.hub is None:
         svc.out("hub: none")
@@ -1297,11 +1343,7 @@ def _cmd_hub_leave(svc: Services, args: Sequence[str]) -> int:
     for peer in members:
         remove_file(str(peer_cert_path(svc.home, peer.device_id)))
     remove_hub_state(svc.home)
-    store = NetStore(svc.home)
-    try:
-        generation = store.bump_generation()
-    finally:
-        store.close()
+    generation = bump_generation(svc.home)
     svc.record(
         "hub-leave", hub=hub.id, members=len(members), generation=generation, told=len(report.told), rotator=report.rotator or "none"
     )
@@ -1320,22 +1362,14 @@ def _cmd_hub_leave(svc: Services, args: Sequence[str]) -> int:
     return 0
 
 
-def _cmd_hub_join(svc: Services, args: Sequence[str]) -> int:
-    from . import hub_cli
-
-    return hub_cli.join(svc, args)
-
-
 def _cmd_hub(svc: Services, args: Sequence[str]) -> int:
-    handlers: dict[str, Callable[[Services, Sequence[str]], int]] = {
+    handlers: dict[str, Handler] = {
         "create": _cmd_hub_create,
-        "join": _cmd_hub_join,
+        "join": _from_hub_cli("join"),
         "status": _cmd_hub_status,
         "leave": _cmd_hub_leave,
     }
-    if not args or args[0] not in handlers:
-        raise UsageError("agent-tabs net hub: expected create, join, status or leave")
-    return handlers[args[0]](svc, args[1:])
+    return _dispatch(handlers, "agent-tabs net hub: expected create, join, status or leave", svc, args)
 
 
 def _cmd_folders(svc: Services, args: Sequence[str]) -> int:
@@ -1346,9 +1380,7 @@ def _cmd_folders(svc: Services, args: Sequence[str]) -> int:
     options = parser.parse_args(args)
     if options.action is not None:
         refuse_remote_origin(svc)
-    config, warnings = load_network_config(svc.home)
-    for warning in warnings:
-        svc.err(f"warning: {warning}")
+    config = load_config(svc)
     kind, key = ("outbound folder", "outboundFolders") if options.outbound else ("member folder", "memberFolders")
     folders = list(config.outbound_folders if options.outbound else config.member_folders)
     if options.action is None:
@@ -1357,12 +1389,23 @@ def _cmd_folders(svc: Services, args: Sequence[str]) -> int:
         else:
             svc.out("member folders: " + (", ".join(config.member_folders) or "none"))
             svc.out("outbound folders: " + (", ".join(config.outbound_folders) or "none"))
+        # An older version could set the home folder or a root as the default, so name any such folder.
+        for listed in config.member_folders:
+            problem = _wide_folder(svc, listed)
+            if problem is not None:
+                svc.err(
+                    f"warning: the member folder {listed} is too wide to share with the hub ({problem}). "
+                    f'Remove it with agent-tabs net folders remove "{listed}" and add a folder inside it.'
+                )
         return 0
     path: str | None = options.path
     if path is None:
         raise UsageError(f"agent-tabs net folders {options.action}: expected an absolute path")
     if options.action == "add":
         real = _local_folder(path, kind)
+        problem = None if options.outbound else _wide_folder(svc, real)
+        if problem is not None:
+            raise CliError(f"{kind}: {real} is too wide to share with the hub ({problem}); add a folder inside it instead")
         if any(_folder_key(f) == _folder_key(real) for f in folders):
             svc.out(f"{real} is already an {kind}." if options.outbound else f"{real} is already a {kind}.")
             return 0
@@ -1383,21 +1426,8 @@ def _cmd_folders(svc: Services, args: Sequence[str]) -> int:
 
 
 def _cmd_lan(svc: Services, args: Sequence[str]) -> int:
-    handlers: dict[str, Callable[[Services, Sequence[str]], int]] = {
-        "setup": _cmd_setup,
-        "on": _cmd_on,
-        "start": _cmd_start,
-        "stop": _cmd_stop,
-    }
-    if not args or args[0] not in handlers:
-        raise UsageError("agent-tabs net lan: expected setup, on, start or stop")
-    return handlers[args[0]](svc, args[1:])
-
-
-def _cmd_discoverable(svc: Services, args: Sequence[str]) -> int:
-    from . import hub_cli
-
-    return hub_cli.discoverable(svc, args)
+    handlers: dict[str, Handler] = {"setup": _cmd_setup, "on": _cmd_on, "start": _cmd_start, "stop": _cmd_stop}
+    return _dispatch(handlers, "agent-tabs net lan: expected setup, on, start or stop", svc, args)
 
 
 def _cmd_auto_update(svc: Services, args: Sequence[str]) -> int:
@@ -1420,16 +1450,76 @@ def _cmd_auto_update(svc: Services, args: Sequence[str]) -> int:
     return 0
 
 
-def _cmd_networks(svc: Services, args: Sequence[str]) -> int:
-    from . import hub_cli
+def _wsl_hint(svc: Services) -> str:
+    if not wsl.is_wsl(svc.env):
+        return ""
+    return (
+        ". This is WSL. Its sessions use the Windows host's network through the WSL link, so run this command in a "
+        "Windows shell instead. `agent-tabs net wsl status` shows the link."
+    )
 
-    return hub_cli.networks(svc, args)
+
+def _server_link_status(svc: Services) -> dict[str, Any] | None:
+    try:
+        return link.local_status(svc.home)
+    except link.LinkError:
+        return None
 
 
-def _cmd_find(svc: Services, args: Sequence[str]) -> int:
-    from . import hub_cli
+def wsl_lines(svc: Services, config: NetworkConfig) -> list[str]:
+    if wsl.is_wsl(svc.env):
+        if config.network != "off":
+            return ["wsl link: not used, because this distribution has its own network turned on"]
+        if not config.wsl_link:
+            return ["wsl link: off (`agent-tabs net wsl on` turns it on)"]
+        if not wsl.interop_enabled():
+            return ["wsl link: not available, because Windows interop is off in this distribution"]
+        host = wsl.find_host(svc.env)
+        if host is None:
+            return ["wsl link: no Windows host found with Agent Tabs installed and its server run once"]
+        if host.network == "off":
+            return [f"wsl link: waiting, because the network is off on the Windows host ({host.home_windows})"]
+        if not host.link:
+            return ["wsl link: off on the Windows host (`agent-tabs net wsl on` there turns it on)"]
+        status = _server_link_status(svc)
+        label = wsl.guest_label(svc.env)
+        if status is None or status.get("role") != "guest":
+            return [f"wsl link: not linked yet; the link starts with the next agent session here (host network: {host.network})"]
+        if status.get("connected") is True:
+            return [
+                f"wsl link: linked to the Windows host as {label} (host network: {host.network}, host version {status.get('hostVersion')})"
+            ]
+        return [f"wsl link: not linked: {status.get('problem')}"]
+    if not _on_windows():
+        return []
+    if not config.wsl_link:
+        return ["wsl link: off (`agent-tabs net wsl on` turns it on)"]
+    if not network_enabled(config):
+        return []
+    status = _server_link_status(svc)
+    guests = status.get("guests") if status is not None else None
+    return [f"wsl guests: {', '.join(guests) if isinstance(guests, list) and guests else 'none linked'}"]
 
-    return hub_cli.find(svc, args)
+
+def _cmd_wsl(svc: Services, args: Sequence[str]) -> int:
+    parser = make_parser("wsl")
+    parser.add_argument("action", nargs="?", choices=("on", "off", "status"), default="status")
+    options = parser.parse_args(args)
+    if options.action != "status":
+        refuse_remote_origin(svc)
+        set_network(svc.home, {"wslLink": options.action == "on"})
+        svc.record("wsl-link", state=options.action)
+        svc.out(
+            "The WSL link is on. WSL sessions on this machine use the Windows host's network and hub."
+            if options.action == "on"
+            else "The WSL link is off. It ends within a minute, and WSL and Windows sessions no longer see each other."
+        )
+        return 0
+    config, _ = load_network_config(svc.home)
+    lines = wsl_lines(svc, config)
+    for line in lines or ["wsl link: not used on this platform"]:
+        svc.out(line)
+    return 0
 
 
 def _sync_launcher(svc: Services) -> None:
@@ -1452,7 +1542,7 @@ def main(argv: Sequence[str], services: Services | None = None) -> int:
         except MIGRATION_ERRORS as error:
             svc.record("migrate-failed", error=type(error).__name__)
     _sync_launcher(svc)
-    handlers: dict[str, Callable[[Services, Sequence[str]], int]] = {
+    handlers: dict[str, Handler] = {
         "id": _cmd_id,
         "status": _cmd_status,
         "off": _cmd_off,
@@ -1464,10 +1554,11 @@ def main(argv: Sequence[str], services: Services | None = None) -> int:
         "tailscale": _cmd_tailscale,
         "hub": _cmd_hub,
         "folders": _cmd_folders,
-        "discoverable": _cmd_discoverable,
+        "discoverable": _from_hub_cli("discoverable"),
         "auto-update": _cmd_auto_update,
-        "networks": _cmd_networks,
-        "find": _cmd_find,
+        "networks": _from_hub_cli("networks"),
+        "find": _from_hub_cli("find"),
+        "wsl": _cmd_wsl,
     }
     try:
         if not argv or argv[0] not in handlers:

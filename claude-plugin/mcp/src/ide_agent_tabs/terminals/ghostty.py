@@ -5,19 +5,22 @@ import os
 import posixpath
 import re
 import sys
-from typing import NamedTuple, Union
+from collections.abc import Mapping
+from typing import Callable, NamedTuple, Union
 
-from ..clock import now_ms
-from ..files import discard_file, write_new_private_file
+from ..files import write_new_private_file
 from ..jsjson import CONTROL
+from ..net.wsl import is_wsl
 from ..processes import platform_name, run, terminal_environment
 from ..spec import LaunchSpec, check_posix_env_names, posix_spec
-from .driver import Capabilities, OpenOptions, TerminalContext, TerminalDriver, TerminalTab, caps
+from .driver import Capabilities, OpenOptions, TerminalContext, TerminalDriver, TerminalTab, caps, discard_on_error, new_tab
 from .processes import GUI_SETTLE_MS, find_executable, hang_up, pid_tabs_alive, start_detached
 from .shell import LoginShell, check_argv_paths, check_input_line, launcher_name, login_shell, surface_argv, surface_command
 from .window_memory import RememberedWindow, read_window, remember_window
 
 GHOSTTY = "ghostty"
+WSL_ADAPTER_ENV = "MESA_D3D12_DEFAULT_ADAPTER_NAME"
+WSL_NVIDIA_LIBRARY = "/usr/lib/wsl/lib/libnvwgf2umx.so"
 _LINES = re.compile(r"\r?\n")
 
 
@@ -221,6 +224,14 @@ def _ghostty_app(home: str) -> str | None:
     return next((p for p in ("/Applications/Ghostty.app", os.path.join(home, "Applications", "Ghostty.app")) if os.path.exists(p)), None)
 
 
+# In WSL, Mesa's D3D12 driver picks the first adapter, which on a laptop is often an integrated GPU that offers
+# OpenGL 4.1. Ghostty needs 4.3 and then opens no window, so it is started on the NVIDIA adapter when WSL has one.
+def wsl_adapter_env(env: Mapping[str, str], exists: Callable[[str], bool] = os.path.exists) -> dict[str, str]:
+    if not is_wsl(env) or env.get(WSL_ADAPTER_ENV) or not exists(WSL_NVIDIA_LIBRARY):
+        return {}
+    return {WSL_ADAPTER_ENV: "NVIDIA"}
+
+
 class Ghostty(TerminalDriver):
     name = GHOSTTY
     label = "Ghostty"
@@ -232,20 +243,41 @@ class Ghostty(TerminalDriver):
             return _find_on_linux(ctx) is not None
         return sys.platform == "darwin" and _ghostty_app(os.path.expanduser("~")) is not None
 
+    def missing(self, ctx: TerminalContext) -> str:
+        if sys.platform.startswith("linux"):
+            return "ghostty was not found on PATH or in /usr/bin, /usr/local/bin, ~/.local/bin or /snap/bin; install it from ghostty.org"
+        if sys.platform == "darwin":
+            return "Ghostty.app was not found in /Applications or ~/Applications; install it from ghostty.org"
+        return "Ghostty runs on macOS and Linux only"
+
+    def notes(self, ctx: TerminalContext) -> list[str]:
+        if not is_wsl(ctx.env) or ctx.env.get(WSL_ADAPTER_ENV):
+            return []
+        if wsl_adapter_env(ctx.env):
+            return [f"Ghostty in WSL starts on the NVIDIA adapter ({WSL_ADAPTER_ENV}=NVIDIA)"]
+        return [
+            (
+                f"Ghostty in WSL finds no NVIDIA adapter and {WSL_ADAPTER_ENV} is unset, so it may open no window: "
+                "the default GPU can offer less than OpenGL 4.3"
+            )
+        ]
+
     def _open_on_linux(self, ctx: TerminalContext, spec: LaunchSpec, shell: LoginShell, spec_file: str, launcher: str) -> TerminalTab:
         exe = _find_on_linux(ctx)
         if not exe:
             raise RuntimeError("ghostty was not found")
         pid_file = os.path.join(os.path.dirname(spec_file), f"{spec.id}.pid")
         args = ghostty_linux_args(spec.cwd, shell)
-        env = {**terminal_environment(ctx.env), "IDE_AGENT_TABS_LAUNCHER": launcher, "IDE_AGENT_TABS_SPEC": spec_file}
+        env = {
+            **terminal_environment(ctx.env),
+            **wsl_adapter_env(ctx.env),
+            "IDE_AGENT_TABS_LAUNCHER": launcher,
+            "IDE_AGENT_TABS_SPEC": spec_file,
+        }
         write_new_private_file(spec_file, posix_spec(spec.with_pid_file(pid_file)))
-        try:
+        with discard_on_error(spec_file):
             start_detached(exe, args, env, GUI_SETTLE_MS)
-        except BaseException:
-            discard_file(spec_file)
-            raise
-        return {"id": spec.id, "terminal": GHOSTTY, "agent": spec.agent, "path": spec.cwd, "createdAt": now_ms(), "pidFile": pid_file}
+        return new_tab(GHOSTTY, spec, pidFile=pid_file)
 
     def open(self, ctx: TerminalContext, spec: LaunchSpec, title: str, options: OpenOptions | None = None) -> TerminalTab:
         check_posix_env_names(spec.env)
@@ -269,23 +301,12 @@ class Ghostty(TerminalDriver):
             options is not None and options.focus is False,
         )
         write_new_private_file(spec_file, posix_spec(spec))
-        try:
+        with discard_on_error(spec_file):
             ids = parse_open_result(osascript(script))
-        except BaseException:
-            discard_file(spec_file)
-            raise
         if dedicated and ids.window_id is not None and ids.window_id != (remembered or {}).get("id"):
             with contextlib.suppress(OSError, TimeoutError):
                 remember_window(ctx.home, GHOSTTY, {"id": ids.window_id})
-        tab: TerminalTab = {
-            "id": spec.id,
-            "terminal": GHOSTTY,
-            "agent": spec.agent,
-            "path": spec.cwd,
-            "createdAt": now_ms(),
-            "terminalTabId": ids.tab_id,
-            "terminalId": ids.terminal_id,
-        }
+        tab = new_tab(GHOSTTY, spec, terminalTabId=ids.tab_id, terminalId=ids.terminal_id)
         if ids.window_id is not None:
             tab["window"] = ids.window_id
         return tab

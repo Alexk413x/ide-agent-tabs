@@ -3,6 +3,221 @@
 Each entry names the Claude Code plugin version (`claude-plugin/.claude-plugin/plugin.json`) and the
 bundled IDE versions when they change. Tags are `ide-agent-tabs--v<version>`.
 
+## Unreleased
+
+### Added
+
+- `agent-tabs connector enable|disable|status|serve|pair|revoke`, phase 1 of a Claude Duet connector. It
+  is a remote MCP server with built-in OAuth and a pairing code that lists and messages sessions through
+  the local shared server. It is off until you run `connector enable` in your own terminal and type yes,
+  and `connector disable` closes it at once. It answers only Anthropic's published outbound addresses,
+  apart from the pairing page, and logs every message it sends to `connector/sends.jsonl`. Nothing
+  starts it yet. See "Claude Duet connector" in `docs/design.md`.
+
+## 0.14.9
+
+Plugin and MCP server 0.14.9, with VS Code 0.1.41 and JetBrains 0.4.23.
+
+### Added
+
+- Remote tabs through Rex. Agent Tabs can open, list and close agent tabs on another machine through the
+  Rex connection between the two machines, with no Agent Tabs network. Add the Rex host labels to
+  `rexHosts` in `config.json`, such as `["Office Pc"]`, then call `open_tab` or `close_tab` with `host` set
+  to the lowercase label, such as `office-pc`. A trusted network peer with that label still wins while the
+  network is on. The tab runs Claude Code or Codex with a pinned permission mode, takes its task as the CLI
+  prompt, and its message tools ask for permission. `list_tabs` shows these tabs with `remote` and
+  `via: "rex"`, and marks a host that does not answer as `offline`. `agent-tabs setup` lists `rexHosts`.
+  `send_message` reaches such a tab only when both machines also share an Agent Tabs hub.
+- Rex hosts in detection and the settings pages. `detected.json` has a `rexHosts` list of `{label, host}`,
+  one for each host that `rex hosts --json` reports, and `agent-tabs setup` shows a "Rex hosts" block with the
+  `host` value to pass to `open_tab` and whether `rexHosts` lists each host. The VS Code extension has the
+  `ideAgentTabs.rexHosts` setting and the command Choose Rex Hosts…, and the JetBrains settings page has a
+  Rex hosts row with a check box for each host. Listing a host in `rexHosts` stays the user's choice.
+- The Rex link: messages and the session list between machines that share only Rex. The other machine sets
+  `"rexInbox": true` in `config.json`, and this machine lists it in `rexHosts`. `open_tab` with a prompt then
+  goes through the other machine's own Agent Tabs, which applies its member folders, its pinned launch and its
+  remote-origin record; `send_message` and replies travel both ways, and `list_sessions` shows the other
+  machine's sessions. Agent Tabs carries the existing peer requests as files with `rex cp`, and the calling
+  machine does all the copying, because a Rex host connection runs in one direction. A message arrives within
+  about 3 to 15 seconds. When the other machine has no inbox, `open_tab` and `close_tab` fall back to the
+  direct Rex route; a refusal that the other machine answers is final. `rexInbox` is off by default.
+- Registered agents connect through the stdio bridge. Antigravity CLI, OpenCode, Grok Build, Pi, Hermes,
+  Qwen Code, Goose, and a Codex or Copilot CLI session registered outside a tab now run the bridge to the
+  shared server in place of a standalone server. Each session costs one small process, about 20 MB
+  resident, in place of about 35 to 41 MB. When no shared server answers, the bridge runs the standalone
+  server inside its own process and logs one line. `"sharedTransport": "http"` in `config.json` keeps the
+  standalone entries. A plugin update, or a change to the setting or the port, rewrites the entries at the
+  next Claude Code session start; otherwise run `sync-ides --register` again.
+
+### Fixed
+
+- On Windows, the process start lookup reports a process that has exited as gone, even while another
+  process still holds a handle to it. Before, the server could treat an exited peer as still running.
+- The bridge starts the shared server when it runs from the server copy under the Agent Tabs home. Before,
+  it looked for the launcher in a folder that does not exist in the copy, so a Codex tab's bridge could
+  not start a stopped server.
+
+## 0.14.8
+
+Plugin and MCP server 0.14.8, with VS Code 0.1.40 and JetBrains 0.4.22.
+
+### Added
+
+- A fixed place for new tabs. `"tabRouting": "fixed"` with `"tabHost"` in `config.json` opens every new tab
+  in the terminal or IDE that `tabHost` names, such as `rex`, `ghostty` or `vscode`, unless the call names an
+  `ide`. A tab that another machine opens follows the same setting, so it no longer lands in whichever IDE
+  runs on the receiving machine. When the host can't take the tab, the `project` order applies and the
+  reply's `note` says so. The VS Code and JetBrains settings pages show **Tab host** above **Open new tabs
+  in**, which gains **Always the tab host**.
+- `close_tab` with `host` closes a tab that this machine opened on a trusted peer. The receiving machine
+  accepts the close only for tabs that the same machine opened.
+
+### Fixed
+
+- `open_tab` with `host` toward a machine on 0.14.6 or earlier failed with "the peer sent an invalid frame:
+  connection closed mid-frame". The older listener closes the connection on an `open` that names its sender,
+  and the retry without the sender ran only after an answered refusal. The sender reads a connection that
+  closes where the reply starts as a refusal with no reason, so the retry runs and the tab opens.
+
+## 0.14.7
+
+Plugin and MCP server 0.14.7, with VS Code 0.1.39 and JetBrains 0.4.21.
+
+### Added
+
+- A local endpoint and a stdio bridge. The shared server opens a Unix socket (Linux, macOS) or a named pipe
+  with a fixed pool of 64 instances (Windows), and a bridge relays an agent's MCP stream to the server over it.
+  The bridge falls back to loopback when the endpoint fails or the pool is busy. Claude Code sessions, Codex
+  tabs (in a terminal, in VS Code and in JetBrains) and Copilot CLI tabs use the bridge. It is on by default.
+  `"sharedTransport": "http"` in `config.json` turns it off: the server then opens no endpoint, tabs get their
+  HTTP entries, and a Claude Code session's bridge relays over loopback. An absent key or an unknown value
+  means `"pipe"`. The server reads the setting when it starts, and the VS Code and JetBrains extensions read it
+  from `config.json` and have no control for it. A Copilot CLI tab connects through
+  `~/.ide-agent-tabs/mcp/copilot-bridge.json`, which the server writes beside `copilot-http.json`. On Linux
+  and macOS the server reads the connecting process's pid from the kernel and binds it to that process's
+  start time, and it drops a request from a process that has exited. On Windows the pipe reports the pid of
+  the process that opened it, which the server treats as a strong hint, not proof. Antigravity CLI,
+  OpenCode, Grok Build, Pi, Hermes, Qwen Code, Goose, and Codex or Copilot CLI sessions registered outside a
+  tab keep their own stdio server and never connect to the shared server.
+- The WSL link. The Agent Tabs server in a WSL distribution links to the server on its Windows host, so WSL
+  sessions use the host's hub with no setup inside WSL. WSL and Windows sessions on one machine list and
+  message each other, WSL sessions list and message sessions on the other hub members, and the other
+  members list WSL sessions as sessions of that machine and can open tabs in WSL folders. The link is one
+  Windows process that stays open and talks over standard input and output, so it needs no port and works
+  in every WSL networking mode. It runs while the host's network is `lan` or `tailscale`, the
+  distribution's own network is `off`, and both sides run 0.14.7 or later.
+- `agent-tabs net wsl [on | off | status]`, the `network.wslLink` setting, and `wsl link:` and
+  `wsl guests:` lines in `net status`.
+- `send_message` takes the name that `list_sessions` shows for a session on another machine, such as
+  `worker-1 [3fa9c1]@laptop`, as well as its id.
+- Windows Terminal tabs from a server inside WSL 2. The tab runs the agent in the distribution through
+  `wsl.exe` and the new `agent-launch.wsl` wrapper, and `list_tabs` and `close_tab` work from the Linux
+  side. `"windowsTerminalProfile"` in `config.json` picks the Windows Terminal profile for these tabs.
+- The Rex terminal driver. `open_tab` opens a tab in the Rex app through its `rex` command, on Windows and from
+  WSL, `list_tabs` and `close_tab` work, and the wake line can be typed into the tab. `"terminal": "rex"` picks
+  it, it comes last in every default order, and `"terminalWindow": "dedicated"` uses a Rex session named
+  `agent-tabs`.
+- Remote-WSL windows. Inside WSL, an editor that bundles its own remote support, such as Antigravity, starts as a
+  Remote-WSL window on the folder, so its extension runs in the distribution. A stale `remote-cli` launcher is
+  ignored.
+- `"startIde"` in `config.json` names an IDE that `open_tab` starts, before it falls back to a terminal, when no
+  running IDE has the project.
+- `agent-tabs setup [--json]` reports the terminals and IDEs that this machine offers, why a terminal isn't
+  available, which terminal an `open_tab` without `ide` would use, and the tab settings. It starts nothing.
+  The `setup` skill runs it first.
+- Each terminal driver gives a reason when it isn't available, and the `terminal <name> is not available` error
+  carries it.
+- Ghostty in WSL starts on the NVIDIA adapter (`MESA_D3D12_DEFAULT_ADAPTER_NAME=NVIDIA`) when the distribution has
+  one. WSL's default adapter is often an integrated GPU that offers OpenGL 4.1, and Ghostty needs 4.3. A value
+  you set stays.
+- `newWindow` in `open_tab`. `true` opens a new IDE window at `path` and puts the tab there. The IDE is the one
+  that `ide` names, else the caller's IDE, else `startIde`, else the best-ranked running IDE. When a window of
+  that IDE already has exactly that folder open, the tab opens there and `note` says so, because editors focus
+  that window instead of opening a second one. A remote open with `host` refuses `newWindow`. Without
+  `newWindow`, `open_tab` never starts a second window of an IDE that runs.
+- `close_window` closes the VS Code or JetBrains window that has a folder open, only when no agent tab is
+  left in it; a window that still holds agent tabs stays open and the error says how many. `close_tab` takes
+  `closeWindow: true` to close the tab's window as well once its last agent tab is gone. A terminal window
+  closes by itself with its last tab, so `close_window` leaves terminals alone. An IDE plugin from 0.14.6 or
+  earlier keeps the window open and the reply says to update it. Only local sessions can call `close_window`.
+
+### Changed
+
+- The Claude Code server entry is a stdio command, `mcp/launch/agent-bridge --port <server_port>`, in place of
+  an HTTP entry with a headers helper. Each Claude Code session runs one bridge process, about 21 MB resident
+  and 9 MB private on Linux, and about 21 MB working set and 12 MB private on Windows, plus `cmd.exe` and
+  `py.exe` in front of it. A tool that copies the old HTTP entry into another session needs an update, because
+  the entry has no URL or headers helper to copy. `headers.py` stays for a Codex tab's HTTP entry.
+
+### Fixed
+
+- A Claude Code tab that a hub member opens can read its task and answer. Its launch pre-allows four of
+  this plugin's tools (`read_messages`, `send_message`, `wait_for_message`, `list_sessions`), and every
+  other tool still asks. Before, the tab stopped at a permission prompt on `read_messages` and never read
+  the task. The tab may message the machine that opened it, and no other machine, and `list_sessions` shows it
+  that machine's sessions only. The outbound folder list doesn't apply to these messages. `open_tab` with `host`
+  and the other network tools stay refused to it. The `open` request carries the opener's session, so the task
+  arrives from an address the tab can answer, `<id>@<label>`, instead of `<label>-remote`. A peer on 0.14.6 or
+  earlier refuses that field, so the sender asks again without it, and the task then arrives from `<label>-remote`.
+  Such a tab can't message or list the other sessions on the machine it runs on.
+- A tab for a project that is open in more than one window goes to the caller's window, then the focused
+  window, then the window focused last, then the most recently started one. Before, it went to the most
+  recently started window. This applies with and without `ide`. The deepest project that contains `path`
+  still comes first.
+- The VS Code extension reports the window focus as `focusedAt`, so the server can tell which window the user
+  used last while another application, such as a terminal, has focus. Before, `focused` was `false` for every
+  window then.
+- `open_tab` opens the platform's default terminal when `config.json` names a terminal that the server
+  can't drive or that isn't available, and `reason` says so. Before, it returned an error. It still
+  returns an error when no terminal is available.
+- A server in WSL picks Windows Terminal, then tmux, WezTerm, kitty and Ghostty as its default terminal.
+  Before, it used the Linux order, which has no Windows Terminal.
+- `net tailscale on` creates the machine's network identity when it has none. Before, it stopped and asked
+  for `net lan setup --openssl`. In WSL without Tailscale, the error says to run the command on the Windows
+  side.
+- The notice on received messages says that they come from this machine or a connected one. Before, it
+  said "on this machine" for a message from another machine.
+- A command that looks for the shared server finds it by the state files in the home, so a server on a
+  port other than the one last recorded in `mcp/port.json` is found.
+- A hub member that joins or is introduced with a WSL guest label (`wsl` or `wsl-<distro>`) or `windows`
+  gets another label, such as `peer-wsl-ubuntu`, so it never takes over a linked guest or the name a guest
+  gives its host. A send to a label that a peer and a linked guest share is refused and names the label to
+  rename. A guest names its host `windows-host-2` and so on when the shorter names are taken.
+- A WSL guest that said goodbye or stopped polling frees its place, so new guests can link after eight
+  have come and gone.
+- On Windows, finding the process that holds a shared-server connection is faster when many sessions call at
+  once. The server reads the connection table of the client's address family first, compares rows without
+  building them, and lets lookups that wait for one table read share the next one. A lookup never uses a read
+  that began before it. With 40 lookups at once, 1,000 lookups took 0.73 s against 4.75 s before.
+
+### Security
+
+- The shared server checks which process holds the client end of each connection, on Linux, Windows
+  and macOS, and treats a session as started by a peer when that process descends from a tab a peer
+  opened. Before, a session a peer started could read the local token, call the server without a pid
+  header, claim any folder, and be treated as local, which let it call other machines. Other platforms
+  keep the header-based check.
+- The headers helper, the `SessionStart` hook and the listener send the local token or the ingress
+  credential only to a shared server that proves it can read this user's token file: `/health`
+  answers a random challenge with an HMAC of the challenge, port and pid keyed by the token. Before,
+  any local process that bound the port after the server stopped could answer `/health` with the pid
+  in the state file and receive either one. A server from 0.14.6 or earlier answers no challenge; a
+  newer build and `server stop` still replace or stop it with only its own shutdown token.
+- The default member folder is never the home folder, a folder that holds it, a drive root, `/`, or a
+  top-level system, users or mount folder such as `/usr`, `/tmp` or `/mnt`. When no narrower folder
+  fits, as for a session at the home folder, `net discoverable on`, `net hub join`, `net hub create`
+  and the 0.13.0 migration set no member or outbound folder and say how to add one. Before, a session
+  at the home folder or a root shared that whole folder with every hub member. `net folders add`
+  refuses such a member folder, and `net folders` warns about one already listed.
+- The shared server refuses `/net/link` to a process that descends from a tab a peer opened, by the
+  process that holds the connection and by the pid it claims, and every link call but `hello` must carry
+  the guest's current session.
+- The machine a session a peer started may answer is the opener of the tab that the process holding its
+  connection descends from. When its headers name another opener, it may answer none.
+- An open that a member sends to a WSL folder counts toward the host's tab and hourly limits for that
+  member, so the guests add no budget of their own.
+- A peer's open never starts the IDE that `startIde` names.
+
 ## 0.14.6
 
 Plugin and MCP server 0.14.6, with VS Code 0.1.38. JetBrains is unchanged (0.4.20).
@@ -22,24 +237,6 @@ Plugin and MCP server 0.14.6, with VS Code 0.1.38. JetBrains is unchanged (0.4.2
 
 - `/health` reports the shared server's build. `net status` prints `shared server:` and
   `shared server build:`, and says when the build differs from the installed one.
-
-## Unreleased
-
-Bundled VS Code package 0.1.38. These changes ship with the next plugin version.
-
-### Fixed
-
-- The status bar tooltip shows the agent icons in a remote window (WSL, SSH, Dev Container). The
-  tooltip uses Markdown images, whose paths the editor converts to remote paths.
-
-### Added
-
-- `agent-tabs connector enable|disable|status|serve|pair|revoke`, phase 1 of a Claude Duet connector. It
-  is a remote MCP server with built-in OAuth and a pairing code that lists and messages sessions through
-  the local shared server. It is off until you run `connector enable` in your own terminal and type yes,
-  and `connector disable` closes it at once. It answers only Anthropic's published outbound addresses,
-  apart from the pairing page, and logs every message it sends to `connector/sends.jsonl`. Nothing
-  starts it yet. See "Claude Duet connector" in `docs/design.md`.
 
 ## 0.14.5
 

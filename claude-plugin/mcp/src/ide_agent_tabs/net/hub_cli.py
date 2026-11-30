@@ -8,7 +8,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 
 from ..version import compare_versions
-from . import elevation, hubsync, ingress, pairing, selfupdate, tls
+from . import elevation, hubsync, ingress, pairing, selfupdate
 from .beacon import wire_for
 from .cli import (
     CliError,
@@ -19,10 +19,14 @@ from .cli import (
     enable_lan,
     folder_defaults,
     listener_lines,
+    load_config,
     make_parser,
+    read_network_id,
     refuse_remote_origin,
     renewed_services,
     report_folders,
+    require_openssl,
+    require_tls,
     set_network,
     start_listener,
     tailscale_gate,
@@ -120,12 +124,8 @@ def current_bind(svc: Services, deps: PairDeps, saved: str | None, transport: Tr
 
 
 def prepare(svc: Services, deps: PairDeps, requested: str | None) -> Prepared:
-    problem = tls.runtime_problem()
-    if problem is not None:
-        raise CliError(problem)
-    config, warnings = load_network_config(svc.home)
-    for warning in warnings:
-        svc.err(f"warning: {warning}")
+    require_tls()
+    config = load_config(svc)
     name = device_name(svc)
     mode = "tailscale" if config.network == "tailscale" else "lan"
     transport = command_transport(config, svc.tailscale, svc.interface_for) if mode == "tailscale" else None
@@ -136,12 +136,7 @@ def prepare(svc: Services, deps: PairDeps, requested: str | None) -> Prepared:
         bind = found if found is not None else _choose_bind(svc, deps, transport)
     iface = transport.require_ready(bind, explicit) if transport is not None else deps.require_lan_ready(bind, explicit)
     if local_device_id(svc.home) is None:
-        openssl = deps.find_openssl(config.openssl, svc.env)
-        if openssl is None:
-            raise CliError(
-                "No openssl program was found. Install Git for Windows (or openssl elsewhere), "
-                "or run agent-tabs net lan setup --openssl <absolute path of openssl>, then run the command again."
-            )
+        openssl = require_openssl(deps.find_openssl(config.openssl, svc.env))
         svc.out(f"Creating this machine's network identity with openssl at {openssl}.")
         create_identity(svc, openssl)
     try:
@@ -156,15 +151,8 @@ def prepare(svc: Services, deps: PairDeps, requested: str | None) -> Prepared:
     return Prepared(identity, device, name, iface, bind, mode, transport)
 
 
-def _read_network_id(svc: Services, bind: str) -> str | None:
-    try:
-        return svc.network_id(bind)
-    except (OSError, ValueError):
-        return None
-
-
 def _require_network_id(svc: Services, bind: str) -> str:
-    found = _read_network_id(svc, bind)
+    found = read_network_id(svc, bind)
     if found is None:
         raise CliError(
             f"The id of the network at {bind} can't be read, so it can't be added to network.allowedNetworks "
@@ -176,72 +164,55 @@ def _require_network_id(svc: Services, bind: str) -> str:
     return found
 
 
-def _setup_tailscale(svc: Services, prepared: Prepared, folder: str | None, extra: dict[str, object]) -> bool:
-    config, _ = load_network_config(svc.home)
-    folders = folder_defaults(svc, config, folder)
-    set_network(svc.home, {"network": "tailscale", "bind": prepared.bind, **extra, **folders})
-    ingress.ensure_ingress_token(svc.home)
-    report_folders(svc, config, folders)
-    return enable_lan(svc, prepared.bind, config.port, True, "tailscale")
-
-
 def _setup_lan(svc: Services, prepared: Prepared, network_id: str | None, folder: str | None, extra: dict[str, object]) -> bool:
-    if network_id is None:
-        return _setup_tailscale(svc, prepared, folder, extra)
     config, _ = load_network_config(svc.home)
-    allowed = list(config.allowed_networks)
-    upgraded = upgraded_allowed(allowed, network_id)
-    if upgraded is not None:
-        allowed = list(upgraded)
-    elif network_id not in allowed:
-        allowed.append(network_id)
+    mode = "tailscale" if network_id is None else "lan"
+    allowed_networks: dict[str, object] = {}
+    if network_id is not None:
+        allowed = list(upgraded_allowed(config.allowed_networks, network_id) or config.allowed_networks)
+        if network_id not in allowed:
+            allowed.append(network_id)
+        allowed_networks = {"allowedNetworks": allowed}
     folders = folder_defaults(svc, config, folder)
-    set_network(svc.home, {"network": "lan", "bind": prepared.bind, "allowedNetworks": allowed, **extra, **folders})
+    set_network(svc.home, {"network": mode, "bind": prepared.bind, **allowed_networks, **extra, **folders})
     ingress.ensure_ingress_token(svc.home)
-    svc.out(f"allowed network: {network_id}")
+    if network_id is not None:
+        svc.out(f"allowed network: {network_id}")
     report_folders(svc, config, folders)
-    return enable_lan(svc, prepared.bind, config.port, True)
+    return enable_lan(svc, prepared.bind, config.port, True, mode)
 
 
 def _find_request(svc: Services, prepared: Prepared) -> FindRequest:
-    transport = prepared.transport
-    if isinstance(transport, TailscaleTransport):
-        return FindRequest(
-            svc.home,
-            prepared.identity,
-            prepared.device_id,
-            wire_for(prepared.bind, prepared.iface.prefix_len),
-            lambda text: svc.record("find", note=text),
-            TailscaleDiscovery(transport.client, transport.allowed_owner_ids),
-            lambda address: _check_tailscale_destination(transport, address, prepared),
-        )
-    return FindRequest(
+    request = FindRequest(
         svc.home,
         prepared.identity,
         prepared.device_id,
         wire_for(prepared.bind, prepared.iface.prefix_len),
         lambda text: svc.record("find", note=text),
     )
+    transport = prepared.transport
+    if isinstance(transport, TailscaleTransport):
+        return replace(
+            request,
+            tailscale=TailscaleDiscovery(transport.client, transport.allowed_owner_ids),
+            check=lambda address: transport.check_destination(address, PAIRING_PORT, prepared.iface.address, prepared.iface.prefix_len),
+        )
+    return request
 
 
-def _check_tailscale_destination(transport: Transport, address: str, prepared: Prepared) -> None:
-    transport.check_destination(address, PAIRING_PORT, prepared.iface.address, prepared.iface.prefix_len)
-
-
-def run_find(svc: Services, prepared: Prepared) -> FindResult:
+def run_find(svc: Services, prepared: Prepared) -> tuple[FindRequest, FindResult]:
     request = _find_request(svc, prepared)
     result = (svc.find or find_devices)(request)
     svc.record("find", found=len(result.devices), probed=int(result.probed), heard=result.heard, datagrams=result.datagrams)
-    return result
+    return request, result
 
 
 def _resolve(svc: Services, prepared: Prepared, devices: Sequence[str]) -> list[tuple[str, str | None]]:
-    result = run_find(svc, prepared)
+    request, result = run_find(svc, prepared)
     for line in result.warnings:
         svc.err(line)
     found = {d.device_id: d.address for d in result.devices}
     if not result.devices:
-        request = _find_request(svc, prepared)
         svc.err(not_found_text(result, request.wire, request.tailscale is not None))
     return [(device, found.get(device)) for device in devices]
 
@@ -400,7 +371,7 @@ def _discoverable_status(svc: Services, config: NetworkConfig) -> int:
     else:
         svc.out(f"allowed networks: {', '.join(config.allowed_networks) or 'none'}")
     if config.network != "tailscale" and network_enabled(config) and config.bind is not None:
-        gate = gate_state(config.allowed_networks, _read_network_id(svc, config.bind))
+        gate = gate_state(config.allowed_networks, read_network_id(svc, config.bind))
         svc.out(f"current network: {gate.network_id or 'unreadable'}")
         svc.out(f"network gate: {'open' if gate.allowed else gate.reason}")
         expects_joins = gate.allowed and config.discoverable
@@ -416,10 +387,7 @@ def discoverable(svc: Services, args: Sequence[str]) -> int:
     parser.add_argument("--folder")
     options = parser.parse_args(args)
     if options.action == "status":
-        config, warnings = load_network_config(svc.home)
-        for warning in warnings:
-            svc.err(f"warning: {warning}")
-        return _discoverable_status(svc, config)
+        return _discoverable_status(svc, load_config(svc))
     refuse_remote_origin(svc)
     if options.action == "off":
         set_network(svc.home, {"discoverable": False})
@@ -449,7 +417,7 @@ def _networks_view(svc: Services, config: NetworkConfig) -> None:
     if config.bind is None:
         svc.out("current network: unknown (no bind address is set)")
         return
-    gate = gate_state(config.allowed_networks, _read_network_id(svc, config.bind))
+    gate = gate_state(config.allowed_networks, read_network_id(svc, config.bind))
     svc.out(f"current network: {gate.network_id or 'unreadable'} ({'allowed' if gate.allowed else gate.reason})")
 
 
@@ -458,9 +426,7 @@ def networks(svc: Services, args: Sequence[str]) -> int:
     parser.add_argument("action", nargs="?", choices=("add", "remove"))
     parser.add_argument("id", nargs="?")
     options = parser.parse_args(args)
-    config, warnings = load_network_config(svc.home)
-    for warning in warnings:
-        svc.err(f"warning: {warning}")
+    config = load_config(svc)
     if options.action is None:
         _networks_view(svc, config)
         return 0
@@ -503,8 +469,7 @@ def find(svc: Services, args: Sequence[str]) -> int:
     deps = _deps(svc)
     deps.refuse_if_elevated()
     prepared = prepare(replace(svc, out=svc.err) if options.json else svc, deps, options.bind)
-    result = run_find(svc, prepared)
-    request = _find_request(svc, prepared)
+    request, result = run_find(svc, prepared)
     message = None if result.devices else not_found_text(result, request.wire, request.tailscale is not None)
     if options.json:
         body: dict[str, object] = {

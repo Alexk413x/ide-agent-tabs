@@ -34,9 +34,12 @@ the new plugin as a normal plugin update.
 - An IDE: IntelliJ IDEA, Android Studio or another JetBrains IDE at build 262.10315 or later (2026.2.2),
   or VS Code 1.100 or later and editors built on it, such as Cursor, Windsurf, VSCodium, Antigravity, Kiro,
   Positron and Trae.
-- Or, without an IDE, a terminal: Windows Terminal or WezTerm on Windows; Ghostty, iTerm2, kitty, WezTerm
-  or tmux on macOS; Ghostty, kitty, WezTerm or tmux on Linux. iTerm2 and Ghostty on macOS need the
-  Automation permission that macOS asks for on the first tab.
+- Or, without an IDE, a terminal: Windows Terminal, WezTerm or Rex on Windows; Ghostty, iTerm2, kitty,
+  WezTerm, tmux or Rex on macOS; Ghostty, kitty, WezTerm, tmux or Rex on Linux; Windows Terminal, tmux,
+  WezTerm, kitty, Ghostty or Rex in WSL. iTerm2 and Ghostty on macOS need the Automation permission that
+  macOS asks for on the first tab. To see which terminals and IDEs this machine offers, and which one
+  `open_tab` would use, run `agent-tabs setup`. The `setup` skill runs it first and then guides you through
+  your environment.
 - At least one agent CLI, such as Claude Code, Codex, Antigravity CLI, Copilot CLI, Grok Build, Pi,
   Hermes, OpenCode, Qwen Code or Goose. Codex - LM Studio and Codex - Ollama run Codex with a local model
   and need LM Studio, or Ollama 0.13.4 or later.
@@ -53,6 +56,15 @@ The plugin needs a computer with IDEs or a terminal, and agent CLIs, that it can
 
 Claude Code sessions share one local MCP server, at `127.0.0.1:47828` by default. If another program
 uses that port, set the plugin's `server_port` option to a free port and restart Claude Code.
+
+Each Claude Code session runs one stdio bridge process, about 21 MB resident, that relays the session to
+the shared server. Unless `"sharedTransport"` in `config.json` is `"http"`, the shared server also listens
+on a Unix socket (Linux, macOS) or a named pipe (Windows), and Claude Code sessions, Codex tabs and
+Copilot CLI tabs reach the server through the bridge over that endpoint. The server reads the setting when
+it starts. With `"http"`, the server opens no endpoint, and the bridge relays over loopback. On Linux and
+macOS the server reads the calling process from the kernel and drops a request from a process that has exited.
+On Windows the pipe reports the calling process, which the server treats as a strong hint, not proof. See
+[Local endpoint and stdio bridge](docs/design.md#local-endpoint-and-stdio-bridge).
 
 Where local Cowork runs a plugin hook is not documented. The `SessionStart` sync always exits 0, and
 the messaging hooks do nothing outside an agent tab, so a hook that runs in the VM changes nothing.
@@ -111,7 +123,9 @@ certificates, and the listener starts at each login. A hub member has no per-pee
 you choose the folders a member may open tabs in. LAN mode works on Private networks only. Tailscale mode
 (`agent-tabs net tailscale on`, back with `net lan on --bind <address>`) runs the same hub over your own Tailscale
 devices, on any network. Two Windows machines on Tailscale 1.104.7 are the only tested setup, and the reviewers
-haven't reviewed it. See the `network` skill or [Network](docs/design.md#network). Version 1 needs Python with TLS 1.3 and
+haven't reviewed it. WSL needs no setup of its own: once the Windows side is in a hub, the sessions in a WSL
+distribution on that machine use it through the WSL link, and the other machines list them as that machine's
+sessions. See the `network` skill or [Network](docs/design.md#network). Version 1 needs Python with TLS 1.3 and
 `openssl`, and has been tested on Windows only.
 
 ## Design
@@ -176,6 +190,9 @@ the VS Code extension and the JetBrains plugin makes these network requests, and
   your local network. After `agent-tabs net tailscale on` the listener binds the machine's Tailscale address
   instead, and the server connects to your own Tailscale devices only. Nothing announces in that mode, and the
   agent-tabs code runs `tailscale` (by its installed path) to read the addresses and owners of your devices.
+- **WSL link.** Only while the network is on on the Windows side, the server in a WSL distribution starts one
+  Windows process and exchanges messages with the Windows server through that process's standard input and
+  output. Nothing leaves the machine on this path, and it opens no port.
 
 Everything else stays on your machine. The MCP server and the IDE endpoints listen on `127.0.0.1`
 only, and the message store, handoff briefs, Jev ledger and settings are files under `~/.ide-agent-tabs`.

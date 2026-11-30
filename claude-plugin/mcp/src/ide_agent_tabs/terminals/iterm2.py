@@ -6,12 +6,11 @@ import posixpath
 import re
 from typing import Callable, NamedTuple
 
-from ..clock import now_ms
 from ..files import remove_file, write_new_private_file
 from ..jsjson import CONTROL, stringify
 from ..processes import RunResult, platform_name, run
 from ..spec import LaunchSpec, check_posix_env_names, posix_spec
-from .driver import OpenOptions, TerminalContext, TerminalDriver, TerminalTab, caps
+from .driver import OpenOptions, TerminalContext, TerminalDriver, TerminalTab, caps, new_tab
 from .shell import argv_mode_command, check_argv_paths, check_input_line, launcher_name, login_shell, tab_title
 from .window_memory import RememberedWindow, read_window, remember_window
 
@@ -274,6 +273,11 @@ class Iterm2(TerminalDriver):
     def available(self, ctx: TerminalContext) -> bool:
         return self.deps.platform == "darwin" and self.blocked is None and self.deps.find_app() is not None
 
+    def missing(self, ctx: TerminalContext) -> str:
+        if self.deps.platform != "darwin":
+            return "iTerm2 runs on macOS only"
+        return self.blocked or "iTerm2 was not found in /Applications; install it from iterm2.com"
+
     def open(self, ctx: TerminalContext, spec: LaunchSpec, title: str, options: OpenOptions | None = None) -> TerminalTab:
         if self.deps.platform != "darwin":
             raise RuntimeError("iTerm2 runs on macOS only")
@@ -300,14 +304,7 @@ class Iterm2(TerminalDriver):
         if dedicated and answer.window_id is not None and answer.window_id != (remembered or {}).get("id"):
             with contextlib.suppress(OSError, TimeoutError):
                 self.deps.remember_window(ctx.home, {"id": answer.window_id})
-        tab: TerminalTab = {
-            "id": spec.id,
-            "terminal": ITERM2,
-            "agent": spec.agent,
-            "path": spec.cwd,
-            "createdAt": now_ms(),
-            "terminalId": answer.session_id,
-        }
+        tab = new_tab(ITERM2, spec, terminalId=answer.session_id)
         if answer.window_id is not None:
             tab["window"] = answer.window_id
         return tab
