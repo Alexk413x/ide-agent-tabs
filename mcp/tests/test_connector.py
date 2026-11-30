@@ -721,6 +721,20 @@ class UpstreamTest(unittest.TestCase):
             self._upstream(conn, running=False).call("list_sessions", {})
         self.assertEqual(conn.sent, [])
 
+    def test_the_default_check_passes_the_probe_to_verified_state(self) -> None:
+        from ide_agent_tabs.shared.client import Probe
+
+        found = Probe("ours", {"service": "x"}, "c", "p")
+        upstream = Upstream(self.home, 47828, check=None)
+        probed = mock.patch("ide_agent_tabs.connector.upstream.probe", return_value=found)
+        verified = mock.patch("ide_agent_tabs.connector.upstream.verified_state", return_value=None)
+        with probed as probe_mock, verified as verified_mock:
+            self.assertFalse(upstream._verified())
+            verified_mock.return_value = object()
+            self.assertTrue(upstream._verified())
+        probe_mock.assert_called_with(47828)
+        verified_mock.assert_called_with(self.home, 47828, found)
+
     def test_rpc_error_becomes_upstream_error(self) -> None:
         conn = FakeConnection(stringify({"jsonrpc": "2.0", "id": 1, "error": {"code": -32602, "message": "bad"}}))
         with self.assertRaises(UpstreamError):

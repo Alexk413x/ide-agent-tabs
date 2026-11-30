@@ -61,9 +61,9 @@ class Upstream:
         self._check = check or self._verified
 
     def _verified(self) -> bool:
-        # The token goes only to a server whose pid and port match its state file, as the headers helper does.
-        found = probe(self.port)
-        return found.kind == "ours" and found.health is not None and verified_state(self.home, self.port, found.health) is not None
+        # The token goes only to a server that matches its state file and proves it holds the token, as the headers
+        # helper does.
+        return verified_state(self.home, self.port, probe(self.port)) is not None
 
     def call(self, name: str, arguments: dict[str, Any], request_id: int | str = 1) -> dict[str, Any]:
         if not self._check():
