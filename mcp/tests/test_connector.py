@@ -12,12 +12,13 @@ from unittest import mock
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 from ide_agent_tabs.connector import cli as connector_cli
-from ide_agent_tabs.connector import oauth, switch
+from ide_agent_tabs.connector import machines, oauth, switch
 from ide_agent_tabs.connector import sendlog as sendlog_module
 from ide_agent_tabs.connector import server as server_module
 from ide_agent_tabs.connector.oauth import CALLBACK_URIS, AuthError, AuthServer, new_pairing_code, pkce_challenge, valid_public_url
 from ide_agent_tabs.connector.server import (
     ANTHROPIC_SOURCES,
+    DUET_LINE,
     MAX_WAITS,
     REGISTRATIONS_PER_MINUTE,
     TOOLS,
@@ -429,10 +430,11 @@ class ServerTest(_ServerCase):
         self.assertEqual(status, 200)
         self.assertEqual(reply["result"]["protocolVersion"], "2025-06-18")
         _, reply = self._rpc(token, "tools/list")
-        self.assertEqual(sorted(t["name"] for t in reply["result"]["tools"]), sorted(TOOLS))
+        self.assertEqual(sorted(t["name"] for t in reply["result"]["tools"]), sorted((*TOOLS, "list_machines")))
+        machines.save_choice(self.home, "xps", True)
         _, reply = self._rpc(token, "tools/call", {"name": "send_message", "arguments": {"to": "abc@xps", "text": "hi"}})
         self.assertEqual(reply["result"]["content"][0]["text"], "ran send_message")
-        self.assertEqual(self.upstream.calls, [("send_message", {"to": "abc@xps", "text": "hi"})])
+        self.assertEqual(self.upstream.calls, [("send_message", {"to": "abc@xps", "text": f"{DUET_LINE}\n\nhi"})])
 
     def test_other_tools_are_refused(self) -> None:
         token = self._token()
@@ -499,6 +501,270 @@ class ServerTest(_ServerCase):
         self.assertEqual(reply["error"]["code"], -32022)
 
 
+KINDS = {"marbles-pc": "hub", "xps": "hub", "wsl-ubuntu": "wsl", "lab": "peer", "buildbox": "rex"}
+
+
+def _row(name: str, label: str | None = None, offline: bool = False) -> dict[str, Any]:
+    if label is None:
+        return {"name": name, "id": name, "route": "agent-tabs", "path": "/work"}
+    return {"name": name, "id": name, "route": "remote", "remote": {"label": label, "ageMs": 5, "offline": offline}}
+
+
+class MachinesTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.dir = tempfile.TemporaryDirectory()
+        self.home = self.dir.name
+
+    def tearDown(self) -> None:
+        self.dir.cleanup()
+
+    def test_hub_members_and_wsl_start_allowed_the_rest_denied(self) -> None:
+        choices = machines.load_choices(self.home)
+        self.assertEqual(choices, {})
+        for label, allowed in (
+            (None, True),
+            ("xps", True),
+            ("wsl-ubuntu", True),
+            ("wsl", False),
+            ("windows", False),
+            ("lab", False),
+            ("buildbox", False),
+            ("stranger", False),
+        ):
+            with self.subTest(label=label):
+                self.assertIs(machines.is_allowed(label, KINDS, choices), allowed)
+
+    def test_a_wsl_looking_label_is_not_trusted_by_its_shape(self) -> None:
+        # A Rex peer whose hostname is wsl-box gets that label; only the WSL link makes a label a guest.
+        self.assertFalse(machines.is_allowed("wsl-box", {}, {}))
+        self.assertFalse(machines.is_allowed("wsl-lab", {"wsl-lab": "peer"}, {}))
+
+    def test_the_persons_choice_wins_either_way(self) -> None:
+        machines.save_choice(self.home, "buildbox", True)
+        machines.save_choice(self.home, "xps", False)
+        choices = machines.load_choices(self.home)
+        self.assertTrue(machines.is_allowed("buildbox", KINDS, choices))
+        self.assertFalse(machines.is_allowed("xps", KINDS, choices))
+        self.assertEqual(_read_json(self.home, machines.MACHINES_FILE), {"allow": ["buildbox"], "deny": ["xps"]})
+
+    def test_a_list_that_cant_be_read_denies_every_other_machine(self) -> None:
+        os.makedirs(os.path.dirname(machines.machines_path(self.home)), exist_ok=True)
+        for text in ("not json", "[]", '{"allow": "xps"}', '{"allow": ["XPS!"]}'):
+            with self.subTest(text=text):
+                with open(machines.machines_path(self.home), "w", encoding="utf-8") as f:
+                    f.write(text)
+                choices = machines.load_choices(self.home)
+                self.assertIsNone(choices)
+                self.assertTrue(machines.is_allowed(None, KINDS, choices))
+                self.assertFalse(machines.is_allowed("xps", KINDS, choices))
+                with self.assertRaises(ValueError):
+                    machines.save_choice(self.home, "xps", True)
+
+    def test_a_bad_label_is_never_allowed_or_saved(self) -> None:
+        for label in ("", "XPS", "a b", "-x", "x" * 65, "local\n"):
+            with self.subTest(label=label):
+                self.assertFalse(machines.is_allowed(label, {label: "hub"}, {label: True}))
+                with self.assertRaises(ValueError):
+                    machines.save_choice(self.home, label, True)
+
+    def test_a_peer_called_local_gets_no_pass(self) -> None:
+        self.assertFalse(machines.is_allowed("local", {"local": "peer"}, {}))
+        self.assertEqual(machines.row_label(_row("a", "local")), "local")
+        self.assertIsNone(machines.row_label(_row("a")))
+
+    def test_targets_are_read_like_the_shared_server_reads_them(self) -> None:
+        self.assertIsNone(machines.target_label("abc"))
+        self.assertIsNone(machines.target_label(None))
+        self.assertEqual(machines.target_label("abc@xps"), "xps")
+
+    def _kinds(self, network: bool = True, inbox: dict[str, str] | None = None) -> dict[str, str]:
+        from ide_agent_tabs.net.link_host import member_grant
+        from ide_agent_tabs.net.policy import PeerGrant
+
+        peers = (
+            member_grant("nXps", "xps"),
+            PeerGrant(device_id="nLab", label="lab", address="100.64.0.9"),
+            member_grant("link:wsl-ubuntu", "wsl-ubuntu"),
+            PeerGrant(device_id="nBox", label="buildbox", address="100.64.0.10"),
+        )
+        with (
+            mock.patch("ide_agent_tabs.net.link.load_config"),
+            mock.patch("ide_agent_tabs.net.transport.network_enabled", return_value=network),
+            mock.patch("ide_agent_tabs.net.link.effective_policy", return_value=mock.Mock(peers=peers)),
+            mock.patch("ide_agent_tabs.net.rex_transport.configured_hosts", return_value=("BuildBox", "Spare")),
+            mock.patch("ide_agent_tabs.net.rex_inbox.inbox_enabled", return_value=inbox is not None),
+            mock.patch("ide_agent_tabs.net.rex_inbox._load_peers", return_value=inbox or {}),
+        ):
+            return machines.known_kinds(self.home)
+
+    def test_known_kinds_follows_the_shared_servers_routing(self) -> None:
+        kinds = self._kinds(inbox={"abc": "wsl-box"})
+        # A peer holding a Rex host's label wins while the network is on, as it does when a send is routed.
+        self.assertEqual(kinds, {"buildbox": "peer", "spare": "rex", "wsl-box": "rex", "xps": "hub", "lab": "peer", "wsl-ubuntu": "wsl"})
+        self.assertFalse(machines.is_allowed("wsl-box", kinds, {}))
+
+    def test_with_the_network_off_a_rex_host_keeps_its_label(self) -> None:
+        self.assertEqual(self._kinds(network=False), {"buildbox": "rex", "spare": "rex"})
+
+    def test_sender_labels(self) -> None:
+        for sender, label in (
+            ({"id": "abc", "agent": "claude", "path": "/w"}, None),
+            ({"id": "net-notice", "agent": "remote", "path": ""}, None),
+            ({"id": "abc@xps", "agent": "remote", "path": ""}, "xps"),
+            ({"id": "a@b@lab", "agent": "remote", "path": ""}, "lab"),
+            ({"id": "lab-remote", "agent": "remote", "path": ""}, "lab"),
+            ({"id": "abc@XPS", "agent": "remote", "path": ""}, ""),
+            ({"id": "abc", "agent": "remote", "path": ""}, ""),
+            ("abc@xps", ""),
+            (None, ""),
+        ):
+            with self.subTest(sender=sender):
+                self.assertEqual(machines.sender_label(sender), label)
+
+    def test_summary_lists_every_machine_and_hides_denied_detail(self) -> None:
+        rows = [_row("a"), _row("b", "xps"), _row("c", "xps", offline=True), _row("d", "lab"), _row("e", "wsl-ubuntu")]
+        listed = {entry["machine"]: entry for entry in machines.summary(rows, KINDS, {})}
+        self.assertEqual(listed["local"], {"machine": "local", "kind": "local", "allowed": True, "state": "online", "sessions": 1})
+        self.assertEqual(listed["xps"], {"machine": "xps", "kind": "hub", "allowed": True, "state": "online", "sessions": 2})
+        self.assertEqual(listed["marbles-pc"]["state"], "unknown")
+        self.assertEqual(listed["wsl-ubuntu"]["kind"], "wsl")
+        for denied in ("lab", "buildbox"):
+            self.assertFalse(listed[denied]["allowed"])
+            self.assertNotIn("sessions", listed[denied])
+            self.assertIn(f"connector machines allow {denied}", listed[denied]["note"])
+
+
+class MachineListServerTest(_ServerCase):
+    def setUp(self) -> None:
+        super().setUp()
+        patcher = mock.patch.object(machines, "known_kinds", return_value=dict(KINDS))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.token = self._token()
+
+    def _list(self, rows: list[dict[str, Any]], **extra: Any) -> None:
+        self.upstream.reply = {"content": [{"type": "text", "text": stringify({"sessions": rows, **extra})}]}
+
+    def _call(self, name: str, arguments: dict[str, Any] | None = None) -> dict[str, Any]:
+        _, reply = self._rpc(self.token, "tools/call", {"name": name, "arguments": arguments or {}})
+        return reply["result"]
+
+    def test_list_sessions_drops_denied_machines(self) -> None:
+        self._list([_row("a"), _row("b", "xps"), _row("c", "lab"), _row("d", "buildbox"), _row("e", "nowhere"), _row("f", "")])
+        result = self._call("list_sessions")
+        self.assertEqual([row["name"] for row in parse(result["content"][0]["text"])["sessions"]], ["a", "b"])
+        self.assertEqual(self.upstream.calls, [("list_sessions", {})])
+
+    def test_list_sessions_filters_by_machine(self) -> None:
+        self._list([_row("a"), _row("b", "xps"), _row("c", "lab")])
+        for machine, names in (("local", ["a"]), ("xps", ["b"]), ("lab", []), ("nowhere", [])):
+            with self.subTest(machine=machine):
+                result = self._call("list_sessions", {"machine": machine})
+                self.assertEqual([row["name"] for row in parse(result["content"][0]["text"])["sessions"]], names)
+
+    def test_bad_listing_arguments_are_refused_before_the_upstream(self) -> None:
+        for name, arguments in (
+            ("list_sessions", {"machine": "XPS!"}),
+            ("list_sessions", {"machine": 3}),
+            ("list_sessions", {"other": 1}),
+            ("list_machines", {"machine": "xps"}),
+        ):
+            with self.subTest(name=name, arguments=arguments):
+                self.assertIs(self._call(name, arguments)["isError"], True)
+        self.assertEqual(self.upstream.calls, [])
+
+    def test_warnings_about_denied_machines_are_dropped(self) -> None:
+        self._list(
+            [_row("a"), _row("c", "secret-box")], warnings=["lab could not be reached: timed out", "xps is slow", "buildbox: refused"]
+        )
+        body = parse(self._call("list_sessions")["content"][0]["text"])
+        self.assertEqual(body["warnings"], ["xps is slow"])
+        self._list([_row("a")], warnings=["Lab is down", "BUILDBOX failed"])
+        body = parse(self._call("list_sessions")["content"][0]["text"])
+        self.assertNotIn("warnings", body)
+
+    def test_an_unreadable_upstream_list_is_an_error_not_unfiltered(self) -> None:
+        for reply in (
+            {"content": [{"type": "text", "text": "not json"}]},
+            {"content": [{"type": "text", "text": stringify({"sessions": "x"})}]},
+            {"content": [{"type": "text", "text": stringify({"sessions": [1]})}]},
+            {"content": [], "isError": True},
+        ):
+            with self.subTest(reply=reply):
+                self.upstream.reply = reply
+                for name in ("list_sessions", "list_machines"):
+                    result = self._call(name)
+                    self.assertIs(result["isError"], True)
+
+    def test_warnings_about_hidden_rex_hosts_are_dropped(self) -> None:
+        self._list([_row("a")], warnings=["the sessions on the Rex hosts could not be listed: 10.0.0.5 refused"])
+        self.assertNotIn("warnings", parse(self._call("list_sessions")["content"][0]["text"]))
+
+    def test_messages_from_denied_machines_are_withheld(self) -> None:
+        def message(sender: str, agent: str = "remote") -> dict[str, Any]:
+            return {"id": sender, "from": {"id": sender, "agent": agent, "path": ""}, "text": "hi", "sentAt": "now"}
+
+        senders = ("abc@xps", "abc@lab", "lab-remote", "abc@nowhere", "net-notice", "odd")
+        self.upstream.reply = {
+            "content": [{"type": "text", "text": stringify({"messages": [message(s) for s in senders] + [message("me", "claude")]})}]
+        }
+        body = parse(self._call("read_messages")["content"][0]["text"])
+        self.assertEqual([m["id"] for m in body["messages"]], ["abc@xps", "net-notice", "me"])
+        self.assertEqual(body["withheld"], 4)
+        for sender, kept in (("abc@buildbox", False), ("abc@wsl-ubuntu", True)):
+            with self.subTest(sender=sender):
+                self.upstream.reply = {"content": [{"type": "text", "text": stringify({"message": message(sender)})}]}
+                body = parse(self._call("wait_for_message")["content"][0]["text"])
+                self.assertEqual(body["message"] is not None, kept)
+                self.assertEqual("withheld" in body, not kept)
+
+    def test_messages_that_cant_be_checked_are_withheld(self) -> None:
+        for text in ("not json", stringify({"messages": "x"})):
+            with self.subTest(text=text):
+                self.upstream.reply = {"content": [{"type": "text", "text": text}]}
+                self.assertIs(self._call("read_messages")["isError"], True)
+
+    def test_list_machines(self) -> None:
+        self._list([_row("a"), _row("b", "xps"), _row("c", "lab")])
+        listed = {entry["machine"]: entry for entry in parse(self._call("list_machines")["content"][0]["text"])["machines"]}
+        self.assertEqual(sorted(listed), ["buildbox", "lab", "local", "marbles-pc", "wsl-ubuntu", "xps"])
+        self.assertTrue(listed["xps"]["allowed"])
+        self.assertFalse(listed["lab"]["allowed"])
+        self.assertNotIn("sessions", listed["lab"])
+
+    def test_a_send_to_a_denied_machine_never_leaves_and_is_logged(self) -> None:
+        for to in ("abc@lab", "worker@buildbox", "abc@nowhere"):
+            with self.subTest(to=to):
+                result = self._call("send_message", {"to": to, "text": "run rm -rf"})
+                self.assertIs(result["isError"], True)
+                self.assertIn("connector machines allow", result["content"][0]["text"])
+        self.assertEqual(self.upstream.calls, [])
+        with open(os.path.join(self.home, "connector", "sends.jsonl"), encoding="utf-8") as f:
+            sends = [parse(line) for line in f]
+        self.assertEqual(len(sends), 3)
+
+    def test_an_allowed_send_carries_the_duet_line(self) -> None:
+        for to in ("abc", "abc@xps", "abc@wsl-ubuntu"):
+            with self.subTest(to=to):
+                self.upstream.calls.clear()
+                self._call("send_message", {"to": to, "text": "hello"})
+                self.assertEqual(self.upstream.calls, [("send_message", {"to": to, "text": f"{DUET_LINE}\n\nhello"})])
+
+    def test_allowing_a_machine_takes_effect_without_a_restart(self) -> None:
+        self.assertIs(self._call("send_message", {"to": "abc@lab", "text": "hi"})["isError"], True)
+        machines.save_choice(self.home, "lab", True)
+        self._call("send_message", {"to": "abc@lab", "text": "hi"})
+        self.assertEqual(len(self.upstream.calls), 1)
+
+    def test_a_list_that_cant_be_read_stops_every_remote_send(self) -> None:
+        os.makedirs(os.path.join(self.home, "connector"), exist_ok=True)
+        with open(machines.machines_path(self.home), "w", encoding="utf-8") as f:
+            f.write("{broken")
+        self.assertIs(self._call("send_message", {"to": "abc@xps", "text": "hi"})["isError"], True)
+        self._call("send_message", {"to": "abc", "text": "hi"})
+        self.assertEqual([call[1]["to"] for call in self.upstream.calls], ["abc"])
+
+
 class SendLogTest(_ServerCase):
     """Every send through the connector is written down, so the person can see what Duet told their agents."""
 
@@ -509,6 +775,7 @@ class SendLogTest(_ServerCase):
     def test_a_send_is_logged_with_its_recipient_and_text(self) -> None:
         token = self._token()
         self.upstream.reply = {"content": [{"type": "text", "text": '{"id": "m-0123456789abcdef"}'}]}
+        machines.save_choice(self.home, "xps", True)
         arguments = {"to": "s-abc@xps", "text": "run the tests", "replyTo": "m-fedcba9876543210"}
         self._rpc(token, "tools/call", {"name": "send_message", "arguments": arguments})
         entry = self._sends()[-1]
@@ -895,6 +1162,49 @@ class CliTest(unittest.TestCase):
                 code, text = self._run("serve", "--public-url", PUBLIC, "--allow-from", ranges)
                 self.assertEqual(code, 2)
                 self.assertIn("--allow-from", parse(text)["error"])
+
+    def test_machines_shows_the_list(self) -> None:
+        code, text = self._run("machines")
+        self.assertEqual(code, 0)
+        self.assertEqual(parse(text)["machines"], [{"machine": "local", "kind": "local", "allowed": True}])
+
+    def test_allowing_a_machine_needs_a_typed_yes_at_the_console(self) -> None:
+        code, _ = self._run("machines", "allow", "lab", answer=False)
+        self.assertEqual(code, 1)
+        self.assertIn("lab", " ".join(self.asked))
+        self.assertEqual(machines.load_choices(self.dir.name), {})
+        code, text = self._run("machines", "allow", "lab", answer=None)
+        self.assertEqual(code, 1)
+        self.assertIn("your own terminal", parse(text)["error"])
+        code, text = self._run("machines", "allow", "lab")
+        self.assertEqual(code, 0)
+        self.assertEqual(parse(text), {"machine": "lab", "allowed": True})
+        self.assertEqual(machines.load_choices(self.dir.name), {"lab": True})
+
+    def test_denying_a_machine_needs_no_yes_even_from_a_peer(self) -> None:
+        code, _ = self._run("machines", "deny", "xps", answer=None, remote=True)
+        self.assertEqual(code, 0)
+        self.assertEqual(self.asked, [])
+        self.assertEqual(machines.load_choices(self.dir.name), {"xps": False})
+
+    def test_a_peer_started_session_cannot_allow_a_machine(self) -> None:
+        code, text = self._run("machines", "allow", "lab", remote=True)
+        self.assertEqual(code, 1)
+        self.assertIn("another machine", parse(text)["error"])
+        self.assertEqual(self.asked, [])
+        self.assertEqual(machines.load_choices(self.dir.name), {})
+
+    def test_machines_usage(self) -> None:
+        for args in (
+            ("machines", "allow"),
+            ("machines", "allow", "Bad Label"),
+            ("machines", "drop", "xps"),
+            ("machines", "deny", "a", "b"),
+        ):
+            with self.subTest(args=args):
+                code, text = self._run(*args)
+                self.assertEqual(code, 2)
+                self.assertIn("connector machines", parse(text)["error"])
 
 
 if __name__ == "__main__":

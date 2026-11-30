@@ -13,11 +13,18 @@ from . import switch
 from .oauth import PAIRING_TTL_S, AuthServer, connector_workspace, new_pairing_code, valid_public_url
 
 CONNECTOR_PORT = 47832
-USAGE = "connector <enable|disable|status|serve|pair|revoke>"
+USAGE = "connector <enable|disable|status|serve|pair|revoke|machines>"
 DETAIL = (
     "connector enable | connector disable | connector status"
     " | connector serve --public-url <https url> [--port <port>] [--server-port <port>] [--allow-from <cidr,...>]"
-    " | connector pair | connector revoke"
+    " | connector pair | connector revoke | connector machines [allow|deny <machine>]"
+)
+ALLOW_WARNING = (
+    "Allowing {label} lets a connected Claude list and message the agent sessions on that machine, and those agents",
+    "can run commands there.",
+    "",
+    "Type yes only if you are the one at this keyboard and you asked for this.",
+    "Take it back any time with: agent-tabs connector machines deny {label}",
 )
 OFF = "the Claude Duet connector is off. It is public facing, so it starts only after you run agent-tabs connector enable in your own terminal and type yes"
 NEEDS_CONSOLE = "this needs your own terminal, because it opens your computers to Claude; run it yourself, not from an agent"
@@ -95,6 +102,46 @@ def drop_peers(home: str) -> tuple[bool, str | None]:
     return True, None
 
 
+def _machines(
+    home: str, rest: list[str], out: Callable[[str], None], confirm: Callable[[Sequence[str]], bool], fail: Callable[[str], int]
+) -> int:
+    from . import machines
+
+    if not rest:
+        choices = machines.load_choices(home)
+        kinds = machines.known_kinds(home)
+        listed = machines.summary([], kinds, choices)
+        for entry in listed:
+            # The CLI reads settings only, so it has no live state or session count to show.
+            entry.pop("state", None)
+            entry.pop("sessions", None)
+            entry.pop("note", None)
+        result: dict[str, object] = {"machines": listed, "file": machines.machines_path(home)}
+        if choices is None:
+            result["warning"] = "the machine list can't be read, so Duet reaches only this machine until it is fixed or deleted"
+        out(stringify(result, 2) + "\n")
+        return 0
+    if len(rest) != 2 or rest[0] not in ("allow", "deny") or not machines.valid_label(rest[1]):
+        out(stringify({"error": f"Usage: agent-tabs {DETAIL}"}) + "\n")
+        return 2
+    verb, label = rest
+    if verb == "allow":
+        from ..net.confirm import ConfirmError
+
+        try:
+            agreed = confirm([line.format(label=label) for line in ALLOW_WARNING])
+        except ConfirmError:
+            return fail(NEEDS_CONSOLE)
+        if not agreed:
+            return fail("not allowed; nothing changed")
+    try:
+        machines.save_choice(home, label, verb == "allow")
+    except (ValueError, OSError) as error:
+        return fail(str(error))
+    out(stringify({"machine": label, "allowed": verb == "allow"}, 2) + "\n")
+    return 0
+
+
 def _caller_is_remote(home: str) -> bool:
     from ..net.cli import _caller_is_remote as is_remote  # pyright: ignore[reportPrivateUsage]
 
@@ -129,8 +176,10 @@ def main(
         out(stringify({"error": message}) + "\n")
         return code
 
-    if action in ("enable", "pair") and not rest and is_remote(home):
+    if (action in ("enable", "pair") and not rest or action == "machines" and rest[:1] == ["allow"]) and is_remote(home):
         return fail(FROM_PEER)
+    if action == "machines":
+        return _machines(home, rest, out, confirm, fail)
     if action == "enable" and not rest:
         if switch.is_enabled(home):
             out(stringify({"enabled": True, "note": "already on"}, 2) + "\n")

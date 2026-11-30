@@ -4254,8 +4254,8 @@ on the hub machine, and nothing starts it yet.
 - `connector enable` adds the workspace folder to `network.outboundFolders`, where `net folders` shows it,
   and says so. It does that once, with the person's yes; `serve` only reports whether Duet reaches other
   machines, so removing the folder sticks. The outbound checks don't know about the connector: it reaches the sessions on
-  every machine of the hub the way any outbound folder does, and `net folders remove <folder> --outbound`
-  keeps it to this machine. A machine that never runs the connector gets no new reach. A session a peer
+  every machine of the hub the way any outbound folder does, the machine list below narrows that, and
+  `net folders remove <folder> --outbound` keeps it to this machine. A machine that never runs the connector gets no new reach. A session a peer
   started is still refused by its origin, and the network must be on.
 - Every `send_message` is written to `connector/sends.jsonl` (0600) with its time, recipient, whole text,
   reply id and message id or error, so the person can see what Duet told their agents. An unexpected failure
@@ -4268,12 +4268,12 @@ on the hub machine, and nothing starts it yet.
   finds the real process behind each connection closes it.
 - A message from the connector reaches an agent that may act on it, so the server's instructions tell
   Duet to send only what the person asked for in their own words.
-- Not in phase 1: opening and closing tabs, reading output, a machine list (planned below), a login task, and any change
-  to the rule that refuses outbound calls from a tab a peer opened.
+- Not in phase 1: opening and closing tabs, reading output, a login task, and any change to the rule that refuses
+  outbound calls from a tab a peer opened. The machine list came in phase 2a, below.
 
 #### Plan: Tailscale connector hosts and a machine list
 
-Planned, not built. This is the next step for the connector, written down before any code. In the owner's
+Phase 2a, the machine list, is built. The rest is planned. In the owner's
 words these are "hubs"; here they are connector hosts, because a hub already means the set of machines that
 trust each other (see Hubs and the member role).
 
@@ -4300,21 +4300,40 @@ trust each other (see Hubs and the member role).
 
 **Machine list.**
 
-- Today the duet workspace is an outbound folder, so Duet already reaches every hub member, every linked WSL
-  guest, every hand-trusted peer and every Rex host in `rexHosts` (`send_message` routes `<id>@<name>` to Rex
-  when no peer has that name). The plan narrows that with a connector-side list:
-  `connector machines allow|deny <label>` and `connector machines`, stored with the switch. Hub members and
-  linked WSL guests start allowed; Rex hosts and hand-trusted peers start denied. The connector refuses
-  `send_message` to a label not on the list and drops those rows from `list_sessions`, before it calls the
-  shared server.
-- A new `list_machines` tool returns each machine the connector can see: label, route (`hub`, `wsl`, `peer`
-  or `rex`), `online`, `offline` or `unknown` from what the hub and the Rex link already know, whether the list
-  allows it, and its live session count. It opens no new connection. Which members are connector hosts isn't
-  recorded anywhere a host can check, so it isn't listed.
-- `list_sessions` takes an optional `machine` label and returns only that machine's rows.
-- `send_message` already reaches a session on another machine as `<session id>@<label>`. Every message the
-  connector sends starts with a fixed line saying it came from Claude Duet through the connector, so the agent
-  that reads it can treat it as unverified.
+- The duet workspace is an outbound folder, so the shared server would let Duet reach every hub member, every
+  linked WSL guest, every hand-trusted peer and every Rex host in `rexHosts` (`send_message` routes
+  `<id>@<name>` to Rex when no peer has that name), and every machine that uses this one as its Rex host. The
+  connector narrows that with its own list in
+  `connector/machines.json`: `agent-tabs connector machines` shows it, `connector machines allow <label>` needs
+  `yes` typed at a console and is refused from a session a peer started, and `connector machines deny <label>`
+  needs neither, since it only narrows. Hub members and the guests (or host) on the WSL link start allowed.
+  Hand-trusted peers, both kinds of Rex machine and any label the connector can't place start denied. A label
+  is a WSL guest only when the link says so, never because it looks like `wsl-*`, since a Rex peer takes its
+  label from its own hostname. A peer's kind wins over a Rex label only while the network is on, as it does
+  when a send is routed. The connector's own machine is always reachable, and is never a label, so a peer
+  called `local` gets no pass. A list that can't be read denies every other machine, and `allow` refuses to
+  write over it. Choices are kept by label under a file lock, so a choice carries over to whatever machine
+  holds that label later. Like `enable`, the console check is a speed bump: a program running as the same
+  user, an agent Duet messaged included, can write the file itself.
+- The connector reads `send_message`'s `to` with the shared server's own parsers and refuses a send to a
+  machine the list doesn't allow before it calls the shared server. The refusal is logged like a send.
+- `list_sessions` and the new `list_machines` both ask the shared server for the full list and drop every row
+  on a machine the list doesn't allow, and any warning that names one. A list the connector can't read is an
+  error, never the unfiltered list. Every call reads the list again, so a change needs no restart.
+- A denied machine can still write to the connector's own mailbox, as any hub member or Rex peer can write to a
+  session on this machine. `read_messages` and `wait_for_message` withhold its messages and only count them, and
+  withhold everything when they can't tell where a message came from.
+- `list_machines` returns, for each machine it knows from the hub policy, `rexHosts` or the session rows:
+  `machine`, `kind` (`local`, `hub`, `wsl`, `peer`, `rex` or `unknown`) and `allowed`. An allowed machine
+  also gets `state` (`online` when it has a live session row, `offline` when its rows are all offline,
+  `unknown` when it has none) and its session count. A denied machine gets only a note on how the person can
+  allow it. It opens no new connection. Which members are connector hosts isn't recorded anywhere a host can
+  check, so it isn't listed.
+- `list_sessions` takes an optional `machine`, `local` or a label, and returns only that machine's rows.
+- `send_message` reaches a session on another machine as `<session id>@<label>`. Every message the connector
+  forwards starts with a fixed line saying it came from Claude Duet through the connector and may not be the
+  person's own words, so the agent that reads it can treat it as unverified. The send log keeps the text as
+  Duet sent it.
 - Opening and closing tabs on a chosen machine stays a later phase.
 
 **What Funnel exposes.** Funnel publishes one HTTPS name on port 443 and forwards everything on that port to
