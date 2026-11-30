@@ -4214,7 +4214,7 @@ on the hub machine, and nothing starts it yet.
 
 - It listens on `127.0.0.1:47832` only. Tailscale Funnel (or another HTTPS proxy) publishes it on 443, the
   only port claude.ai calls. `--public-url` must be that `https://` origin with no path or port. Funnel must
-  run as an HTTPS proxy (`tailscale funnel 47832`), not as a TCP forward, so it sets the caller's address.
+  run as an HTTPS proxy (`tailscale funnel --bg 47832`), not as a TCP forward, so it sets the caller's address.
 - It is an OAuth 2.1 authorization server and protected resource in one: RFC 9728 and RFC 8414
   metadata, dynamic client registration, PKCE with S256 only, form-encoded token requests, and refresh
   tokens that rotate. Registration takes only the claude.ai callback. CIMD is not offered, because it
@@ -4268,8 +4268,111 @@ on the hub machine, and nothing starts it yet.
   finds the real process behind each connection closes it.
 - A message from the connector reaches an agent that may act on it, so the server's instructions tell
   Duet to send only what the person asked for in their own words.
-- Not in phase 1: opening and closing tabs, reading output, a machine list, a login task, and any change
+- Not in phase 1: opening and closing tabs, reading output, a machine list (planned below), a login task, and any change
   to the rule that refuses outbound calls from a tab a peer opened.
+
+#### Plan: Tailscale connector hosts and a machine list
+
+Planned, not built. This is the next step for the connector, written down before any code. In the owner's
+words these are "hubs"; here they are connector hosts, because a hub already means the set of machines that
+trust each other (see Hubs and the member role).
+
+**Layout.**
+
+- Every machine is a member of one Agent Tabs hub in Tailscale mode (`net tailscale on`, then `net hub join`), and
+  a WSL distribution joins through its host's WSL link as `wsl-<name>`. That is how a machine joins, and it needs no
+  connector step. Machines reach each other over the existing pinned mutual TLS on their `100.x` addresses.
+  Nothing between machines travels over Funnel.
+- A connector host is a hub member that also runs `agent-tabs connector serve` and its own Funnel. It
+  starts with one, the always-on desktop (Marbles-PC). Any member can become one later with
+  `connector enable` and its own Funnel, and every connector host reaches the same machines, so each host can
+  message every machine the machine list allows.
+- Funnel gives each machine its own name, `https://<machine>.<tailnet>.ts.net`, so each connector host is
+  its own claude.ai custom connector, with its own OAuth state, pairing, send log and revoke. A token from one
+  host is useless on another, and turning one host off leaves the others working. Two hosts behind one URL
+  would need a shared token store across machines, which widens what a stolen token reaches, so it is not
+  planned.
+- Each connector host also has its own `duet` mailbox. A reply to a message sent through host A is read
+  through host A, and auditing means reading each host's send log.
+- A machine that is a member but not a connector host gets no public address and no new listener.
+- A second connector host waits until the shared server's process check (#61) is confirmed to stop a tab a
+  member opened on that host from posing as Duet. Without it, such a tab would get that host's reach.
+
+**Machine list.**
+
+- Today the duet workspace is an outbound folder, so Duet already reaches every hub member, every linked WSL
+  guest, every hand-trusted peer and every Rex host in `rexHosts` (`send_message` routes `<id>@<name>` to Rex
+  when no peer has that name). The plan narrows that with a connector-side list:
+  `connector machines allow|deny <label>` and `connector machines`, stored with the switch. Hub members and
+  linked WSL guests start allowed; Rex hosts and hand-trusted peers start denied. The connector refuses
+  `send_message` to a label not on the list and drops those rows from `list_sessions`, before it calls the
+  shared server.
+- A new `list_machines` tool returns each machine the connector can see: label, route (`hub`, `wsl`, `peer`
+  or `rex`), `online`, `offline` or `unknown` from what the hub and the Rex link already know, whether the list
+  allows it, and its live session count. It opens no new connection. Which members are connector hosts isn't
+  recorded anywhere a host can check, so it isn't listed.
+- `list_sessions` takes an optional `machine` label and returns only that machine's rows.
+- `send_message` already reaches a session on another machine as `<session id>@<label>`. Every message the
+  connector sends starts with a fixed line saying it came from Claude Duet through the connector, so the agent
+  that reads it can treat it as unverified.
+- Opening and closing tabs on a chosen machine stays a later phase.
+
+**What Funnel exposes.** Funnel publishes one HTTPS name on port 443 and forwards everything on that port to
+`127.0.0.1:47832` on the connector host. Any other `tailscale serve` route on port 443 of that machine would be
+public too, so the setup below checks there is none. No other port or service on that machine, and nothing
+else on the tailnet, becomes reachable. Tailscale Funnel has no source address filter, so anyone on the
+internet can open a connection to that name, and the name is public in certificate transparency logs. The
+connector is what refuses them, in this order, before it reads a body:
+
+1. Host must be the Funnel name or loopback.
+2. The on switch. Off answers 503.
+3. The Funnel marker (new). Tailscale sets `Tailscale-Funnel-Request: ?1` on every Funnel request and deletes
+   any value the caller sent (`ipn/ipnlocal/serve.go`, `addTailscaleIdentityHeaders`). A request with the
+   marker must carry exactly one `X-Forwarded-For` holding one address, with no comma. A request for the public
+   host without the marker is refused, `/authorize` included. That fails closed if Funnel is ever set up as a
+   raw TCP forward or another proxy, and on a Tailscale too old to send the marker; Phase 0 records the
+   lowest version that does.
+4. Anthropic's outbound ranges, 160.79.104.0/21 and 153.61.208.0/20, checked against that address
+   (Anthropic's IP addresses page lists these for MCP tool calls and says they will not change without notice).
+   `/authorize` skips only this step.
+5. The OAuth bearer token for this host's resource, from a client paired with a code typed at this host's console.
+6. The machine list, the tool allowlist, the rate limits and the send log.
+
+**Pairing window (new).** Registration is open to any Claude account, since every account registers through
+Anthropic with the same callback. So `/register` and `/authorize` answer only while a code from
+`connector pair` is unused and unexpired, and 404 the rest of the time. A code approves only a client
+registered after the code was printed, and `pair` prints, when it ends, every client that tried, so a stranger
+who sends the owner their own `/authorize` link during the window shows up. Between pairings the public name
+serves nothing but refusals.
+
+**What can't be met exactly.**
+
+- Only Anthropic can reach it, not only this person's Duet. Every Claude user's connector calls come from the
+  same Anthropic ranges, so the address check proves the call came from Anthropic. The pairing code and the
+  OAuth token are what tie it to this person's account.
+- The internet can still reach the Funnel name and get a 403 or 404. Tailscale offers no way to drop those
+  connections before they reach the connector.
+- Tailnet-only is not possible: claude.ai calls connectors from Anthropic's cloud.
+- A tricked Duet can still message the agents on allowed machines. The list, the Duet line on each message and
+  the send log limit and record that; they don't stop it.
+
+**Tailscale setup, done by the person.** Agent Tabs never runs a `tailscale` command that changes settings.
+
+- MagicDNS and HTTPS certificates on in the admin console.
+- The `funnel` node attribute. In a one-person tailnet, the default `autogroup:member` and the person's own user
+  both let every device of theirs run Funnel. A tag would limit it to one device, but Tailscale mode refuses
+  tagged devices as members, so tagging the connector host would drop it from the hub. Funnel still needs the
+  command on a device before anything is published.
+- On the connector host only: `tailscale funnel --bg 47832`, which serves HTTPS on 443 and proxies to the
+  connector. Ports 8443 and 10000 are not used, since claude.ai calls 443 only. `tailscale serve status` must
+  show that one route and nothing else on 443.
+- `--bg` keeps Funnel on across restarts. When turning the connector off for good, also run
+  `tailscale funnel --https=443 off`, so no other program that takes port 47832 can collect tokens claude.ai sends.
+
+**Phases.** 2a: the machine list, `list_machines`, the `machine` filter and the Duet line on messages. 2b: the
+Funnel marker and the pairing window. 2c: `connector status` reads `tailscale serve status --json` (read only)
+and warns when Funnel is on with the switch off, or when 443 has any other route, and the docs cover a second
+connector host. Each phase gets its own tests and a security review before it merges.
 
 ### Phase 0 gates
 
