@@ -201,9 +201,9 @@ class ConfigTest(unittest.TestCase):
         )
 
     def test_two_labels_with_one_host_name_warn_and_keep_the_first(self) -> None:
-        hosts, warnings = self.hosts(["Office Pc", "marbles_pc", "Other"])
+        hosts, warnings = self.hosts(["Office Pc", "office_pc", "Other"])
         self.assertEqual(hosts, ("Office Pc", "Other"))
-        self.assertEqual(warnings, ['Ignoring "marbles_pc" in rexHosts in config.json: it names the same host as "Office Pc"'])
+        self.assertEqual(warnings, ['Ignoring "office_pc" in rexHosts in config.json: it names the same host as "Office Pc"'])
 
     def test_a_host_name_is_lowercase_with_each_run_of_other_characters_as_one_dash(self) -> None:
         self.assertEqual(rex_host_name("Office Pc"), "office-pc")

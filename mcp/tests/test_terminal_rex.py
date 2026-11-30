@@ -252,7 +252,7 @@ class ParseTest(unittest.TestCase):
 
     def test_a_server_label_goes_after_the_autostart_flag_as_one_argument(self) -> None:
         self.assertEqual(rex.rex_args(["ls"]), ["--autostart=false", "ls"])
-        self.assertEqual(rex.rex_args(["ls"], "Marbles Pc"), ["--autostart=false", "-S", "Marbles Pc", "ls"])
+        self.assertEqual(rex.rex_args(["ls"], "Office Pc"), ["--autostart=false", "-S", "Office Pc", "ls"])
 
     def test_a_tab_on_another_machine_runs_without_the_shell_none_option(self) -> None:
         local = rex.rex_new_args("t", SESSION, "/w", None, ["a", "b c"])
