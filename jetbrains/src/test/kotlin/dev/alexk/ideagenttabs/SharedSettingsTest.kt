@@ -116,6 +116,23 @@ class SharedSettingsTest : SettingsFixture("cst-shared") {
     }
 
     @Test
+    fun `sharedTransport defaults to pipe and only the exact string http turns it off`() {
+        assertEquals(SharedTransport.PIPE, settings.shared().sharedTransport)
+        write(CONFIG_FILE, """{"sharedTransport": "http"}""")
+        assertEquals(SharedTransport.HTTP, settings.shared().sharedTransport)
+        write(CONFIG_FILE, """{"sharedTransport": "pipe"}""")
+        assertEquals(SharedTransport.PIPE, settings.shared().sharedTransport)
+        write(CONFIG_FILE, """{"defaultAgent": "codex"}""")
+        assertEquals(SharedTransport.PIPE, settings.shared().sharedTransport)
+        for (junk in listOf("\"HTTP\"", "\"both\"", "\"\"", "3", "true", "null", "[\"http\"]")) {
+            write(CONFIG_FILE, """{"sharedTransport": $junk}""")
+            assertEquals(junk, SharedTransport.PIPE, settings.shared().sharedTransport)
+        }
+        write(CONFIG_FILE, "broken")
+        assertEquals(SharedTransport.PIPE, settings.shared().sharedTransport)
+    }
+
+    @Test
     fun `focusNewTabs defaults to auto, reads the three modes, and auto removes the key`() {
         assertEquals(FocusNewTabs.AUTO_FOCUS, settings.shared().focusNewTabs)
         for (mode in FocusNewTabs.entries) {
@@ -159,6 +176,17 @@ class SharedSettingsTest : SettingsFixture("cst-shared") {
     fun `no settings method writes launchVia`() {
         val writers = AgentSettings::class.java.methods.filter { method ->
             method.name.contains("LaunchVia", ignoreCase = true) || method.parameterTypes.any { it == LaunchVia::class.java }
+        }
+        assertEquals(emptyList<String>(), writers.map { it.name })
+    }
+
+    @Test
+    fun `a sharedTransport value in config survives writes to other keys and no settings method writes it`() {
+        Files.writeString(config, """{"defaultAgent": "codex", "sharedTransport": "http"}""")
+        assertTrue(settings.setClaudeMod(false))
+        assertEquals(JsonParser.parseString("""{"defaultAgent": "codex", "sharedTransport": "http", "claudeMod": "off"}"""), saved())
+        val writers = AgentSettings::class.java.methods.filter { method ->
+            method.name.contains("Transport", ignoreCase = true) || method.parameterTypes.any { it == SharedTransport::class.java }
         }
         assertEquals(emptyList<String>(), writers.map { it.name })
     }

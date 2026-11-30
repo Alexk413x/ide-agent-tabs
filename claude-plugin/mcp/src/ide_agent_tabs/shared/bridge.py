@@ -38,6 +38,9 @@ _SECURITY_ANONYMOUS = 0x0
 _WRITE_CHUNK = 65536
 _VERSION = re.compile(r"[0-9A-Za-z._-]{1,64}")
 _HEADER_VALUE = re.compile(r"[\x21-\x7e]{1,1024}")
+_CWD_HEADER = re.compile(r"[\x20-\x7e]{1,3072}")
+CWD_ENV = "IDE_AGENT_TABS_CWD"
+CWD_FROM_FLAG = "--cwd-from"
 _MAX_HEAD_BYTES = 65536
 _MAX_REPLY_BYTES = 32 * 1024 * 1024
 _READ_CHUNK = 65536
@@ -646,6 +649,16 @@ def _port_from(env: Mapping[str, str]) -> int:
     return port_from_url(env.get("CLAUDE_CODE_MCP_SERVER_URL")) or parse_port(env.get(PORT_OPTION_ENV)) or DEFAULT_PORT
 
 
+def cwd_header_from(argv: Sequence[str], env: Mapping[str, str]) -> str | None:
+    named = [value for flag, value in zip(argv[::2], argv[1::2]) if flag == CWD_FROM_FLAG]
+    if not named or named[-1] != CWD_ENV:
+        return None
+    value = env.get(CWD_ENV)
+    if value is None or _CWD_HEADER.fullmatch(value) is None or value.startswith("${"):
+        return None
+    return value
+
+
 def _plugin_root() -> str:
     root = os.path.abspath(__file__)
     for _ in range(5):
@@ -655,6 +668,7 @@ def _plugin_root() -> str:
 
 def main(argv: Sequence[str], stdin: BinaryIO, stdout: BinaryIO) -> int:
     env = {**os.environ, **option_env(list(argv))}
+    cwd_header = cwd_header_from(argv, env)
     port = _port_from(env)
     home = agent_tabs_home(env)
     launcher = launcher_path(_plugin_root())
@@ -672,7 +686,7 @@ def main(argv: Sequence[str], stdin: BinaryIO, stdout: BinaryIO) -> int:
     def start() -> None:
         headers: dict[str, str] = {}
         try:
-            headers = helper_headers(env, _plugin_root(), launcher=launcher)
+            headers = helper_headers(env, _plugin_root(), launcher=launcher, cwd_header=cwd_header)
         except Exception as e:  # noqa: BLE001 - the relay then asks for the token on the first request
             _log(f"start-up failed: {e!r}")
         authorization = headers.pop("Authorization", "")

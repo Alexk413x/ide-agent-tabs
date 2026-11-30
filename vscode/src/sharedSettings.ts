@@ -9,12 +9,14 @@ const TERMINAL_WINDOWS = ['last', 'dedicated'] as const;
 const LAUNCH_VIA = ['direct', 'ori'] as const;
 const FOCUS_NEW_TABS = ['auto', 'always', 'never'] as const;
 const CLAUDE_MOD = ['on', 'off'] as const;
+const SHARED_TRANSPORT = ['pipe', 'http'] as const;
 
 type TabRouting = (typeof TAB_ROUTINGS)[number];
 type TerminalWindow = (typeof TERMINAL_WINDOWS)[number];
 export type LaunchVia = (typeof LAUNCH_VIA)[number];
 type FocusNewTabs = (typeof FOCUS_NEW_TABS)[number];
 type ClaudeMod = (typeof CLAUDE_MOD)[number];
+export type SharedTransport = (typeof SHARED_TRANSPORT)[number];
 
 export interface SharedSettings {
   tabRouting: TabRouting;
@@ -29,9 +31,10 @@ export interface SharedSettings {
   showOllamaAgents: boolean;
   focusNewTabs: FocusNewTabs;
   claudeMod: ClaudeMod;
+  sharedTransport: SharedTransport;
 }
 
-export type SyncedSetting = Exclude<keyof SharedSettings, 'launchVia'>;
+export type SyncedSetting = Exclude<keyof SharedSettings, 'launchVia' | 'sharedTransport'>;
 
 export const SHARED_DEFAULTS: Readonly<SharedSettings> = Object.freeze({
   tabRouting: 'project',
@@ -46,6 +49,7 @@ export const SHARED_DEFAULTS: Readonly<SharedSettings> = Object.freeze({
   showOllamaAgents: false,
   focusNewTabs: AUTO,
   claudeMod: 'on',
+  sharedTransport: 'pipe',
 });
 
 interface DetectedTerminal {
@@ -102,6 +106,8 @@ export function readSharedSettings(text: string): Partial<SharedSettings> {
   if (focusNewTabs !== undefined) found.focusNewTabs = focusNewTabs;
   const claudeMod = oneOf(CLAUDE_MOD, root.claudeMod);
   if (claudeMod !== undefined) found.claudeMod = claudeMod;
+  const sharedTransport = oneOf(SHARED_TRANSPORT, root.sharedTransport);
+  if (sharedTransport !== undefined) found.sharedTransport = sharedTransport;
   return found;
 }
 

@@ -9,6 +9,7 @@ import threading
 import unittest
 from typing import Any
 
+from ide_agent_tabs.profiles import cwd_header
 from ide_agent_tabs.shared import local
 from ide_agent_tabs.shared.server import SharedServer
 from shared_support import serve
@@ -27,10 +28,23 @@ def clean_env(home: str) -> dict[str, str]:
 
 
 class BridgeProcess:
-    def __init__(self, test: unittest.TestCase, home: str, port: int) -> None:
-        command = [sys.executable, "-I", "-S", LAUNCHER, "--tab", "tab-e2e", "--agent", "codex", "--port", str(port), "--home", home]
+    def __init__(
+        self,
+        test: unittest.TestCase,
+        home: str,
+        port: int,
+        command: str | list[str] | None = None,
+        env: dict[str, str] | None = None,
+        extra: list[str] | None = None,
+    ) -> None:
+        argv = [sys.executable, "-I", "-S", LAUNCHER, "--tab", "tab-e2e", "--agent", "codex", "--port", str(port), "--home", home]
         self.child = subprocess.Popen(
-            command, env=clean_env(home), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd=os.path.expanduser("~")
+            command or [*argv, *(extra or [])],
+            env=env or clean_env(home),
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            cwd=os.path.expanduser("~"),
         )
         self.lines: queue.Queue[bytes] = queue.Queue()
         self.stderr = b""
@@ -147,6 +161,31 @@ class BridgeOverLocalEndpointTest(unittest.TestCase, BridgeExchange):
         self.run_exchange(self)
         self.assertIn("/health", served)
         self.assertGreaterEqual(served.count("/mcp"), 5)
+
+
+class BridgeCwdFromTest(unittest.TestCase):
+    def self_path(self, env_value: str | None, flags: list[str]) -> str:
+        home = temp_home(self, "iat-bridge-cwd-")
+        server = serve(self, home, StoreHost(home), version="99.0.0")
+        env = clean_env(home)
+        if env_value is not None:
+            env["IDE_AGENT_TABS_CWD"] = env_value
+        bridge = BridgeProcess(self, home, server.port, env=env, extra=flags)
+        bridge.send({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}}})
+        bridge.reply()
+        bridge.send({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "list_sessions", "arguments": {}}})
+        called = bridge.reply()
+        sessions = json.loads(called["result"]["content"][0]["text"])["sessions"]
+        return next(s["path"] for s in sessions if s["self"])
+
+    def test_the_folder_comes_from_the_named_variable(self) -> None:
+        folder = temp_home(self, "iat-bridge-folder-")
+        value = cwd_header(folder)
+        self.assertEqual(os.path.realpath(self.self_path(value, ["--cwd-from", "IDE_AGENT_TABS_CWD"])), os.path.realpath(folder))
+
+    def test_an_unexpanded_placeholder_falls_back_to_the_working_folder(self) -> None:
+        path = self.self_path("${IDE_AGENT_TABS_CWD}", ["--cwd-from", "IDE_AGENT_TABS_CWD"])
+        self.assertEqual(os.path.realpath(path), os.path.realpath(os.path.expanduser("~")))
 
 
 class BridgeWithTheSettingOffTest(unittest.TestCase, BridgeExchange):

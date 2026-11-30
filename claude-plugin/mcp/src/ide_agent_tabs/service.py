@@ -260,11 +260,11 @@ class Service:
     def is_windows(self) -> bool:
         return self.deps.platform == "win32"
 
-    def _copilot_http(self, command: str) -> CopilotHttp | None:
+    def _copilot_http(self, command: str, pipe: bool) -> CopilotHttp | None:
         if not is_copilot_command(command):
             return None
         hooks_file = hook_config_file("copilot", self.deps.env, self.deps.user_home or os.path.expanduser("~"), self.deps.platform)
-        return copilot_http(self.deps.home, self.is_windows, hooks_file)
+        return copilot_http(self.deps.home, self.is_windows, hooks_file, pipe=pipe)
 
     def settings(self) -> AgentSettings:
         agents_path = os.path.join(self.deps.home, AGENTS_FILE)
@@ -839,7 +839,8 @@ class Service:
         self, profile: AgentProfile, request: OpenRequest, settings: AgentSettings, detection: Detection | None, tab_id: str
     ) -> LaunchPlan:
         http = codex_http(self.deps.home, self.is_windows, tab_id, profile.name)
-        bridge = codex_bridge(http, self.is_windows) if settings.terminal.shared_transport == "pipe" else None
+        pipe = settings.terminal.shared_transport == "pipe"
+        bridge = codex_bridge(http, self.is_windows) if pipe else None
         try:
             return plan_launch(
                 profile,
@@ -856,7 +857,7 @@ class Service:
                     python=codex_python(self.deps.home, self.is_windows),
                     http=http,
                     bridge=bridge,
-                    copilot=self._copilot_http(profile.command),
+                    copilot=self._copilot_http(profile.command, pipe),
                     claude_settings=claude_tab_settings(self.deps.home, self.is_windows),
                     cwd=request.path,
                 ),

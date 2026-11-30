@@ -62,11 +62,17 @@ After updating the plugin folder, rerun `sync-ides --register copilot` from that
 Copilot CLI. Registration is idempotent and updates legacy Agent Tabs hook commands without removing
 unrelated handlers. Stable server paths select the refreshed build.
 
-Registered standalone Copilot CLI sessions use stdio and do not require Claude's shared HTTP server.
-Agent Tabs can select its shared HTTP server for a Copilot tab when the recorded port, generated HTTP
-configuration, registered hooks, and server health agree. Otherwise, the tab relies on its registered
-stdio server. If an HTTP-backed session loses its server, restart that session; do not assume the CLI
+Registered standalone Copilot CLI sessions use stdio and do not require Claude's shared server.
+Agent Tabs can connect a Copilot tab to its shared server when the recorded port, generated
+configuration, registered hooks, and server health agree. The tab uses a stdio bridge to the shared
+server (`~/.ide-agent-tabs/mcp/copilot-bridge.json`) when `sharedTransport` in `config.json` is not
+`"http"` and the bridge file names the recorded port. Otherwise, the tab uses the HTTP configuration
+(`copilot-http.json`) when it names that port. When neither qualifies, the tab relies on its registered
+stdio server. If a session loses its shared server, restart that session; do not assume the CLI
 automatically switches transport during a session.
+
+No Copilot CLI tab has run with the bridge configuration on a real machine. Tests cover the launch
+arguments and the bridge against a real server.
 
 To remove only Copilot's registration, use the same Python entry point with
 `sync-ides --unregister copilot`. This removes Agent Tabs hooks but retains unrelated handlers and

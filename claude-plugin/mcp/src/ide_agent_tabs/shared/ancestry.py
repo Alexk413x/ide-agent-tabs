@@ -38,7 +38,7 @@ def is_skipped_name(name: str) -> bool:
     return _SKIPPED.fullmatch(_base_name(name)) is not None
 
 
-# Claude Code runs a headersHelper through a shell, and `py -3` starts Python as its own child, so the agent is
+# Claude Code can run the bridge launcher through a shell, and `py -3` starts Python as its own child, so the agent is
 # the nearest ancestor that is neither. A name check would pick an outer session for a nested one that runs as
 # `node cli.js`.
 def find_agent(lookup: Lookup, self_pid: int) -> ProcessInfo | None:

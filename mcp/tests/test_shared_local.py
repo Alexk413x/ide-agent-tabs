@@ -430,28 +430,46 @@ class SettingTest(unittest.TestCase):
         self.assertIsNotNone(server.local)
         self.assertIsNotNone(read_endpoint(home, server.port))
 
-    def test_http_or_no_setting_opens_nothing(self) -> None:
-        for transport in ("http", None, "tcp"):
+    def test_http_opens_nothing(self) -> None:
+        home = pipe_home(self, transport="http")
+        server = serve(self, home, OwnerHost(home))
+        self.assertIsNone(server.local)
+        self.assertEqual(self.local_files(home), [])
+        self.assertIsNone(read_endpoint(home, server.port))
+        endpoint = endpoint_for(home, server.port)
+        if endpoint is not None:
+            with self.assertRaises(OSError):
+                converse(endpoint, b"GET /health HTTP/1.1\r\nHost: 127.0.0.1:1\r\n\r\n")
+
+    def test_no_setting_or_an_unknown_value_opens_the_listener(self) -> None:
+        for transport in (None, "tcp", "PIPE"):
             with self.subTest(transport=transport):
                 home = pipe_home(self, transport=transport)
                 server = serve(self, home, OwnerHost(home))
-                self.assertIsNone(server.local)
-                self.assertEqual(self.local_files(home), [])
-                self.assertIsNone(read_endpoint(home, server.port))
-                endpoint = endpoint_for(home, server.port)
-                if endpoint is not None:
-                    with self.assertRaises(OSError):
-                        converse(endpoint, b"GET /health HTTP/1.1\r\nHost: 127.0.0.1:1\r\n\r\n")
+                if endpoint_for(home, server.port) is None:
+                    self.skipTest("no local endpoint on this platform")
+                self.assertIsNotNone(server.local)
+                self.assertIsNotNone(read_endpoint(home, server.port))
 
-    def test_a_config_file_that_is_not_json_opens_nothing(self) -> None:
+    def test_a_config_file_that_is_not_json_opens_the_listener(self) -> None:
         home = temp_home(self, "iat-local-")
         with open(os.path.join(home, "config.json"), "w", encoding="utf-8") as f:
-            f.write('{"sharedTransport": "pipe",')
+            f.write('{"sharedTransport": "http",')
         server = serve(self, home, OwnerHost(home))
-        self.assertIsNone(server.local)
+        if endpoint_for(home, server.port) is None:
+            self.skipTest("no local endpoint on this platform")
+        self.assertIsNotNone(server.local)
+
+    def test_a_config_file_that_cannot_be_read_opens_the_listener(self) -> None:
+        home = temp_home(self, "iat-local-")
+        os.mkdir(os.path.join(home, "config.json"))
+        server = serve(self, home, OwnerHost(home))
+        if endpoint_for(home, server.port) is None:
+            self.skipTest("no local endpoint on this platform")
+        self.assertIsNotNone(server.local)
 
     def test_the_setting_is_read_when_the_server_claims_its_port(self) -> None:
-        home = pipe_home(self, transport=None)
+        home = pipe_home(self, transport="http")
         server = serve(self, home, OwnerHost(home))
         with open(os.path.join(home, "config.json"), "w", encoding="utf-8") as f:
             json.dump({"sharedTransport": "pipe"}, f)

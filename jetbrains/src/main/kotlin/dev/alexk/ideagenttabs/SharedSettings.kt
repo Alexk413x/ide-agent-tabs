@@ -44,6 +44,16 @@ enum class LaunchVia(override val value: String) : Valued {
     }
 }
 
+enum class SharedTransport(override val value: String) : Valued {
+    PIPE("pipe"),
+    HTTP("http"),
+    ;
+
+    companion object {
+        fun of(value: String?): SharedTransport? = entries.withValue(value)
+    }
+}
+
 enum class FocusNewTabs(override val value: String, val label: String) : Valued {
     AUTO_FOCUS(AUTO, "When you asked for the tab"),
     ALWAYS("always", "Always"),
@@ -61,6 +71,7 @@ data class SharedSettings(
     val shell: String = AUTO,
     val terminalWindow: TerminalWindow = TerminalWindow.LAST,
     val launchVia: LaunchVia = LaunchVia.DIRECT,
+    val sharedTransport: SharedTransport = SharedTransport.PIPE,
     val closeAfterHandoff: Boolean = true,
     val allowResume: Boolean = true,
     val showOriAgents: Boolean = false,
@@ -90,6 +101,7 @@ fun readSharedSettings(text: String): SharedSettings {
         shell = root.stringOrNull("shell")?.ifBlank { AUTO } ?: AUTO,
         terminalWindow = TerminalWindow.of(root.stringOrNull("terminalWindow")) ?: TerminalWindow.LAST,
         launchVia = LaunchVia.of(root.stringOrNull("launchVia")) ?: LaunchVia.DIRECT,
+        sharedTransport = SharedTransport.of(root.stringOrNull("sharedTransport")) ?: SharedTransport.PIPE,
         closeAfterHandoff = root.booleanOrNull("closeAfterHandoff") ?: true,
         allowResume = root.booleanOrNull("allowResume") ?: true,
         showOriAgents = root.booleanOrNull("showOriAgents") ?: false,

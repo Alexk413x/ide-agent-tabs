@@ -158,7 +158,7 @@ async function handleOpen(
   try {
     const request = parseOpenRequest(body);
     const profile = request.agent === undefined ? settings.defaultProfile() : settings.profile(request.agent);
-    if (profile !== undefined && isCopilotCommand(profile.command)) copilot = await copilotHttp(settings.home, process.platform === 'win32', hooksFile, answers);
+    if (profile !== undefined && isCopilotCommand(profile.command)) copilot = await copilotHttp(settings.home, process.platform === 'win32', hooksFile, answers, settings.shared().sharedTransport);
   } catch (e) {
     if (!(e instanceof BadRequest)) warn(`Opening the tab without the shared Copilot server: ${String(e)}`);
     copilot = undefined;
