@@ -6,11 +6,11 @@ import socket
 import unicodedata
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any, NoReturn, Union
+from typing import Any, Callable, NoReturn, Union
 
 from ..messaging.sessions import SESSION_ID
 from .identity import format_digest, parse_device_id
-from .policy import ALIAS
+from .policy import ALIAS, HUB_ID
 
 PROTOCOL_VERSION = 1
 HELLO = "agent-tabs-net"
@@ -44,15 +44,11 @@ SESSION_AGENTS = (
 )
 STATUSES = ("idle", "busy", "permission", "waking", "unknown")
 
-_REQUEST_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
-_SESSION_ID = SESSION_ID
-_TAB_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
-_MESSAGE_ID = re.compile(r"m-[0-9a-f]{16}")
+REQUEST_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
+MESSAGE_ID = re.compile(r"m-[0-9a-f]{16}")
+HUB_KEY = re.compile(r"[0-9a-f]{64}")
+IPV4 = re.compile(r"(?:0|[1-9][0-9]{0,2})(?:\.(?:0|[1-9][0-9]{0,2})){3}")
 _MODEL = re.compile(r"[A-Za-z0-9._:/@+-]{1,200}")
-_HUB_ID = re.compile(r"[0-9a-f]{32}")
-_HUB_KEY = re.compile(r"[0-9a-f]{64}")
-_MEMBER_LABEL = re.compile(r"[a-z0-9-]{1,32}")
-_IPV4 = re.compile(r"(?:0|[1-9][0-9]{0,2})(?:\.(?:0|[1-9][0-9]{0,2})){3}")
 _ABSOLUTE_PATH = re.compile(r"(?:[A-Za-z]:[\\/]|/(?![/\\])).*", re.DOTALL)
 _BAD_NAME_CATEGORIES = frozenset({"Cc", "Cs", "Zl", "Zp"})
 _ESCAPED_CATEGORIES = frozenset({"Cc", "Cf", "Cs", "Zl", "Zp"})
@@ -323,16 +319,22 @@ def _path(value: object, field: str) -> str:
     return str(value)
 
 
+def _sender(body: dict[str, Any]) -> tuple[str | None, str | None]:
+    if "from" not in body:
+        return None, None
+    sender = _object(body["from"], "from")
+    _only(sender, ("id",), ("name",), "from")
+    return _text(sender["id"], "from id", SESSION_ID), _session_name(sender["name"]) if "name" in sender else None
+
+
 def _parse_open(body: dict[str, Any]) -> OpenBody:
     _only(body, ("agent", "task"), ("folder", "path", "model", "from"), "open body")
     if ("folder" in body) == ("path" in body):
         _fail("open body needs exactly one of folder and path")
-    sender = _object(body["from"], "from") if "from" in body else None
-    if sender is not None:
-        _only(sender, ("id",), ("name",), "from")
+    from_id, from_name = _sender(body)
     return OpenBody(
-        from_id=None if sender is None else _text(sender["id"], "from id", _SESSION_ID),
-        from_name=None if sender is None or "name" not in sender else _session_name(sender["name"]),
+        from_id=from_id,
+        from_name=from_name,
         agent=_one_of(body["agent"], "agent", OPEN_AGENTS),
         folder=_text(body["folder"], "folder", ALIAS) if "folder" in body else None,
         task=_text(body["task"], "task", None, MAX_TASK_CHARS),
@@ -343,20 +345,18 @@ def _parse_open(body: dict[str, Any]) -> OpenBody:
 
 def _parse_close(body: dict[str, Any]) -> CloseBody:
     _only(body, ("tab",), (), "close body")
-    return CloseBody(tab=_text(body["tab"], "tab", _TAB_ID))
+    return CloseBody(tab=_text(body["tab"], "tab", SESSION_ID))
 
 
 def _parse_send(body: dict[str, Any]) -> SendBody:
     _only(body, ("to", "text"), ("replyTo", "from"), "send body")
-    sender = _object(body["from"], "from") if "from" in body else None
-    if sender is not None:
-        _only(sender, ("id",), ("name",), "from")
+    from_id, from_name = _sender(body)
     return SendBody(
-        to=_text(body["to"], "to", _SESSION_ID),
+        to=_text(body["to"], "to", SESSION_ID),
         text=_text(body["text"], "text", None, MAX_TEXT_CHARS),
-        reply_to=_text(body["replyTo"], "replyTo", _MESSAGE_ID) if "replyTo" in body else None,
-        from_id=None if sender is None else _text(sender["id"], "from id", _SESSION_ID),
-        from_name=None if sender is None or "name" not in sender else _session_name(sender["name"]),
+        reply_to=_text(body["replyTo"], "replyTo", MESSAGE_ID) if "replyTo" in body else None,
+        from_id=from_id,
+        from_name=from_name,
     )
 
 
@@ -388,10 +388,10 @@ def _parse_introduce(body: dict[str, Any]) -> IntroduceBody:
     member = _object(body["member"], "member")
     _only(member, ("deviceId", "label", "address", "port", "certificatePem"), (), "member")
     return IntroduceBody(
-        hub=_text(body["hub"], "hub", _HUB_ID),
+        hub=_text(body["hub"], "hub", HUB_ID),
         device_id=_device(member["deviceId"], "deviceId"),
-        label=_text(member["label"], "label", _MEMBER_LABEL),
-        address=_text(member["address"], "address", _IPV4),
+        label=_text(member["label"], "label", ALIAS),
+        address=_text(member["address"], "address", IPV4),
         port=_whole(member["port"], "port", 1, 65535),
         pem=_text(member["certificatePem"], "certificatePem", None, MAX_PEM_CHARS),
     )
@@ -401,33 +401,32 @@ def _parse_remove(body: dict[str, Any]) -> RemoveBody:
     _only(body, ("hub", "device", "rotate"), (), "remove body")
     if not isinstance(body["rotate"], bool):
         _fail("rotate must be a boolean")
-    return RemoveBody(_text(body["hub"], "hub", _HUB_ID), _device(body["device"], "device"), body["rotate"])
+    return RemoveBody(_text(body["hub"], "hub", HUB_ID), _device(body["device"], "device"), body["rotate"])
 
 
 def _parse_rekey(body: dict[str, Any]) -> RekeyBody:
     _only(body, ("hub", "epoch", "key"), (), "rekey body")
-    return RekeyBody(_text(body["hub"], "hub", _HUB_ID), _whole(body["epoch"], "epoch", 0, MAX_EPOCH), _text(body["key"], "key", _HUB_KEY))
+    return RekeyBody(_text(body["hub"], "hub", HUB_ID), _whole(body["epoch"], "epoch", 0, MAX_EPOCH), _text(body["key"], "key", HUB_KEY))
+
+
+_PARSERS: dict[str, Callable[[dict[str, Any]], Body]] = {
+    "open": _parse_open,
+    "close": _parse_close,
+    "send": _parse_send,
+    "inventory": _parse_inventory_request,
+    "introduce": _parse_introduce,
+    "remove": _parse_remove,
+    "rekey": _parse_rekey,
+}
 
 
 def parse_request(obj: object) -> Request:
     frame = _object(obj, "request")
     _only(frame, ("id", "op", "body"), (), "request")
-    request_id = _text(frame["id"], "id", _REQUEST_ID)
+    request_id = _text(frame["id"], "id", REQUEST_ID)
     op = _one_of(frame["op"], "op", OPS)
     body = _object(frame["body"], "body")
-    if op == "open":
-        return Request(request_id, op, _parse_open(body))
-    if op == "close":
-        return Request(request_id, op, _parse_close(body))
-    if op == "send":
-        return Request(request_id, op, _parse_send(body))
-    if op == "introduce":
-        return Request(request_id, op, _parse_introduce(body))
-    if op == "remove":
-        return Request(request_id, op, _parse_remove(body))
-    if op == "rekey":
-        return Request(request_id, op, _parse_rekey(body))
-    return Request(request_id, op, _parse_inventory_request(body))
+    return Request(request_id, op, _PARSERS[op](body))
 
 
 def parse_reply(obj: object) -> Reply:
@@ -436,14 +435,14 @@ def parse_reply(obj: object) -> Reply:
         _fail("ok must be a boolean")
     if frame["ok"]:
         _only(frame, ("re", "ok", "body"), (), "reply")
-        return Reply(_text(frame["re"], "re", _REQUEST_ID), True, _object(frame["body"], "body"))
+        return Reply(_text(frame["re"], "re", REQUEST_ID), True, _object(frame["body"], "body"))
     _only(frame, ("re", "ok", "refused"), ("reason",), "reply")
     if frame["refused"] is not True:
         _fail("refused must be true")
     reason = frame.get("reason")
     if reason is not None and not isinstance(reason, str):
         _fail("reason must be a string")
-    return Reply(_text(frame["re"], "re", _REQUEST_ID), False, None, reason if reason in REFUSAL_REASONS else None)
+    return Reply(_text(frame["re"], "re", REQUEST_ID), False, None, reason if reason in REFUSAL_REASONS else None)
 
 
 def ok_reply(request_id: str, body: Mapping[str, Any]) -> dict[str, Any]:
@@ -484,7 +483,7 @@ def parse_inventory(body: object) -> list[RemoteSession]:
     for row in rows:
         item = _object(row, "session")
         _only(item, ("id", "name", "agent", "status"), (), "session")
-        session_id = _text(item["id"], "id", _SESSION_ID)
+        session_id = _text(item["id"], "id", SESSION_ID)
         if session_id in seen:
             _fail("duplicate session id")
         seen.add(session_id)

@@ -43,14 +43,6 @@ In PowerShell, which Claude Code uses on Windows without Git Bash, run `& "${CLA
 It prints JSON: `ides` (id, product and open projects), `installed`, `terminals` and `shells`. Pass `args` or `env`
 only when the user asks for extra agent flags or variables.
 
-If the result has `pending: true`, the IDE is still starting: tell the user the tab opens there once it
-loads, and don't call `open_tab` again for it. If the result has a `note`, pass it on, for example when
-the named IDE isn't installed and the tab opened in this IDE or terminal instead.
-
-A tab for a project goes to the window that holds the project, preferring the window of the tab that asks,
-then the focused window, then the window focused last. Pass `newWindow: true` only when the user asks for a
-new window, with `ide` when the user names the IDE. Otherwise leave `newWindow` out.
-
 Pass `focus: true` when the user asked for the tab, so it comes to the front. Leave `focus` out when you
 open a tab on your own, such as for a test, a peer session or delegated work. Without `focus`, the
 `focusNewTabs` setting decides, and by default the tab opens behind the current one. Some terminals,
@@ -89,10 +81,11 @@ To move this session's own work to a new tab and stop here, use the `handoff` sk
 ## List and close
 
 - "Which tabs are open": call `list_tabs` and show agent, folder and where each tab is.
-- "Close that tab": call `close_tab` with its id. With no id, `close_tab` closes this session's own tab,
-  so only omit it when the user means this tab.
-- "Close that tab and its window": call `close_tab` with its id and `closeWindow: true`. The IDE closes
-  the window only when no agent tab is left in it; tell the user the `note` when it stays open.
+- "Close that tab": call `close_tab` with its id.
+- "Close that tab on the other machine": call `close_tab` with the tab id that `open_tab` returned and
+  `host` set to the peer label.
+- "Close that tab and its window": call `close_tab` with its id and `closeWindow: true`. Tell the user the
+  `note` when the window stays open.
 - "Close the empty window": call `close_window` with the folder the window has open. It refuses a window
   that still holds agent tabs. Terminal windows close by themselves with their last tab, so it doesn't
   close those.

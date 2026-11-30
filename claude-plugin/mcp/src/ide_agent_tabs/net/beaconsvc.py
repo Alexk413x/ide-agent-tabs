@@ -25,7 +25,7 @@ from .beacon import (
 from .client import NetClientError, local_device_id, send_request, verify_pinned
 from .firewall import DISCOVERY_PORT
 from .hubstate import HubStateError
-from .hubsync import flush_pending
+from .hubsync import flush_pending, spawn_thread
 from .interfaces import InterfaceError, InterfaceInfo, interface_for
 from .names import DeviceNameError, device_name_of
 from .pairing import PAIRING_PORT, PairingError
@@ -48,10 +48,6 @@ STARTUP_TIMEOUT_S = 5.0
 _TASK_ERRORS = (NetClientError, PolicyError, HubStateError, OSError, TimeoutError, ValueError)
 
 
-def spawn(task: Callable[[], None]) -> None:
-    threading.Thread(target=task, daemon=True).start()
-
-
 @dataclass(frozen=True)
 class BeaconState:
     open: bool
@@ -72,7 +68,7 @@ class BeaconSettings:
     reconnect_window_s: float = RECONNECT_WINDOW_S
     request_timeout_s: float = STARTUP_TIMEOUT_S
     check_destination: Callable[[str, int, str, int], str] = LanTransport().check_destination
-    run: Callable[[Callable[[], None]], None] = spawn
+    run: Callable[[Callable[[], None]], None] = spawn_thread
     clock: Callable[[], float] = time.time
     verify: Callable[..., str] = verify_pinned
     request: Callable[..., dict[str, Any]] = send_request
@@ -89,7 +85,7 @@ class Reconnector:
         port: int = DEFAULT_PORT,
         window_s: float = RECONNECT_WINDOW_S,
         verify: Callable[..., str] = verify_pinned,
-        run: Callable[[Callable[[], None]], None] = spawn,
+        run: Callable[[Callable[[], None]], None] = spawn_thread,
         clock: Callable[[], float] = time.monotonic,
         timeout_s: float = STARTUP_TIMEOUT_S,
     ) -> None:

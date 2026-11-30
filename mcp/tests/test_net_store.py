@@ -238,14 +238,6 @@ class ReconcileTest(StoreCase):
         self.assertEqual(self.store.reconcile(set()), [])
         self.assertEqual(self.state("a"), "completed")
 
-    def test_assign_tab(self) -> None:
-        self.open_request_pending()
-        self.assertTrue(self.store.assign_tab("p1", "r1", "t-9"))
-        found = self.store.get_request("p1", "r1")
-        assert found is not None
-        self.assertEqual(found.tab_id, "t-9")
-        self.assertFalse(self.store.assign_tab("p1", "missing", "t-9"))
-
 
 class CapacityTest(StoreCase):
     def test_count_active_counts_pending_dispatched_and_live_completed(self) -> None:
@@ -360,9 +352,8 @@ class ReplyGrantTest(StoreCase):
             "reply_to": "m-1",
             **(change or {}),
         }
-        return self.store.check_reply(
-            args["peer"], args["remote_session"], args["local_session"], args["local_generation"], args["reply_to"], now
-        )
+        found = self.store.find_reply_grant(args["peer"], args["local_session"], args["local_generation"], args["reply_to"], now)
+        return found == args["remote_session"]
 
     def test_matching_unexpired_grant_is_accepted(self) -> None:
         self.grant()
@@ -417,11 +408,6 @@ class InventoryTest(StoreCase):
         self.store.put_inventory("p1", "[]", NOW + 5)
         self.assertEqual(self.store.get_inventory("p1"), ("[]", NOW + 5))
         self.assertIsNone(self.store.get_inventory("p2"))
-
-    def test_delete(self) -> None:
-        self.store.put_inventory("p1", "[]", NOW)
-        self.store.delete_inventory("p1")
-        self.assertIsNone(self.store.get_inventory("p1"))
 
 
 class PruneAndOwnerTest(StoreCase):

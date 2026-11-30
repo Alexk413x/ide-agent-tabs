@@ -775,8 +775,8 @@ class PipeTest(unittest.TestCase):
 class PoolFallbackTest(unittest.TestCase):
     def test_a_busy_pool_sends_the_request_over_loopback(self) -> None:
         from ide_agent_tabs.shared.local import POOL_SIZE, LocalListener
-        from shared_support import serve
-        from test_shared_local import OwnerHost, front_of
+        from shared_support import OwnerHost, serve
+        from test_shared_local import front_of
 
         home = temp_home(self, "iat-pool-")
         front = front_of(serve(self, home, OwnerHost(home)))

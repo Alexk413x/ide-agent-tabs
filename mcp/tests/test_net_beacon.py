@@ -42,7 +42,8 @@ from ide_agent_tabs.net.discovery import LanDiscovery, source_label
 from ide_agent_tabs.net.hubstate import HubState, write_hub_state
 from ide_agent_tabs.net.identity import format_digest
 from ide_agent_tabs.net.policy import Hub, PeerGrant, Policy, save_policy
-from net_support import make_root, wait_until
+from net_support import make_root
+from support import wait_until
 
 HUB_ID = "0123456789abcdef0123456789abcdef"
 OTHER_HUB_ID = "fedcba9876543210fedcba9876543210"

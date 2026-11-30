@@ -1,15 +1,14 @@
 from __future__ import annotations
 
 import os
-import shutil
 import stat
 import subprocess
 import sys
-import tempfile
 import unittest
 from pathlib import Path
 
 from ide_agent_tabs.net.private_files import PrivateFileError, check_private, ensure_private_dir, make_private_file
+from net_support import make_root
 
 WINDOWS = sys.platform == "win32"
 USERS_SID = "S-1-5-32-545"
@@ -28,8 +27,7 @@ def make_junction(link: Path, target: Path) -> None:
 
 class PrivateFilesTest(unittest.TestCase):
     def setUp(self) -> None:
-        self.base = Path(os.path.realpath(tempfile.mkdtemp(prefix="iat-priv-")))
-        self.addCleanup(shutil.rmtree, str(self.base), True)
+        self.base = Path(make_root(self, "iat-priv-"))
 
     def private_dir(self, name: str = "net") -> Path:
         folder = self.base / name

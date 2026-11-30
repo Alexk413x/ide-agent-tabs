@@ -138,7 +138,8 @@ server writes. Without that file, only **Automatic** is listed, plus any value a
 
 | Setting | Key | Description |
 |---|---|---|
-| Open new tabs in | `tabRouting` | Where a new agent tab opens when no IDE or terminal is named. `project` (**IDE that has the project open**, the default) or `caller` (**IDE the request came from**). |
+| Open new tabs in | `tabRouting` | Where a new agent tab opens when no IDE or terminal is named. `project` (**IDE that has the project open**, the default), `caller` (**IDE the request came from**) or `fixed` (**Always the tab host**). |
+| Tab host | `tabHost` | Where new agent tabs open when **Open new tabs in** is **Always the tab host**: a terminal such as `wezterm`, `tmux` or `rex`, or an IDE such as `vscode`, `cursor` or `idea`. **Not set** removes the key. |
 | Bring new agent tabs to the front | `focusNewTabs` | Whether a tab that an agent opens takes focus. `auto` (**When you asked for the tab**, the default): only when the agent says you asked for it. `always` or `never`. A request's `focus` field wins. The **New Agent Tab** button always brings its tab to the front. |
 
 **Terminal tabs**

@@ -9,8 +9,8 @@ import subprocess
 import sys
 import unittest
 
-from support import temp_home
-from test_shared_launch import PLUGIN, clean_env, shells
+from support import clean_env, temp_home
+from test_shared_launch import PLUGIN, shells
 
 LAUNCH = os.path.join(PLUGIN, "mcp", "launch")
 WINDOWS = sys.platform == "win32"

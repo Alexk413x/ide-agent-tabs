@@ -35,6 +35,50 @@ class SharedSettingsTest : SettingsFixture("cst-shared") {
     }
 
     @Test
+    fun `tabRouting reads fixed`() {
+        write(CONFIG_FILE, """{"tabRouting": "fixed"}""")
+        assertEquals(TabRouting.FIXED, settings.shared().tabRouting)
+        assertTrue(settings.setTabRouting(TabRouting.FIXED))
+        assertEquals("fixed", saved().get("tabRouting").asString)
+    }
+
+    @Test
+    fun `tabHost is null when absent, auto, blank or not a string, and reads any other string`() {
+        assertNull(settings.shared().tabHost)
+        write(CONFIG_FILE, """{"defaultAgent": "codex"}""")
+        assertNull(settings.shared().tabHost)
+        write(CONFIG_FILE, """{"tabHost": "wezterm"}""")
+        assertEquals("wezterm", settings.shared().tabHost)
+        write(CONFIG_FILE, """{"tabHost": "android-studio"}""")
+        assertEquals("android-studio", settings.shared().tabHost)
+        for (junk in listOf("\"auto\"", "\"\"", "\" \"", "3", "true", "null", "[\"kitty\"]")) {
+            write(CONFIG_FILE, """{"tabHost": $junk}""")
+            assertNull(junk, settings.shared().tabHost)
+        }
+        write(CONFIG_FILE, "broken")
+        assertNull(settings.shared().tabHost)
+    }
+
+    @Test
+    fun `saving the tab host keeps other keys and auto removes the key`() {
+        Files.writeString(config, """{"defaultAgent": "codex", "tabRouting": "fixed"}""")
+        assertTrue(settings.setTabHost("kitty"))
+        assertEquals(JsonParser.parseString("""{"defaultAgent": "codex", "tabRouting": "fixed", "tabHost": "kitty"}"""), saved())
+        assertEquals("kitty", settings.shared().tabHost)
+        assertTrue(settings.setTabHost(AUTO))
+        assertEquals(JsonParser.parseString("""{"defaultAgent": "codex", "tabRouting": "fixed"}"""), saved())
+        assertNull(settings.shared().tabHost)
+    }
+
+    @Test
+    fun `saving the tab host leaves a broken config alone`() {
+        Files.writeString(config, "{broken")
+        assertFalse(settings.setTabHost("kitty"))
+        assertEquals("{broken", Files.readString(config))
+        assertEquals(1, warnings.size)
+    }
+
+    @Test
     fun `saving a shared setting keeps unknown keys`() {
         assertTrue(settings.setTabRouting(TabRouting.CALLER))
         assertEquals("caller", saved().get("tabRouting").asString)

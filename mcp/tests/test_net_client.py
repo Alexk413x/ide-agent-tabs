@@ -11,7 +11,7 @@ from typing import Callable
 from ide_agent_tabs.net import tls, wire
 from ide_agent_tabs.net.client import NetClientError, load_identity, local_device_id, peer_cert_path, read_peer_pem, send_request
 from ide_agent_tabs.net.identity import format_digest
-from net_support import HAS_OPENSSL, LOOPBACK, cert_of, create_home, device_of, make_root, reset_peers, trust_peer
+from net_support import HAS_OPENSSL, LOOPBACK, HomesCase, cert_of, device_of, make_root, reset_peers, trust_peer
 
 
 class FakePeer(threading.Thread):
@@ -40,16 +40,7 @@ class FakePeer(threading.Thread):
 
 
 @unittest.skipUnless(HAS_OPENSSL and tls.runtime_problem() is None, "needs an openssl and a TLS 1.3 Python")
-class ClientTest(unittest.TestCase):
-    a: str
-    b: str
-    c: str
-
-    @classmethod
-    def setUpClass(cls) -> None:
-        root = make_root(cls)
-        cls.a, cls.b, cls.c = (create_home(root, name) for name in ("a", "b", "c"))
-
+class ClientTest(HomesCase):
     def setUp(self) -> None:
         for home in (self.a, self.b, self.c):
             reset_peers(home)
@@ -106,6 +97,23 @@ class ClientTest(unittest.TestCase):
             wire.write_frame(conn, wire.encode(wire.ok_reply("other", {})))
 
         with self.assertRaisesRegex(NetClientError, "different request"):
+            self.send(self.peer(serve).port)
+
+    def test_a_peer_that_closes_instead_of_replying_gives_a_refusal_with_no_reason(self) -> None:
+        def serve(conn: ssl.SSLSocket) -> None:
+            wire.read_frame(conn)
+            wire.write_frame(conn, wire.hello_frame())
+            wire.read_frame(conn)
+
+        peer = self.peer(serve)
+        reply = send_request(self.b, self.a_id, "inventory", {}, port=peer.port, request_id="dropped-1")
+        self.assertEqual(reply, {"re": "dropped-1", "ok": False, "refused": True})
+
+    def test_a_peer_that_closes_before_its_hello_is_an_error(self) -> None:
+        def serve(conn: ssl.SSLSocket) -> None:
+            wire.read_frame(conn)
+
+        with self.assertRaisesRegex(NetClientError, "invalid frame"):
             self.send(self.peer(serve).port)
 
     def test_a_bad_hello_is_an_error(self) -> None:

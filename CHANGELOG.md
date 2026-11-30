@@ -3,6 +3,28 @@
 Each entry names the Claude Code plugin version (`claude-plugin/.claude-plugin/plugin.json`) and the
 bundled IDE versions when they change. Tags are `ide-agent-tabs--v<version>`.
 
+## 0.14.8
+
+Plugin and MCP server 0.14.8, with VS Code 0.1.40 and JetBrains 0.4.22.
+
+### Added
+
+- A fixed place for new tabs. `"tabRouting": "fixed"` with `"tabHost"` in `config.json` opens every new tab
+  in the terminal or IDE that `tabHost` names, such as `rex`, `ghostty` or `vscode`, unless the call names an
+  `ide`. A tab that another machine opens follows the same setting, so it no longer lands in whichever IDE
+  runs on the receiving machine. When the host can't take the tab, the `project` order applies and the
+  reply's `note` says so. The VS Code and JetBrains settings pages show **Tab host** above **Open new tabs
+  in**, which gains **Always the tab host**.
+- `close_tab` with `host` closes a tab that this machine opened on a trusted peer. The receiving machine
+  accepts the close only for tabs that the same machine opened.
+
+### Fixed
+
+- `open_tab` with `host` toward a machine on 0.14.6 or earlier failed with "the peer sent an invalid frame:
+  connection closed mid-frame". The older listener closes the connection on an `open` that names its sender,
+  and the retry without the sender ran only after an answered refusal. The sender reads a connection that
+  closes where the reply starts as a refusal with no reason, so the retry runs and the tab opens.
+
 ## 0.14.7
 
 Plugin and MCP server 0.14.7, with VS Code 0.1.39 and JetBrains 0.4.21.

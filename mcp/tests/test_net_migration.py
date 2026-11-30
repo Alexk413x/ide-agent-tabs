@@ -32,9 +32,10 @@ from ide_agent_tabs.net.policy import (
     save_policy,
 )
 from ide_agent_tabs.net.private_files import ensure_private_dir
-from net_support import LOOPBACK, TEST_NETWORK, FakeIngress, RunningListener, cert_of, create_home, device_of, make_root
-from test_net_dispatch import NOW, FakeService, write_presence
-from test_net_join import NEEDS, reset, set_name
+from net_support import LOOPBACK, TEST_NETWORK, FakeIngress, RunningListener, cert_of, create_home, device_of, make_root, set_name
+from outbound_support import START, write_config
+from test_net_dispatch import FakeService, write_presence
+from test_net_join import NEEDS, reset
 
 NAMES = {"a": "alpha", "b": "bravo", "c": "charlie"}
 HOME_NETWORK = "home-network"
@@ -52,10 +53,6 @@ def pin(home: str, other: str, label: str, *, address: str = LOOPBACK, folder: s
     peer = PeerGrant(device, label, address, folders=folders, agents=("claude",), send=("session-1",))
     save_policy(home, Policy((*policy.peers, peer), policy.generation))
     return device
-
-
-def write_config(home: str, **network: Any) -> None:
-    Path(home, "config.json").write_text(json.dumps({"network": network}), encoding="utf-8")
 
 
 def network_section(home: str) -> dict[str, Any]:
@@ -345,7 +342,7 @@ class TwoMachineTest(MigrationCase):
     def serve(self, *names: str) -> None:
         for name in names:
             home = self.homes[name]
-            dispatcher = NetDispatcher(home, FakeService, lambda: NOW, lambda _text: None, alive=lambda _pid: True)  # pyright: ignore[reportArgumentType]
+            dispatcher = NetDispatcher(home, FakeService, lambda: START, lambda _text: None, alive=lambda _pid: True)  # pyright: ignore[reportArgumentType]
             ingress = FakeIngress(home, lambda peer, request, d=dispatcher: d.handle(peer, request))
             self.addCleanup(ingress.close)
             listener = RunningListener(home, ingress.port).start()

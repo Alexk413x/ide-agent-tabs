@@ -208,12 +208,14 @@ fun shellLaunch(
 }
 
 // home is the Agent Tabs folder when the IDE was pointed at another one, so the tab's agent and MCP server use it too.
-private fun launchEnv(agent: AgentLaunch, tabId: String, home: String?): MutableMap<String, String> =
+private fun launchEnv(agent: AgentLaunch, tabId: String, home: String?, script: Path): MutableMap<String, String> =
     agent.env.toMutableMap().apply {
         this[TAB_ID_ENV] = tabId
         this[AGENT_ENV] = agent.agent
         this[COMMAND_ENV] = agent.command
         if (home != null) this[HOME_ENV] = home
+        if (agent.prompt != null) this[PROMPT_ENV] = agent.prompt
+        this[STARTUP_ENV] = script.toString()
     }
 
 // The terminal starts the shell with the IDE's own environment, and a tab can only add or replace variables. An
@@ -238,10 +240,8 @@ fun powerShellLaunch(
     home: String? = null,
     inherited: Map<String, String> = emptyMap(),
 ): ShellLaunch {
-    val env = launchEnv(agent, tabId, home)
+    val env = launchEnv(agent, tabId, home, script)
     if (agent.args.isNotEmpty()) env[ARGS_ENV] = JsonArray().apply { agent.args.forEach(::add) }.toString()
-    if (agent.prompt != null) env[PROMPT_ENV] = agent.prompt
-    env[STARTUP_ENV] = script.toString()
     return ShellLaunch(listOf(shell), env.emptyInheritedReserved(inherited))
 }
 
@@ -254,12 +254,10 @@ fun sourcedLaunch(
     home: String? = null,
     inherited: Map<String, String> = emptyMap(),
 ): ShellLaunch {
-    val env = launchEnv(agent, tabId, home)
+    val env = launchEnv(agent, tabId, home, script)
     if (agent.args.isNotEmpty()) {
         env[ARG_COUNT_ENV] = agent.args.size.toString()
         agent.args.forEachIndexed { i, arg -> env["$ARG_ENV_PREFIX$i"] = arg }
     }
-    if (agent.prompt != null) env[PROMPT_ENV] = agent.prompt
-    env[STARTUP_ENV] = script.toString()
     return ShellLaunch(listOf(shell.path) + shell.flags, env.emptyInheritedReserved(inherited))
 }

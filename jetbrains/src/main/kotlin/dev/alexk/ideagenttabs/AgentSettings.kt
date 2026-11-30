@@ -82,6 +82,8 @@ class AgentSettings(home: Path, private val warn: (String) -> Unit) {
 
     fun setTabRouting(value: TabRouting): Boolean = saveShared("tabRouting", value.value)
 
+    fun setTabHost(value: String): Boolean = saveShared("tabHost", value)
+
     fun setTerminal(value: String): Boolean = saveShared("terminal", value)
 
     fun setShell(value: String): Boolean = saveShared("shell", value)

@@ -41,9 +41,10 @@ from ide_agent_tabs.net.pairing import MemberRef, RemovedRef, private_source
 from ide_agent_tabs.net.peers import remove_peer, save_peer, update_address
 from ide_agent_tabs.net.policy import Hub, Policy, grant_for, load_policy, save_policy
 from ide_agent_tabs.net.store import NetStore
-from net_support import LOOPBACK, FakeIngress, RunningListener, cert_of, create_home, device_of, make_root
-from test_net_dispatch import NOW, FakeService, write_presence
-from test_net_join import HUB_ID, NEEDS, JoinServer, dial, reset, set_name
+from net_support import LOOPBACK, FakeIngress, RunningListener, cert_of, create_home, device_of, make_root, set_name
+from outbound_support import START
+from test_net_dispatch import FakeService, write_presence
+from test_net_join import HUB_ID, NEEDS, JoinServer, dial, reset
 
 KEY = "ab" * 32
 ID_1, ID_2, ID_3, ID_4, ID_5 = (format_digest(bytes([number]) * 32) for number in range(1, 6))
@@ -341,7 +342,7 @@ class RevokeTest(HubCase):
         self.revoke_d(self.mesh())
         for home in (self.b, self.c):
             Path(home, "config.json").write_text(json.dumps({"network": {"network": "lan", "bind": "192.168.1.10"}}))
-            dispatcher = NetDispatcher(home, FakeService, lambda: NOW, lambda _text: None, alive=lambda _pid: True)  # pyright: ignore[reportArgumentType]
+            dispatcher = NetDispatcher(home, FakeService, lambda: START, lambda _text: None, alive=lambda _pid: True)  # pyright: ignore[reportArgumentType]
             request = {"id": "r1", "op": "open", "body": {"agent": "claude", "path": str(Path(home).resolve()), "task": "go"}}
             self.assertEqual(dispatcher.handle(device_of(self.d), request), refused())
             audit = [json.loads(line) for line in Path(home, "net", "audit.jsonl").read_text(encoding="utf-8").splitlines()]
@@ -640,7 +641,7 @@ class LiveTlsTest(HubCase):
             Path(home, "config.json").write_text(json.dumps({"network": {"network": "lan", "bind": "192.168.1.10", "deviceName": "x"}}))
         write_presence(self.b, "local-1", "claude", "idle", "desk")
         save_peer(self.b, device_of(self.a), cert_of(self.a).read_text(encoding="ascii"), LOOPBACK, "alpha", member=True)
-        self.dispatcher = NetDispatcher(self.b, FakeService, lambda: NOW, lambda _text: None, alive=lambda _pid: True)  # pyright: ignore[reportArgumentType]
+        self.dispatcher = NetDispatcher(self.b, FakeService, lambda: START, lambda _text: None, alive=lambda _pid: True)  # pyright: ignore[reportArgumentType]
         self.ingress = FakeIngress(self.b, lambda peer, request: self.dispatcher.handle(peer, request))
         self.addCleanup(self.ingress.close)
         self.running = RunningListener(self.b, self.ingress.port).start()

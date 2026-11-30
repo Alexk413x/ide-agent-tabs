@@ -15,14 +15,11 @@ from typing import Any, cast
 from ide_agent_tabs.shared import bridge, local
 from ide_agent_tabs.shared.bridge import open_endpoint
 from ide_agent_tabs.shared.front import Front
-from ide_agent_tabs.shared.host import Binding, BoundSession
 from ide_agent_tabs.shared.local import LocalListener, open_local
 from ide_agent_tabs.shared.peer import Peer, endpoint_for, read_endpoint
 from ide_agent_tabs.shared.server import SharedServer
-from ide_agent_tabs.shared.socket_owner import current_connection_pid
 from ide_agent_tabs.shared.state import server_dir
-from shared_support import serve
-from store_host import Catalog
+from shared_support import OwnerHost, endpoint_of, serve, unix_socket
 from support import SRC, temp_home
 
 WINDOWS = sys.platform == "win32"
@@ -74,42 +71,6 @@ def pipe_home(test: unittest.TestCase, prefix: str = "iat-local-", transport: st
     return home
 
 
-class _Owner:
-    def __init__(self, host: OwnerHost) -> None:
-        self.host = host
-
-    @property
-    def id(self) -> str:
-        return "s-owner"
-
-    def call(self, name: str, arguments: dict[str, Any], cancel: threading.Event, meta: Mapping[str, Any]) -> dict[str, Any]:
-        self.host.calls += 1
-        return {"content": [{"type": "text", "text": json.dumps({"owner": current_connection_pid()})}]}
-
-    def end(self) -> None:
-        return None
-
-    def release(self) -> None:
-        return None
-
-
-class OwnerHost(Catalog):
-    def __init__(self, home: str) -> None:
-        super().__init__(home)
-        self.calls = 0
-
-    def bind(self, binding: Binding) -> BoundSession:
-        return _Owner(self)
-
-    def close(self) -> None:
-        return None
-
-
-def unix_socket() -> socket.socket:
-    assert sys.platform != "win32"
-    return socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-
-
 def reply_to_a_refused_peer(path: str) -> bytes:
     with unix_socket() as s:
         s.settimeout(10)
@@ -122,13 +83,6 @@ def reply_to_a_refused_peer(path: str) -> bytes:
             raise
         except OSError:
             return b""
-
-
-def endpoint_of(test: unittest.TestCase, home: str, port: int) -> str:
-    found = endpoint_for(home, port)
-    if found is None:
-        test.skipTest("no local endpoint on this platform")
-    return found
 
 
 def front_of(server: SharedServer) -> Front:
@@ -269,7 +223,7 @@ class UnixListenerTest(unittest.TestCase):
         self.addCleanup(listener.close)
         listener.start()
         original = local.unix_peer
-        local.unix_peer = lambda _sock: Peer(os.getpid(), None, None)
+        local.unix_peer = lambda _sock: Peer(os.getpid(), None)
         self.addCleanup(setattr, local, "unix_peer", original)
         self.assertEqual(reply_to_a_refused_peer(self.path), b"")
 
@@ -575,12 +529,11 @@ class PipePoolTest(unittest.TestCase):
         self.addCleanup(child.stdout.close)
         self.addCleanup(child.stdin.close)
         handle = pool._handles[0]
-        self.assertTrue(local._kernel32().ConnectNamedPipe(handle, None) or ctypes_error() == local._ERROR_PIPE_CONNECTED)
+        self.assertTrue(local.kernel32().ConnectNamedPipe(handle, None) or ctypes_error() == local._ERROR_PIPE_CONNECTED)
         self.assertEqual(child.stdout.readline().strip(), "up")
         found = pipe_peer(handle)
         assert found is not None
         self.assertEqual(found.pid, child.pid)
-        self.assertIsNotNone(found.start_ms)
         self.assertIsNotNone(found.start_raw)
 
     def test_an_outside_process_cannot_add_an_instance_to_the_live_pipe(self) -> None:

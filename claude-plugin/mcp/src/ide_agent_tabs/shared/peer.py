@@ -10,7 +10,7 @@ from typing import NamedTuple
 from ..files import read_text_if_exists, remove_file, write_atomically
 from ..jsjson import parse, stringify
 from ..liveness import pid_alive
-from .ancestry import process_start_ms, process_start_raw
+from .ancestry import kernel32, process_start_raw
 from .state import server_dir
 
 ENDPOINT_FILE = "local-{port}.json"
@@ -21,11 +21,11 @@ _LOCAL_PEERCRED = 0x001
 _LOCAL_PEERPID = 0x002
 _XUCRED_SIZE = 76
 _CRED = struct.Struct("iII")
+PIPE_ENDED_ERRORS = (109, 232, 233)
 
 
 class Peer(NamedTuple):
     pid: int
-    start_ms: float | None
     start_raw: int | None = None
 
 
@@ -104,7 +104,7 @@ def unix_peer(sock: socket.socket) -> Peer | None:
         return None
     if uid != os.geteuid() or pid <= 0:
         return None
-    return Peer(pid, process_start_ms(pid), process_start_raw(pid))
+    return Peer(pid, process_start_raw(pid))
 
 
 def pipe_peer(handle: int) -> Peer | None:
@@ -113,13 +113,10 @@ def pipe_peer(handle: int) -> Peer | None:
     import ctypes
     from ctypes import wintypes
 
-    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    k32.GetNamedPipeClientProcessId.argtypes = (wintypes.HANDLE, ctypes.POINTER(wintypes.ULONG))
-    k32.GetNamedPipeClientProcessId.restype = wintypes.BOOL
     pid = wintypes.ULONG()
-    if not k32.GetNamedPipeClientProcessId(handle, ctypes.byref(pid)) or pid.value == 0:
+    if not kernel32().GetNamedPipeClientProcessId(handle, ctypes.byref(pid)) or pid.value == 0:
         return None
-    return Peer(int(pid.value), process_start_ms(int(pid.value)), process_start_raw(int(pid.value)))
+    return Peer(int(pid.value), process_start_raw(int(pid.value)))
 
 
 def still(peer: Peer) -> int | None:

@@ -47,7 +47,6 @@ def encoded(action: str, rule: str = firewall.LISTENER_RULE, program: str = PYTH
 class ConstantsTest(unittest.TestCase):
     def test_the_discovery_rule_covers_the_udp_beacon_port(self) -> None:
         self.assertEqual(firewall.DISCOVERY_PORT, 47831)
-        self.assertEqual(firewall.DISCOVERY_PORTS, (47831,))
         self.assertEqual(firewall.DISCOVERY_RULE, "Agent Tabs LAN discovery")
         self.assertEqual(firewall.LISTENER_PORTS, (47829, 47830))
 

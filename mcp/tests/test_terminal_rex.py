@@ -9,6 +9,7 @@ from unittest import mock
 
 from ide_agent_tabs.processes import RunResult, platform_name
 from ide_agent_tabs.spec import LaunchSpec
+from ide_agent_tabs.terminals import driver as driver_module
 from ide_agent_tabs.terminals import rex
 from ide_agent_tabs.terminals.driver import OpenOptions, TerminalContext
 from ide_agent_tabs.terminals.shell import argv_mode_command, login_shell
@@ -143,13 +144,13 @@ class OpenTest(RexCase):
         def answer(args: list[str]) -> RunResult:
             return RunResult(1, "", "Error: cannot connect to the server") if args[:2] == ["window", "new"] else answers()(args)
 
-        with mock.patch.object(rex, "discard_file", discarded.append), self.assertRaisesRegex(RuntimeError, "Rex isn't running"):
+        with mock.patch.object(driver_module, "discard_file", discarded.append), self.assertRaisesRegex(RuntimeError, "Rex isn't running"):
             rex.Rex(Recorder(answer)).open(self.ctx(), SPEC, "Claude", OpenOptions())
         self.assertEqual(len(discarded), 1)
 
     def test_an_answer_without_a_block_id_is_refused(self) -> None:
         driver, _runner = self.driver(new={"window_id": WINDOW, "block_ids": []})
-        with mock.patch.object(rex, "discard_file", lambda _f: None), self.assertRaises(TypeError):
+        with mock.patch.object(driver_module, "discard_file", lambda _f: None), self.assertRaises(TypeError):
             driver.open(self.ctx(), SPEC, "Claude", OpenOptions())
 
     @POSIX

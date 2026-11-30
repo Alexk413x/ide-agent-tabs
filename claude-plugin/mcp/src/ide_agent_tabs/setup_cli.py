@@ -7,7 +7,7 @@ from typing import Any, Callable, NamedTuple
 
 from .detection import DRIVER_ERRORS, unavailable_reason
 from .editor_clis import path_var_of
-from .files import read_bytes, read_text_if_exists
+from .files import list_dir, read_bytes, read_text_if_exists
 from .home import agent_tabs_home
 from .ide_catalog import find_ide_entry
 from .ide_installs import IdeInstall
@@ -128,12 +128,8 @@ def _install_row(install: IdeInstall, wsl: bool) -> Report:
 
 def running_ides(home: str, is_alive: Callable[[int], bool]) -> list[Report]:
     folder = os.path.join(home, ENDPOINTS_DIR)
-    try:
-        names = sorted(n for n in os.listdir(folder) if n.endswith(".json"))
-    except OSError:
-        return []
     found: list[Report] = []
-    for name in names:
+    for name in sorted(n for n in list_dir(folder) if n.endswith(".json")):
         file = os.path.join(folder, name)
         try:
             parsed = parse_endpoint(read_bytes(file).decode("utf-8", "replace"), file, 0)
@@ -193,6 +189,7 @@ def build_report(deps: SetupDeps) -> Report:
             "terminal": terminal.preferred_terminal,
             "startIde": terminal.start_ide,
             "windowsTerminalProfile": terminal.windows_terminal_profile,
+            "tabHost": terminal.tab_host,
             "tabRouting": terminal.tab_routing,
             "terminalWindow": terminal.terminal_window,
             "warnings": settings.warnings,
@@ -264,7 +261,10 @@ def render_text(report: Report) -> str:
     settings = report["settings"]
     lines += ["", "Settings (config.json)"]
     lines += _table(
-        [(key, _shown(settings[key])) for key in ("terminal", "startIde", "windowsTerminalProfile", "tabRouting", "terminalWindow")]
+        [
+            (key, _shown(settings[key]))
+            for key in ("terminal", "startIde", "windowsTerminalProfile", "tabHost", "tabRouting", "terminalWindow")
+        ]
     )
     lines += [f"  warning: {w}" for w in settings["warnings"]]
     net = report["network"]

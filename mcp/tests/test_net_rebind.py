@@ -4,7 +4,6 @@ import contextlib
 import json
 import os
 import socket
-import threading
 import unittest
 from dataclasses import replace
 from pathlib import Path
@@ -15,7 +14,8 @@ from ide_agent_tabs.net import listener
 from ide_agent_tabs.net.interfaces import InterfaceInfo, private_interfaces
 from ide_agent_tabs.net.listener import Listener, Options, read_listener
 from ide_agent_tabs.net.policy import NetworkConfig
-from net_support import LOOPBACK, TEST_NETWORK, FakeIngress, create_home, make_root, wait_until
+from net_support import LOOPBACK, TEST_NETWORK, FakeIngress, ListenerThread, create_home, make_root
+from support import wait_until
 from test_net_join import NEEDS
 
 ALIAS = "localhost"
@@ -39,7 +39,7 @@ class Machine:
         return self.networks.get(address, TEST_NETWORK)
 
 
-class Running:
+class Running(ListenerThread):
     def __init__(
         self,
         test: unittest.TestCase,
@@ -51,39 +51,22 @@ class Running:
         wait_s: float = 30.0,
         injected: bool = True,
     ) -> None:
-        self.home = home
-        self.ready = threading.Event()
-        self.code: int | None = None
-        self.options = Options(
-            config=NetworkConfig(network="lan", bind=bind, port=0, allowed_networks=(TEST_NETWORK,)) if injected else None,
-            bind_check=lambda _address: True,
-            network_check=lambda _bind: False,
-            network_id=machine.network_id,
-            join_port=0,
-            join_source_ok=lambda _address: True,
-            server_port=ingress_port,
-            ready=lambda _port: self.ready.set(),
-            address_present=machine.present,
-            candidates=lambda: list(machine.candidates),
-            rebind_wait_s=wait_s,
+        super().__init__(
+            home,
+            Options(
+                config=NetworkConfig(network="lan", bind=bind, port=0, allowed_networks=(TEST_NETWORK,)) if injected else None,
+                bind_check=lambda _address: True,
+                network_check=lambda _bind: False,
+                network_id=machine.network_id,
+                join_port=0,
+                join_source_ok=lambda _address: True,
+                server_port=ingress_port,
+                address_present=machine.present,
+                candidates=lambda: list(machine.candidates),
+                rebind_wait_s=wait_s,
+            ),
         )
-        self.listener = Listener(home, self.options)
-        self.thread = threading.Thread(target=self._run, daemon=True)
-        self.thread.start()
-        test.addCleanup(self.stop)
-        assert self.ready.wait(20), "the listener did not start"
-
-    def _run(self) -> None:
-        self.code = self.listener.run()
-        self.ready.set()
-
-    def stop(self) -> None:
-        self.options.stop.set()
-        self.thread.join(10)
-
-    def log(self) -> str:
-        path = listener.log_file(self.home)
-        return Path(path).read_text(encoding="utf-8") if os.path.exists(path) else ""
+        self.start(test, must_run=False)
 
     def saved_bind(self) -> Any:
         return json.loads(Path(self.home, "config.json").read_text(encoding="utf-8"))["network"].get("bind")

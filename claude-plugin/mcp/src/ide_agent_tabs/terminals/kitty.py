@@ -7,14 +7,13 @@ import re
 from collections.abc import Mapping
 from typing import NamedTuple, Union
 
-from ..clock import now_ms
-from ..files import discard_file, write_new_private_file
+from ..files import write_new_private_file
 from ..installed import find_on_path
 from ..jsjson import is_number, number, parse
 from ..processes import platform_name, run, terminal_environment
 from ..spec import LaunchSpec, check_posix_env_names, posix_spec
-from .driver import Capabilities, OpenOptions, TerminalContext, TerminalDriver, TerminalTab, caps
-from .processes import GUI_SETTLE_MS, find_executable, hang_up, pid_tabs_alive, start_detached
+from .driver import Capabilities, OpenOptions, TerminalContext, TerminalDriver, TerminalTab, caps, discard_on_error, new_tab
+from .processes import GUI_SETTLE_MS, find_executable, hang_up, pid_tabs_alive, require, start_detached
 from .shell import ENTER_DELAY_MS, check_argv_paths, check_input_line, launcher_name, login_shell, sleep_ms, surface_argv, tab_title
 from .window_memory import RememberedWindow, read_window, remember_window
 
@@ -252,9 +251,7 @@ def _reachable_socket(kitten: str, env: Mapping[str, str]) -> str | None:
 
 
 def _tools(ctx: TerminalContext) -> tuple[str, str]:
-    exe = _find_kitty(ctx)
-    if not exe:
-        raise RuntimeError("kitty was not found")
+    exe = require(_find_kitty(ctx), "kitty")
     return exe, _find_kitten(exe, ctx.path_var)
 
 
@@ -273,9 +270,7 @@ class Kitty(TerminalDriver):
     def available(self, ctx: TerminalContext) -> bool:
         return platform_name() in ("darwin", "linux") and _find_kitty(ctx) is not None
 
-    def unavailable_reason(self, ctx: TerminalContext) -> str | None:
-        if self.available(ctx):
-            return None
+    def missing(self, ctx: TerminalContext) -> str:
         if platform_name() not in ("darwin", "linux"):
             return "kitty runs on macOS and Linux only"
         return "kitty was not found on PATH; install it from sw.kovidgoyal.net/kitty"
@@ -290,7 +285,6 @@ class Kitty(TerminalDriver):
         argv = surface_argv(shell)
         env = terminal_environment(ctx.env)
         address = _reachable_socket(kitten, ctx.env)
-        base: TerminalTab = {"id": spec.id, "terminal": KITTY, "agent": spec.agent, "path": spec.cwd}
 
         if address:
             target = _kitty_place(kitten, address, ctx.home, options)
@@ -298,28 +292,22 @@ class Kitty(TerminalDriver):
                 target.address, spec.cwd, title, launcher, spec_file, argv, target.place, options.focus if options is not None else None
             )
             write_new_private_file(spec_file, posix_spec(spec))
-            try:
+            with discard_on_error(spec_file):
                 result = run(kitten, args, env=env, timeout=30)
                 if result.code != 0:
                     raise RuntimeError(f"kitten @ launch failed: {result.stderr.strip()}")
                 window_id = parse_kitty_window_id(result.stdout)
-            except BaseException:
-                discard_file(spec_file)
-                raise
             if isinstance(target.place, OsWindow):
                 with contextlib.suppress(OSError, TimeoutError, ValueError, TypeError):
                     _remember_os_window(kitten, ctx.home, target.address, window_id)
-            return {**base, "createdAt": now_ms(), "terminalId": window_id, "socket": target.address}
+            return new_tab(KITTY, spec, terminalId=window_id, socket=target.address)
 
         pid_file = os.path.join(folder, f"{spec.id}.pid")
         args = kitty_spawn_args(spec.cwd, argv)
         write_new_private_file(spec_file, posix_spec(spec.with_pid_file(pid_file)))
-        try:
+        with discard_on_error(spec_file):
             start_detached(exe, args, {**env, "IDE_AGENT_TABS_LAUNCHER": launcher, "IDE_AGENT_TABS_SPEC": spec_file}, GUI_SETTLE_MS)
-        except BaseException:
-            discard_file(spec_file)
-            raise
-        return {**base, "createdAt": now_ms(), "pidFile": pid_file}
+        return new_tab(KITTY, spec, pidFile=pid_file)
 
     def alive(self, ctx: TerminalContext, tabs: list[TerminalTab]) -> set[str]:
         alive = pid_tabs_alive([t for t in tabs if t.get("pidFile")])

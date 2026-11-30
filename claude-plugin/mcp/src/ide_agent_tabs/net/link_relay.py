@@ -25,7 +25,7 @@ BYE_TIMEOUT_MS = 2_000
 RETRY_S = 1.0
 GIVE_UP_S = 60.0
 
-Post = Callable[[str, Mapping[str, Any], float], "dict[str, Any] | None"]
+Post = Callable[[Mapping[str, Any], float], "dict[str, Any] | None"]
 
 
 def _server_launcher() -> str:
@@ -50,7 +50,7 @@ class HostServer:
         found = probe(self.port)
         return verified_token(self.home, self.port, found)
 
-    def post(self, _path: str, payload: Mapping[str, Any], timeout_ms: float) -> dict[str, Any] | None:
+    def post(self, payload: Mapping[str, Any], timeout_ms: float) -> dict[str, Any] | None:
         with self._lock:
             token = self._token
         if token is None:
@@ -105,9 +105,12 @@ class Relay:
             except (OSError, ValueError):
                 self._stop.set()
 
-    def _hello(self) -> bool:
+    def _send_hello(self) -> dict[str, Any] | None:
         payload = {"op": "hello", "guest": self.guest, "session": self.session, "version": self.version, "link": LINK_VERSION}
-        reply = self._post(LINK_PATH, payload, CALL_TIMEOUT_MS)
+        return self._post(payload, CALL_TIMEOUT_MS)
+
+    def _hello(self) -> bool:
+        reply = self._send_hello()
         if reply is None:
             self._write({"t": "error", "reason": "the Agent Tabs server on the Windows host did not answer"})
             return False
@@ -122,9 +125,7 @@ class Relay:
     def _poll(self) -> None:
         failing_since: float | None = None
         while not self._stop.is_set():
-            reply = self._post(
-                LINK_PATH, {"op": "poll", "guest": self.guest, "session": self.session, "wait": POLL_WAIT_S}, POLL_TIMEOUT_MS
-            )
+            reply = self._post({"op": "poll", "guest": self.guest, "session": self.session, "wait": POLL_WAIT_S}, POLL_TIMEOUT_MS)
             requests = None if reply is None else reply.get("requests")
             if reply is not None and reply.get("gone") is True:
                 break
@@ -135,7 +136,7 @@ class Relay:
                 if now - failing_since > GIVE_UP_S:
                     break
                 self._sleep(RETRY_S)
-                self._hello_quietly()
+                self._send_hello()
                 continue
             failing_since = None
             for item in requests:  # pyright: ignore[reportUnknownVariableType]
@@ -146,21 +147,17 @@ class Relay:
         # and start a new relay.
         self._end(0)
 
-    def _hello_quietly(self) -> None:
-        payload = {"op": "hello", "guest": self.guest, "session": self.session, "version": self.version, "link": LINK_VERSION}
-        self._post(LINK_PATH, payload, CALL_TIMEOUT_MS)
-
     def _call(self, message: Mapping[str, Any]) -> None:
         args = message.get("args")
         payload = {**(args if isinstance(args, dict) else {}), "op": message.get("op"), "guest": self.guest, "session": self.session}
-        reply = self._post(LINK_PATH, payload, CALL_TIMEOUT_MS)
+        reply = self._post(payload, CALL_TIMEOUT_MS)
         self._write(
             {"t": "res", "id": message.get("id"), "body": reply if reply is not None else {"error": "the Windows host did not answer"}}
         )
 
     def _answer(self, message: Mapping[str, Any]) -> None:
         payload = {"op": "reply", "guest": self.guest, "session": self.session, "id": message.get("id"), "reply": message.get("reply")}
-        self._post(LINK_PATH, payload, CALL_TIMEOUT_MS)
+        self._post(payload, CALL_TIMEOUT_MS)
 
     def run(self) -> int:
         if not self._hello():
@@ -180,7 +177,7 @@ class Relay:
             if target is not None:
                 threading.Thread(target=target, args=(message,), name="agent-tabs-wsl-relay-call", daemon=True).start()
         self._stop.set()
-        self._post(LINK_PATH, {"op": "bye", "guest": self.guest, "session": self.session}, BYE_TIMEOUT_MS)
+        self._post({"op": "bye", "guest": self.guest, "session": self.session}, BYE_TIMEOUT_MS)
         return 0
 
 

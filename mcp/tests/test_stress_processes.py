@@ -4,10 +4,9 @@ import os
 import sys
 import time
 import unittest
-from typing import Any
 
 from ide_agent_tabs.messaging import db, store
-from support import Worker, percentile, py_worker, start_together, temp_home
+from support import percentile, py_worker, start_together, temp_home
 
 # The limits the shared server must meet while other processes write to the same store.
 BURST_SEND_MS = 600
@@ -22,14 +21,13 @@ def report(label: str, values: list[float]) -> None:
 
 
 class ProcessStressTest(unittest.TestCase):
-    def worker(self, mode: str, args: dict[str, Any]) -> Worker:
-        return py_worker(self, mode, args)
-
     def test_12_processes_messaging_each_other_lose_nothing_and_read_nothing_twice(self) -> None:
         home = temp_home(self, "iat-stress-")
         ids = [f"p-{i:02d}" for i in range(12)]
         workers = [
-            self.worker("mesh", {"home": home, "me": me, "peers": [ids[(i + 1 + k) % 12] for k in range(11)], "count": 15, "expected": 15})
+            py_worker(
+                self, "mesh", {"home": home, "me": me, "peers": [ids[(i + 1 + k) % 12] for k in range(11)], "count": 15, "expected": 15}
+            )
             for i, me in enumerate(ids)
         ]
         start_together(workers)
@@ -48,9 +46,10 @@ class ProcessStressTest(unittest.TestCase):
     def test_six_readers_of_one_mailbox_take_disjoint_messages(self) -> None:
         home = temp_home(self, "iat-stress-")
         stop = os.path.join(home, "stop")
-        readers = [self.worker("readLoop", {"home": home, "target": "tab-t", "stop": stop}) for _ in range(6)]
+        readers = [py_worker(self, "readLoop", {"home": home, "target": "tab-t", "stop": stop}) for _ in range(6)]
         senders = [
-            self.worker(
+            py_worker(
+                self,
                 "send",
                 {"home": home, "from": sender, "targets": ["tab-t"], "texts": [f"{sender} {k}" for k in range(store.MAX_SENT_PER_MINUTE)]},
             )
@@ -68,8 +67,10 @@ class ProcessStressTest(unittest.TestCase):
     def test_the_rate_limit_holds_across_two_processes_sending_as_one_session(self) -> None:
         home = temp_home(self, "iat-stress-")
         workers = [
-            self.worker(
-                "send", {"home": home, "from": "tab-a", "targets": ["tab-b", "tab-c", "tab-d"], "texts": [f"{p} {k}" for k in range(15)]}
+            py_worker(
+                self,
+                "send",
+                {"home": home, "from": "tab-a", "targets": ["tab-b", "tab-c", "tab-d"], "texts": [f"{p} {k}" for k in range(15)]},
             )
             for p in "ab"
         ]
@@ -81,7 +82,7 @@ class ProcessStressTest(unittest.TestCase):
     def test_four_processes_sending_the_same_text_store_it_once(self) -> None:
         home = temp_home(self, "iat-stress-")
         workers = [
-            self.worker("send", {"home": home, "from": "tab-a", "targets": ["tab-b"], "texts": ["the same request"]}) for _ in range(4)
+            py_worker(self, "send", {"home": home, "from": "tab-a", "targets": ["tab-b"], "texts": ["the same request"]}) for _ in range(4)
         ]
         start_together(workers)
         results = [r for w in workers for r in w.result()["results"]]
@@ -92,7 +93,7 @@ class ProcessStressTest(unittest.TestCase):
     def test_60_sends_from_six_processes_stop_at_the_unread_cap(self) -> None:
         home = temp_home(self, "iat-stress-")
         workers = [
-            self.worker("send", {"home": home, "from": f"tab-s{i}", "targets": ["tab-b"], "texts": [f"{i}.{k}" for k in range(10)]})
+            py_worker(self, "send", {"home": home, "from": f"tab-s{i}", "targets": ["tab-b"], "texts": [f"{i}.{k}" for k in range(10)]})
             for i in range(6)
         ]
         start_together(workers)
@@ -139,7 +140,7 @@ class ProcessStressTest(unittest.TestCase):
 
     def test_eight_processes_opening_a_fresh_home_migrate_it_once(self) -> None:
         home = temp_home(self, "iat-stress-")
-        workers = [self.worker("open", {"home": home}) for _ in range(8)]
+        workers = [py_worker(self, "openStore", {"home": home}) for _ in range(8)]
         start_together(workers)
         self.assertEqual([w.result()["version"] for w in workers], [db.SCHEMA_VERSION] * 8)
         store.send_message(home, {"from": {"id": "tab-a", "agent": "codex", "path": "/"}, "to": "tab-b", "text": "works"})
@@ -150,7 +151,8 @@ class ProcessStressTest(unittest.TestCase):
         sessions = [f"sh-{i:02d}" for i in range(32)]
         internal = 5
         external = [
-            self.worker(
+            py_worker(
+                self,
                 "send",
                 {
                     "home": home,

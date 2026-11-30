@@ -11,14 +11,14 @@ from collections.abc import Mapping
 from typing import Callable, NamedTuple, Union
 
 from ..clock import now_ms
-from ..files import discard_file, write_new_private_file
+from ..files import write_new_private_file
 from ..jsjson import MAX_SAFE_INTEGER, is_number, number, parse
 from ..liveness import pid_alive
 from ..processes import RunResult, platform_name, run, terminal_environment
 from ..spec import LaunchSpec, check_posix_env_names, posix_spec, power_shell_spec
-from .driver import OpenOptions, TerminalContext, TerminalDriver, TerminalTab, caps
+from .driver import OpenOptions, TerminalContext, TerminalDriver, TerminalTab, caps, discard_on_error, new_tab
 from .powershell import default_power_shell
-from .processes import GUI_SETTLE_MS, STARTUP_GRACE_MS, find_executable, start_detached
+from .processes import GUI_SETTLE_MS, STARTUP_GRACE_MS, find_executable, require, start_detached
 from .shell import ENTER_DELAY_MS, argv_mode_command, check_argv_paths, check_input_line, launcher_name, login_shell, sleep_ms
 from .window_memory import RememberedWindow, read_window, remember_window
 from .windows_terminal import LAUNCHER_PS1, power_shell_argv
@@ -280,10 +280,7 @@ def _remember_pane_window(exe: str, home: str, env: Mapping[str, str], pane: Pan
 
 
 def _wezterm_path(ctx: TerminalContext) -> str:
-    exe = _find_wezterm(ctx)
-    if not exe:
-        raise RuntimeError("wezterm was not found")
-    return exe
+    return require(_find_wezterm(ctx), "wezterm")
 
 
 class Wezterm(TerminalDriver):
@@ -295,8 +292,8 @@ class Wezterm(TerminalDriver):
     def available(self, ctx: TerminalContext) -> bool:
         return _find_wezterm(ctx) is not None
 
-    def unavailable_reason(self, ctx: TerminalContext) -> str | None:
-        return None if self.available(ctx) else "WezTerm was not found on PATH; install it from wezterm.org"
+    def missing(self, ctx: TerminalContext) -> str:
+        return "WezTerm was not found on PATH; install it from wezterm.org"
 
     def open(self, ctx: TerminalContext, spec: LaunchSpec, title: str, options: OpenOptions | None = None) -> TerminalTab:
         exe = _wezterm_path(ctx)
@@ -309,7 +306,7 @@ class Wezterm(TerminalDriver):
         write_new_private_file(spec_file, power_shell_spec(spec) if windows else posix_spec(spec))
         pane: Pane | None = None
         used: WeztermTarget | None = None
-        try:
+        with discard_on_error(spec_file):
             for target, args in targets:
                 used = target
                 if target.socket:
@@ -318,13 +315,10 @@ class Wezterm(TerminalDriver):
                     pane = _spawn_in_gui(exe, args, env) or _start_gui(exe, start_args, env)
                 if pane is not None:
                     break
-        except BaseException:
-            discard_file(spec_file)
-            raise
         if used is not None and used.remember and pane is not None:
             with contextlib.suppress(OSError, TimeoutError, ValueError, TypeError, RuntimeError):
                 _remember_pane_window(exe, ctx.home, env, pane)
-        tab: TerminalTab = {"id": spec.id, "terminal": WEZTERM, "agent": spec.agent, "path": spec.cwd, "createdAt": now_ms()}
+        tab = new_tab(WEZTERM, spec)
         if pane is not None and pane.pane_id is not None:
             tab["terminalId"] = pane.pane_id
             tab["socket"] = pane.socket

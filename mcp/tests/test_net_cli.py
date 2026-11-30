@@ -28,7 +28,7 @@ from ide_agent_tabs.net.pairing import Limits
 from ide_agent_tabs.net.policy import PeerGrant, Policy, load_policy, policy_path, save_policy
 from ide_agent_tabs.net.private_files import check_private
 from ide_agent_tabs.net.store import NetStore, db_path
-from net_support import HAS_OPENSSL, OPENSSL, cert_of, create_home, device_of, make_root, reset_peers
+from net_support import HAS_OPENSSL, OPENSSL, HomesCase, cert_of, device_of, make_root, reset_peers
 
 NEEDS = unittest.skipUnless(HAS_OPENSSL and tls.runtime_problem() is None, "needs an openssl and a TLS 1.3 Python")
 
@@ -170,16 +170,7 @@ def trust_args(cert: Path, identity: str, address: str = "192.168.1.20", label: 
 
 
 @NEEDS
-class CliTestCase(unittest.TestCase):
-    a: str
-    b: str
-    c: str
-
-    @classmethod
-    def setUpClass(cls) -> None:
-        root = make_root(cls)
-        cls.a, cls.b, cls.c = (create_home(root, name) for name in ("a", "b", "c"))
-
+class CliTestCase(HomesCase):
     def setUp(self) -> None:
         reset_peers(self.a)
         for name in ("config.json",):

@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import json
 import os
 import re
 import sqlite3
@@ -14,7 +13,7 @@ from ..clock import now_ms as current_ms
 from ..jsjson import trim, utf16_len
 from ..liveness import pid_alive
 from ..messaging.db import MailError
-from ..messaging.sessions import read_presence
+from ..messaging.sessions import SESSION_ID, SESSIONS_DIR, Presence, live_session, read_presence
 from ..messaging.store import MAX_TEXT_CHARS, check_message_id, log_native
 from . import link, wire
 from .link_host import is_link_peer
@@ -49,10 +48,6 @@ OPEN_REFUSED_FIELDS = ("args", "env", "ide", "via", "focus", "newWindow")
 
 _TARGET = re.compile(r"([A-Za-z0-9][A-Za-z0-9._-]{0,127})@([a-z0-9-]{1,32})")
 _NAMED_TARGET = re.compile(r"(.{1,160})@([a-z0-9-]{1,32})", re.DOTALL)
-_REMOTE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
-_LABEL = re.compile(r"[a-z0-9-]{1,32}")
-_MESSAGE_ID = re.compile(r"m-[0-9a-f]{16}")
-_TAB_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
 _SHELL_UNSAFE = frozenset("\"'`$;|&<>%")
 
 
@@ -187,13 +182,8 @@ class Outbound:
             return False
 
     def _remote_id(self, peer: PeerGrant, named: str) -> str:
-        sessions: list[wire.RemoteSession] = []
-        cached = self._db().get_inventory(peer.device_id)
-        if cached is not None:
-            try:
-                sessions = wire.parse_inventory(json.loads(cached[0]))
-            except (ValueError, wire.WireError):
-                sessions = []
+        cached = self._db().inventory(peer.device_id)
+        sessions = [] if cached is None else cached[0]
         if any(session.id == named for session in sessions):
             return named
         matches = [session.id for session in sessions if named in (session.name, wire.escape_display(session.name))]
@@ -201,7 +191,7 @@ class Outbound:
             return matches[0]
         if len(matches) > 1:
             raise OutboundError(f"{len(matches)} sessions on {peer.label} are named {named}; use an id from list_sessions")
-        if _REMOTE_ID.fullmatch(named) is None:
+        if SESSION_ID.fullmatch(named) is None:
             raise OutboundError(f"no session on {peer.label} is named {named}; use a name or an id from list_sessions")
         return named
 
@@ -219,15 +209,8 @@ class Outbound:
 
     def _sender(self, session: str) -> dict[str, str]:
         from ..messaging.messaging import session_names
-        from ..messaging.sessions import SESSIONS_DIR, is_session_id, live_session
 
-        try:
-            files = sorted(n[:-5] for n in os.listdir(os.path.join(self.home, SESSIONS_DIR)) if n.endswith(".json"))
-        except OSError:
-            files = []
-        now = self._now()
-        live = [p for p in (live_session(self.home, f, self._alive, now) for f in files if is_session_id(f)) if p is not None]
-        name = session_names(live).get(session)
+        name = session_names(live_presences(self.home, self._alive, self._now())).get(session)
         return {"id": session} if name is None else {"id": session, "name": wire.clean_name(name)}
 
     def _reply(self, peer: PeerGrant, op: str, body: Mapping[str, Any], timeout: float) -> dict[str, Any]:
@@ -282,7 +265,7 @@ class Outbound:
             # A peer on 0.14.3 or earlier refuses a send body that names its sender, and every refusal looks alike to the sender,
             # so a refused send goes once more in the older form. A refusal never delivers, so this can't send twice.
             reply = self._call(peer, "send", body, SEND_TIMEOUT_S)
-        message_id = _field(reply, "id", _MESSAGE_ID)
+        message_id = _field(reply, "id", wire.MESSAGE_ID)
         result: dict[str, Any] = {"id": message_id, "delivery": "remote"}
         presence = read_presence(self.home, caller.session)
         if not self._record_sent(sender, presence, f"{remote}@{label}", text, message_id):
@@ -318,7 +301,7 @@ class Outbound:
 
     def open(self, caller: Caller, given: Mapping[str, Any]) -> dict[str, Any]:
         label = given.get("host")
-        if not isinstance(label, str) or _LABEL.fullmatch(label) is None:
+        if not isinstance(label, str) or ALIAS.fullmatch(label) is None:
             raise OutboundError("host must be a peer label")
         for key in OPEN_REFUSED_FIELDS:
             if given.get(key):
@@ -347,12 +330,29 @@ class Outbound:
         if reply.get("ok") is not True:
             if reply.get("reason") is not None:
                 raise OutboundError(_refusal_text(peer, reply, body))
-            # A peer on 0.14.6 or earlier refuses an open body that names its sender, with no reason. A refusal with a
-            # reason comes from a peer that read the body, so only a refusal without one goes again in the older form.
+            # A peer on 0.14.6 or earlier drops an open body that names its sender, which the client reports as a
+            # refusal with no reason. A refusal with a reason comes from a peer that read the body, so only a refusal
+            # without one goes again in the older form.
             reply = self._call(peer, "open", body, OPEN_TIMEOUT_S)
-        tab = _field(reply, "tab", _TAB_ID)
+        tab = _field(reply, "tab", SESSION_ID)
         self._nudge_poller(peer)
         return {"remote": label, "tab": tab}
+
+    def close_tab(self, caller: Caller, given: Mapping[str, Any]) -> dict[str, Any]:
+        label = given.get("host")
+        if not isinstance(label, str) or ALIAS.fullmatch(label) is None:
+            raise OutboundError("host must be a peer label")
+        if given.get("closeWindow"):
+            raise OutboundError("closeWindow can't be set when host is given; the peer closes its own windows")
+        tab = given.get("id")
+        if not isinstance(tab, str) or SESSION_ID.fullmatch(tab) is None:
+            raise OutboundError("id must be the peer's tab id when host is given")
+        self._admit(caller)
+        peer = self._peer(label)
+        self._take_slot(caller.session)
+        self._call(peer, "close", {"tab": tab}, SEND_TIMEOUT_S)
+        self._nudge_poller(peer)
+        return {"id": tab, "remote": label, "closed": True}
 
     def start_listener(self, caller: Caller) -> dict[str, Any]:
         config, _ = load_network_config(self.home)
@@ -404,19 +404,22 @@ class Outbound:
         store = self._db()
         rows: list[dict[str, Any]] = []
         for peer in peers:
-            cached = store.get_inventory(peer.device_id)
+            cached = store.inventory(peer.device_id)
             if cached is None:
                 continue
-            try:
-                inventory = json.loads(cached[0])
-                sessions = wire.parse_inventory(inventory)
-                folders = wire.parse_inventory_folders(inventory)
-            except (ValueError, wire.WireError):
-                continue
-            age = max(0, now - cached[1])
+            sessions, folders, fetched_ms = cached
+            age = max(0, now - fetched_ms)
             offline = age > OFFLINE_AFTER_MS or poller.is_failed(self.home, peer.device_id)
             rows.extend(_row(peer.label, s, age, offline, folders) for s in sessions)
         return rows
+
+
+def live_presences(home: str, alive: Callable[[int], bool], now: float) -> list[Presence]:
+    try:
+        files = sorted(n for n in os.listdir(os.path.join(home, SESSIONS_DIR)) if n.endswith(".json"))
+    except OSError:
+        files = []
+    return [p for p in (live_session(home, n[:-5], alive, now) for n in files) if p is not None]
 
 
 def _refusal_text(peer: PeerGrant, reply: Mapping[str, Any], body: Mapping[str, Any]) -> str:
@@ -505,6 +508,9 @@ class SessionNet:
 
     def open(self, given: Mapping[str, Any]) -> dict[str, Any]:
         return self.outbound.open(self._caller(), given)
+
+    def close_tab(self, given: Mapping[str, Any]) -> dict[str, Any]:
+        return self.outbound.close_tab(self._caller(), given)
 
     def start_listener(self) -> dict[str, Any]:
         return self.outbound.start_listener(self._caller())

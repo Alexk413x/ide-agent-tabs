@@ -66,19 +66,6 @@ def is_elevated(
     return (euid or _euid)() == 0
 
 
-def unelevated_token_available(
-    platform: str | None = None,
-    enable_lua: Callable[[], int | None] = _enable_lua,
-    user_sid: Callable[[], str] = _user_sid,
-) -> bool:
-    if (platform or sys.platform) != "win32":
-        return True
-    # A missing value counts as UAC on: Windows ships with EnableLUA set, and only an explicit 0 turns it off.
-    if enable_lua() == 0:
-        return False
-    return user_sid().rsplit("-", 1)[-1] != _BUILTIN_ADMINISTRATOR_RID
-
-
 def unsupported_reason(
     platform: str | None = None,
     enable_lua: Callable[[], int | None] = _enable_lua,
@@ -86,6 +73,7 @@ def unsupported_reason(
 ) -> str | None:
     if (platform or sys.platform) != "win32":
         return None
+    # A missing value counts as UAC on: Windows ships with EnableLUA set, and only an explicit 0 turns it off.
     if enable_lua() == 0:
         return (
             "User Account Control is off on this computer, so Windows can't give this account an unelevated token. "

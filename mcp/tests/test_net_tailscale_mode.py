@@ -32,12 +32,13 @@ from ide_agent_tabs.net.policy import Hub, NetworkConfig, PeerGrant, Policy, gra
 from ide_agent_tabs.net.tailscale import OwnDevice, TailscaleClient, TailscaleDiscovery, TailscaleError
 from ide_agent_tabs.net.transport import LanTransport, TailscaleTransport, command_transport, transport_for
 from ide_agent_tabs.net.tsmembers import TailscaleMembers
-from net_support import OPENSSL, FakeIngress, create_home, device_of, make_root, reset_peers, trust_peer, wait_until
+from net_support import OPENSSL, FakeIngress, HomesCase, ListenerThread, device_of, make_root, reset_peers, trust_peer
+from support import wait_until
 from test_net_beacon import HUB_ID, KEY
 from test_net_beaconsvc import Script, address_of, inline, settings
 from test_net_cli import NEEDS, CliTestCase, Harness
 from test_net_hub_cli import HubCliCase
-from test_net_join import FAST, make_hub, reset, set_name
+from test_net_join import FAST, make_hub, reset
 from test_net_tailscale import BINARY, IP4, ME, OTHER, PEER_IP, SELF, SELF_IP, STATUS, FakeRunner, node, status_text, whois_key, whois_text
 
 LOOPBACK = "127.0.0.1"
@@ -56,9 +57,6 @@ class FakeTransport:
 
     def allows_bind(self, address: str) -> bool:
         return address == LOOPBACK
-
-    def bind_address(self, config: NetworkConfig) -> str | None:
-        return config.bind
 
     def candidates(self, addresses: Any, describe: Any) -> list[InterfaceInfo]:
         return []
@@ -424,16 +422,9 @@ class TailscaleJoinServer:
 
 
 @NEEDS
-class TransportMismatchTest(unittest.TestCase):
-    a: str
-    b: str
-
-    @classmethod
-    def setUpClass(cls) -> None:
-        root = make_root(cls)
-        cls.a, cls.b = (create_home(root, name) for name in ("a", "b"))
-        for home, name in ((cls.a, "alpha"), (cls.b, "bravo")):
-            set_name(home, name)
+class TransportMismatchTest(HomesCase):
+    home_names = ("a", "b")
+    named = True
 
     def setUp(self) -> None:
         reset(self.a)
@@ -513,16 +504,9 @@ class TransportMismatchTest(unittest.TestCase):
 
 
 @NEEDS
-class TailscaleListenerTest(unittest.TestCase):
-    a: str
-    b: str
-
-    @classmethod
-    def setUpClass(cls) -> None:
-        root = make_root(cls)
-        cls.a, cls.b = (create_home(root, name) for name in ("a", "b"))
-        for home, name in ((cls.a, "alpha"), (cls.b, "bravo")):
-            set_name(home, name)
+class TailscaleListenerTest(HomesCase):
+    home_names = ("a", "b")
+    named = True
 
     def setUp(self) -> None:
         reset(self.a)
@@ -542,8 +526,6 @@ class TailscaleListenerTest(unittest.TestCase):
         self.ticks: list[Callable[[], None]] = []
 
     def start(self, **changes: Any) -> tuple[Listener, Options, int]:
-        ready = threading.Event()
-        ports: list[int] = []
         options = Options(
             config=NetworkConfig(network="tailscale", bind=LOOPBACK, port=0, discoverable=changes.pop("discoverable", False)),
             transport=self.fake,
@@ -553,24 +535,12 @@ class TailscaleListenerTest(unittest.TestCase):
             join_source_ok=lambda _address: True,
             notice=lambda _text: None,
             server_port=self.ingress.port,
-            ready=lambda port: self.note_ready(ports, port, ready),
             beacons=settings(self.script, InterfaceInfo("loopback", "127.0.0.9", 8, "127.0.0.0/8", "Private", True)),
             members=TailscaleMembers(self.a, list, lambda _text: None, spawn=self.ticks.append),
             **changes,
         )
-        instance = Listener(self.a, options)
-        code: list[int] = []
-        thread = threading.Thread(target=lambda: (code.append(instance.run()), ready.set()), daemon=True)
-        thread.start()
-        self.addCleanup(lambda: (options.stop.set(), thread.join(10)))
-        self.assertTrue(ready.wait(20))
-        self.assertEqual(code, [], "the listener stopped")
-        return instance, options, ports[0]
-
-    @staticmethod
-    def note_ready(ports: list[int], port: int, ready: threading.Event) -> None:
-        ports.append(port)
-        ready.set()
+        running = ListenerThread(self.a, options).start(self)
+        return running.listener, options, running.port
 
     def request(self, port: int) -> dict[str, Any]:
         return send_request(self.b, self.a_id, "inventory", {}, timeout=5, port=port)

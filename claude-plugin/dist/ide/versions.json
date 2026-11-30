@@ -1,8 +1,8 @@
 {
-  "vscode": "0.1.39",
-  "jetbrains": "0.4.21",
+  "vscode": "0.1.40",
+  "jetbrains": "0.4.22",
   "sources": {
-    "vscode": "dfcd127f0eeb40eb4e08ce8589d88a68b824516a4464a62425ed029ba9b1ccd4",
-    "jetbrains": "1fdf91a2c3ad23f600493ca6034a32dec9a57dfdeea6cc14c2bfac8d0cbe5e89"
+    "vscode": "67fb71ff0219860699b75b30e9fa56b1288923a44cc5ee8e690c8373aff69e40",
+    "jetbrains": "796ae87e9de1ee3202328b7d4aecbccd009f4edc805fcdb467a0db09f6d60daf"
   }
 }

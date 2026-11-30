@@ -6,21 +6,21 @@ import dataclasses
 import hashlib
 import json
 import os
-import shutil
 import socket
 import ssl
 import tempfile
 import threading
 import time
 import unittest
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 from unittest import mock
 
 from ide_agent_tabs.net import pairing, tls, wire
 from ide_agent_tabs.net.identity import device_id, format_digest
-from net_support import lock_recorded, wait_until
+from net_support import captured_frames, lock_recorded, make_root
+from support import wait_until
 from test_net_tls import OPENSSL, Identity, make_identity
 
 NOW = 1_700_000_000
@@ -201,8 +201,7 @@ Y = "192.168.1.10"
 
 class LimitsTest(unittest.TestCase):
     def setUp(self) -> None:
-        self.home = tempfile.mkdtemp(prefix="iat-pair-")
-        self.addCleanup(shutil.rmtree, self.home, True)
+        self.home = make_root(self, "iat-pair-")
         self.now = [float(NOW)]
 
     @property
@@ -390,8 +389,7 @@ class Machine:
     def __init__(self, test: unittest.TestCase, identity: pairing.PairIdentity, side: Side) -> None:
         self.identity = identity
         self.side = side
-        self.home = tempfile.mkdtemp(prefix="iat-pair-")
-        test.addCleanup(shutil.rmtree, self.home, True)
+        self.home = make_root(test, "iat-pair-")
         self.limits = pairing.Limits(self.home)
 
     @property
@@ -491,32 +489,6 @@ class Rogue:
 
     def close(self) -> None:
         self.sock.close()
-
-
-class Capture:
-    def __init__(self) -> None:
-        self.payloads: list[bytes] = []
-
-    @property
-    def frames(self) -> list[dict[str, Any]]:
-        return [json.loads(payload) for payload in self.payloads]
-
-    @property
-    def kinds(self) -> list[str]:
-        return [frame["t"] for frame in self.frames]
-
-
-@contextlib.contextmanager
-def captured_frames() -> Iterator[Capture]:
-    capture = Capture()
-    real = wire.write_frame
-
-    def record(sock: socket.socket, payload: bytes) -> None:
-        capture.payloads.append(payload)
-        real(sock, payload)
-
-    with mock.patch.object(wire, "write_frame", record):
-        yield capture
 
 
 def dialer_hello(identity: pairing.PairIdentity, nonce: bytes, **changes: Any) -> dict[str, Any]:

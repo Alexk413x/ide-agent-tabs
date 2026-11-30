@@ -6,7 +6,7 @@ from collections.abc import Mapping
 from typing import Any, NamedTuple
 
 from .clock import iso, now_ms, parse_iso
-from .files import read_text_if_exists, remove_stale_files, write_atomically
+from .files import list_dir, read_records, remove_stale_files, write_atomically
 from .jsjson import is_finite, is_number, is_safe_integer, parse, stringify, trim, utf16_len, utf16_slice
 from .messaging.sessions import VIAS, is_session_id
 from .messaging.store import KEEP_MS
@@ -107,22 +107,14 @@ def _claude_slug(folder: str) -> str:
     return "".join(c if c.isascii() and c.isalnum() else "--" if ord(c) > 0xFFFF else "-" for c in folder)
 
 
-def _is_file(path: str) -> bool:
-    return os.path.isfile(path)
-
-
 def _claude_transcript(dirs: TranscriptDirs, folder: str, session_id: str) -> str | None:
     projects = os.path.join(dirs.claude, "projects")
     direct = os.path.join(projects, _claude_slug(folder), f"{session_id}.jsonl")
-    if _is_file(direct):
+    if os.path.isfile(direct):
         return direct
-    try:
-        names = os.listdir(projects)
-    except OSError:
-        names = []
-    for name in names:
+    for name in list_dir(projects):
         file = os.path.join(projects, name, f"{session_id}.jsonl")
-        if _is_file(file):
+        if os.path.isfile(file):
             return file
     return None
 
@@ -164,11 +156,7 @@ def claude_usage(dirs: TranscriptDirs, folder: str, session_id: str) -> Usage:
 
 
 def _numeric_names(folder: str) -> list[str]:
-    try:
-        names = os.listdir(folder)
-    except OSError:
-        return []
-    return sorted((n for n in names if _NUMERIC.fullmatch(n)), reverse=True)
+    return sorted((n for n in list_dir(folder) if _NUMERIC.fullmatch(n)), reverse=True)
 
 
 def _codex_rollout(dirs: TranscriptDirs, session_id: str) -> str | None:
@@ -178,11 +166,7 @@ def _codex_rollout(dirs: TranscriptDirs, session_id: str) -> str | None:
         for month in _numeric_names(os.path.join(root, year)):
             for day in _numeric_names(os.path.join(root, year, month)):
                 folder = os.path.join(root, year, month, day)
-                try:
-                    names = os.listdir(folder)
-                except OSError:
-                    names = []
-                name = next((n for n in names if n.endswith(f"-{session_id}.jsonl")), None)
+                name = next((n for n in list_dir(folder) if n.endswith(f"-{session_id}.jsonl")), None)
                 if name is not None:
                     return os.path.join(folder, name)
                 days += 1
@@ -339,18 +323,7 @@ def read_closed(home: str, now: float | None = None) -> list[ClosedSession]:
     now = now_ms() if now is None else now
     clean_closed(home, now)
     folder = os.path.join(home, CLOSED_DIR)
-    try:
-        names = [n for n in os.listdir(folder) if n.endswith(".json")]
-    except OSError:
-        names = []
-    records: list[ClosedSession] = []
-    for name in names:
-        try:
-            parsed = parse_closed(read_text_if_exists(os.path.join(folder, name)))
-        except OSError:
-            parsed = None
-        if parsed is not None and now - ended_ms(parsed) <= CLOSED_KEEP_MS:
-            records.append(parsed)
+    records = [r for r in read_records(folder, parse_closed) if now - ended_ms(r) <= CLOSED_KEEP_MS]
     records.sort(key=lambda r: locale_key(r["id"]))
     records.sort(key=lambda r: locale_key(r["endedAt"]), reverse=True)
     return records

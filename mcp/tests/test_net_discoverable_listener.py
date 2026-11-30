@@ -5,7 +5,6 @@ import json
 import os
 import socket
 import sys
-import threading
 import time
 import unittest
 from collections.abc import Callable
@@ -22,18 +21,9 @@ from ide_agent_tabs.net.netid import tagged_network_id
 from ide_agent_tabs.net.peers import save_peer
 from ide_agent_tabs.net.policy import Hub, NetworkConfig, Policy, grant_for, load_policy, save_policy
 from ide_agent_tabs.net.selfupdate import Install, JoinUpdater, UpdateCommand
-from net_support import (
-    LOOPBACK,
-    FakeIngress,
-    cert_of,
-    create_home,
-    device_of,
-    make_root,
-    reset_peers,
-    trust_peer,
-    wait_until,
-)
-from test_net_join import FAST, HUB_ID, NEEDS, make_hub, reset, set_name
+from net_support import LOOPBACK, FakeIngress, HomesCase, ListenerThread, cert_of, device_of, reset_peers, trust_peer
+from support import wait_until
+from test_net_join import FAST, HUB_ID, NEEDS, make_hub, reset
 
 HOME_NETWORK = "home-network"
 OTHER_NETWORK = "other-network"
@@ -52,7 +42,7 @@ class Cell:
         return self.network
 
 
-class Running:
+class Running(ListenerThread):
     def __init__(
         self,
         test: unittest.TestCase,
@@ -62,59 +52,30 @@ class Running:
         source_ok: Callable[[str], bool] = lambda _address: True,
         extra: dict[str, Any] | None = None,
     ) -> None:
-        self.home = home
-        self.ready = threading.Event()
-        self.options = Options(
-            bind_check=lambda _address: True,
-            network_check=lambda _bind: False,
-            network_id=cell.network_id,
-            join_port=0,
-            join_timeouts=FAST,
-            join_source_ok=source_ok,
-            notice=NOTICES.append,
-            server_port=ingress_port,
-            ready=lambda _port: self.ready.set(),
-            **(extra or {}),
+        super().__init__(
+            home,
+            Options(
+                bind_check=lambda _address: True,
+                network_check=lambda _bind: False,
+                network_id=cell.network_id,
+                join_port=0,
+                join_timeouts=FAST,
+                join_source_ok=source_ok,
+                notice=NOTICES.append,
+                server_port=ingress_port,
+                **(extra or {}),
+            ),
         )
-        self.listener = Listener(home, self.options)
-        self.code: int | None = None
-        self.port = 0
-        self.thread = threading.Thread(target=self._run, daemon=True)
-        self.thread.start()
-        test.addCleanup(self.stop)
-        assert self.ready.wait(20), "the listener did not start"
-        assert self.code is None, f"the listener refused to start with {self.code}"
+        self.start(test)
         self.port = self.listener._sock.getsockname()[1]  # pyright: ignore[reportPrivateUsage, reportOptionalMemberAccess]
-
-    def _run(self) -> None:
-        self.code = self.listener.run()
-        self.ready.set()
-
-    def stop(self) -> None:
-        self.options.stop.set()
-        self.thread.join(10)
-
-    def log(self) -> str:
-        path = listener.log_file(self.home)
-        return Path(path).read_text(encoding="utf-8") if os.path.exists(path) else ""
 
     def joins_on(self) -> bool:
         return self.listener.join_port() is not None
 
 
 @NEEDS
-class DiscoverableListenerTest(unittest.TestCase):
-    a: str
-    b: str
-    c: str
-
-    @classmethod
-    def setUpClass(cls) -> None:
-        root = make_root(cls)
-        cls.a, cls.b, cls.c = (create_home(root, name) for name in ("a", "b", "c"))
-        set_name(cls.a, "alpha")
-        set_name(cls.b, "bravo")
-        set_name(cls.c, "charlie")
+class DiscoverableListenerTest(HomesCase):
+    named = True
 
     def setUp(self) -> None:
         NOTICES.clear()

@@ -4,7 +4,6 @@ import contextlib
 import hashlib
 import json
 import os
-import re
 import sqlite3
 import stat
 import sys
@@ -16,13 +15,13 @@ from typing import Any, Callable, Protocol
 
 from ..liveness import pid_alive
 from ..messaging.db import MailError
-from ..messaging.sessions import SESSIONS_DIR, Presence, is_session_id, live_session
+from ..messaging.sessions import Presence, is_session_id, live_session
 from ..messaging.store import send_message
 from . import link, wire
 from .audit import ADMITTED, REFUSED, Audit, AuditError, AuditRecord
 from .hubsync import HubRefusal, HubSync
 from .link_host import LinkError, guest_peer_id, is_link_peer
-from .outbound import is_inside, shell_safe_folder
+from .outbound import is_inside, live_presences, shell_safe_folder
 from .policy import (
     FolderGrant,
     NetworkConfig,
@@ -45,7 +44,6 @@ GUEST_INVENTORY_MAX_AGE_MS = 150_000
 MINUTE_MS = 60_000
 HOUR_MS = 3_600_000
 MAX_NOTICES = 256
-_REQUEST_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
 
 
 class TabService(Protocol):
@@ -75,9 +73,15 @@ class _Trace:
     effect: bool = False
 
 
+def _sender_labels(grant: PeerGrant, body: wire.OpenBody | wire.SendBody) -> tuple[str, str | None]:
+    sender = f"{grant.label}-remote" if body.from_id is None else f"{body.from_id}@{grant.label}"
+    named = body.from_name is not None and body.from_name.strip() != ""
+    return sender, f"{body.from_name}@{grant.label}" if named else None
+
+
 def raw_request_id(request: object) -> str | None:
     value = request.get("id") if isinstance(request, dict) else None  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
-    return value if isinstance(value, str) and _REQUEST_ID.fullmatch(value) is not None else None
+    return value if isinstance(value, str) and wire.REQUEST_ID.fullmatch(value) is not None else None
 
 
 def fallback_request_id(request: object) -> str:
@@ -204,8 +208,7 @@ class NetDispatcher:
     def is_remote_origin(self, tab_id: str) -> str | None:
         if self._store is None and not os.path.exists(db_path(self.home)):
             return None
-        store = self._open_store()
-        return store.remote_tab_peer(tab_id) or store.opened_by(tab_id)
+        return self._open_store().tab_opener(tab_id)
 
     def _tabs(self) -> TabService:
         with self._lock:
@@ -234,9 +237,6 @@ class NetDispatcher:
                 return store
         store.close()
         return self._open_store()
-
-    def _owner(self, store: NetStore, tab: str) -> str | None:
-        return store.remote_tab_peer(tab) or store.opened_by(tab)
 
     def _process(self, trace: _Trace, request: object) -> dict[str, Any]:
         config = link.load_config(self.home)
@@ -275,14 +275,10 @@ class NetDispatcher:
         return link.connected_guests(self.home)
 
     def _guest_inventory(self, store: NetStore, label: str) -> tuple[list[wire.RemoteSession], list[str]]:
-        cached = store.get_inventory(guest_peer_id(label))
-        if cached is None or self._now_ms() - cached[1] > GUEST_INVENTORY_MAX_AGE_MS:
+        cached = store.inventory(guest_peer_id(label))
+        if cached is None or self._now_ms() - cached[2] > GUEST_INVENTORY_MAX_AGE_MS:
             return [], []
-        try:
-            inventory = json.loads(cached[0])
-            return wire.parse_inventory(inventory), wire.parse_inventory_folders(inventory) or []
-        except (ValueError, wire.WireError):
-            return [], []
+        return cached[0], cached[1] or []
 
     def _ask_guest(self, label: str, trace: _Trace, request: object, timeout_s: float) -> dict[str, Any] | None:
         hub = link.hub_for(self.home)
@@ -432,7 +428,7 @@ class NetDispatcher:
         try:
             store = self._open_store()
             for session in self._live_sessions():
-                if self._owner(store, session["id"]) is None:
+                if store.tab_opener(session["id"]) is None:
                     with contextlib.suppress(_Refusal):
                         self._deliver("net-notice", session["id"], text, None, "notice-failed", one_session=False)
         except Exception as e:  # noqa: BLE001 - a notice is best effort; the request outcome stands either way
@@ -533,15 +529,8 @@ class NetDispatcher:
         store.complete(peer, request_id, tab)
         store.record_remote_tab(tab, peer, self._now_ms())
         self._end_launch(store, peer, request_id)
-        named = body.from_name is not None and body.from_name.strip() != ""
-        self._deliver(
-            f"{grant.label}-remote" if body.from_id is None else f"{body.from_id}@{grant.label}",
-            tab,
-            body.task,
-            None,
-            "task-not-delivered",
-            f"{body.from_name}@{grant.label}" if named else None,
-        )
+        sender, sender_name = _sender_labels(grant, body)
+        self._deliver(sender, tab, body.task, None, "task-not-delivered", sender_name)
         return {"tab": tab}
 
     def _end_launch(self, store: NetStore, peer: str, request_id: str) -> None:
@@ -587,7 +576,7 @@ class NetDispatcher:
     ) -> dict[str, Any]:
         peer = trace.peer
         store = self._open_store()
-        if self._owner(store, body.tab) != peer:
+        if store.tab_opener(body.tab) != peer:
             for label in self._guests(trace, grant):
                 closed = self._ask_guest(label, trace, request, GUEST_SEND_TIMEOUT_S)
                 if closed is not None:
@@ -657,9 +646,8 @@ class NetDispatcher:
         store = self._open_store()
         now = self._now_ms()
         legacy = f"{grant.label}-remote"
-        sender = legacy if body.from_id is None else f"{body.from_id}@{grant.label}"
-        sender_name = None if body.from_name is None or body.from_name.strip() == "" else f"{body.from_name}@{grant.label}"
-        owned = self._owner(store, body.to) == peer
+        sender, sender_name = _sender_labels(grant, body)
+        owned = store.tab_opener(body.to) == peer
         direct = owned or body.to in grant.send
         allowed = direct or grant.member
         presence = live_session(self.home, body.to, self._alive, now)
@@ -692,13 +680,7 @@ class NetDispatcher:
         return reply
 
     def _live_sessions(self) -> list[Presence]:
-        now = self._now_ms()
-        folder = os.path.join(self.home, SESSIONS_DIR)
-        try:
-            files = sorted(n for n in os.listdir(folder) if n.endswith(".json"))
-        except OSError:
-            files = []
-        return [p for p in (live_session(self.home, n[:-5], self._alive, now) for n in files if is_session_id(n[:-5])) if p is not None]
+        return live_presences(self.home, self._alive, self._now_ms())
 
     def _inventory(self, trace: _Trace, grant: PeerGrant, member_folders: tuple[str, ...]) -> dict[str, Any]:
         from ..messaging.messaging import session_names
@@ -709,7 +691,7 @@ class NetDispatcher:
         names = session_names(live)
         rows: list[wire.RemoteSession] = []
         for p in live:
-            if not grant.member and p["id"] not in grant.send and self._owner(store, p["id"]) != trace.peer:
+            if not grant.member and p["id"] not in grant.send and store.tab_opener(p["id"]) != trace.peer:
                 continue
             if p["agent"] in wire.SESSION_AGENTS and p["state"] in wire.STATUSES:
                 rows.append(wire.RemoteSession(p["id"], wire.clean_name(names[p["id"]]), p["agent"], p["state"]))

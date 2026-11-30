@@ -54,19 +54,13 @@ class AgentTabHttpHandler : HttpRequestHandler() {
             when (route(urlDecoder.path())) {
                 "open" -> background(context) {
                     val id = UUID.randomUUID().toString()
-                    val (open, profile, launch) = try {
+                    val (open, profile, launch) = answeringErrors(context) {
                         val open = OpenRequest.parse(body)
                         val profile = open.agent?.let {
                             Agents.settings.profile(it) ?: throw IllegalArgumentException("unknown agent: $it")
                         } ?: Agents.settings.defaultProfile()
                         Triple(open, profile, Agents.launchFor(profile, open, tabId = id, copilot = Agents.copilotFor(profile)))
-                    } catch (e: IllegalArgumentException) {
-                        respond(context, badRequest(e))
-                        return@background
-                    } catch (e: Exception) {
-                        respond(context, internalError(e))
-                        return@background
-                    }
+                    } ?: return@background
                     val shell = try {
                         AgentTabLauncher.prepare(launch, id)
                     } catch (e: Exception) {
@@ -80,15 +74,7 @@ class AgentTabHttpHandler : HttpRequestHandler() {
                 "input" -> parseInput(body).let { onEdt(context) { input(it) } }
                 "reveal" -> parseRevealPath(body).let { path ->
                     background(context) {
-                        val real = try {
-                            checkRevealTarget(path, knownFolders())
-                        } catch (e: IllegalArgumentException) {
-                            respond(context, badRequest(e))
-                            return@background
-                        } catch (e: Exception) {
-                            respond(context, internalError(e))
-                            return@background
-                        }
+                        val real = answeringErrors(context) { checkRevealTarget(path, knownFolders()) } ?: return@background
                         onEdt(context) { reveal(real) }
                     }
                 }
@@ -157,6 +143,16 @@ class AgentTabHttpHandler : HttpRequestHandler() {
         internalError(e)
     } catch (e: LinkageError) {
         internalError(e)
+    }
+
+    private fun <T : Any> answeringErrors(context: ChannelHandlerContext, work: () -> T): T? = try {
+        work()
+    } catch (e: IllegalArgumentException) {
+        respond(context, badRequest(e))
+        null
+    } catch (e: Exception) {
+        respond(context, internalError(e))
+        null
     }
 
     private fun badRequest(e: IllegalArgumentException) = Reply(400, error(e.message ?: "bad request"))

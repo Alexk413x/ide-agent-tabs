@@ -61,10 +61,6 @@ export function codexPythonOf(python: string | undefined, windows: boolean): str
   return windows ? ['py', '-3'] : ['python3'];
 }
 
-export function codexPython(home: string, windows: boolean): string[] {
-  return codexPythonOf(recordedPython(home, windows), windows);
-}
-
 export function codexHttpOf(python: string | undefined, home: string, windows: boolean, tab: string, agent: string): CodexHttp | undefined {
   const port = readPort(home);
   const headersFile = path.join(home, 'mcp', 'py', 'launch', 'headers.py');
@@ -73,10 +69,6 @@ export function codexHttpOf(python: string | undefined, home: string, windows: b
   const headers = windows ? headersFile.replace(/\\/g, '/') : headersFile;
   if ([python, headers, home].some(p => !HTTP_SAFE.test(p))) return undefined;
   return { python, headers, port, tab, agent, home };
-}
-
-export function codexHttp(home: string, windows: boolean, tab: string, agent: string): CodexHttp | undefined {
-  return codexHttpOf(recordedPython(home, windows), home, windows, tab, agent);
 }
 
 export function codexBridgeOf(http: CodexHttp | undefined, windows: boolean): CodexBridge | undefined {
@@ -91,10 +83,6 @@ export function codexBridgeOf(http: CodexHttp | undefined, windows: boolean): Co
 export function claudeTabSettingsOf(python: string | undefined, home: string): string | undefined {
   const file = path.join(home, 'mcp', CLAUDE_TAB_SETTINGS_FILE);
   return python !== undefined && CMD_SAFE_PATH.test(file) && isFile(file) ? file : undefined;
-}
-
-export function claudeTabSettings(home: string, windows: boolean): string | undefined {
-  return claudeTabSettingsOf(recordedPython(home, windows), home);
 }
 
 function validPort(port: number): number | undefined {

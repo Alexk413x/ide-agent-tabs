@@ -13,8 +13,9 @@ from collections.abc import Iterator
 from typing import Any, Callable, Protocol, cast
 
 from ..files import ensure_private_dir
+from .ancestry import kernel32
 from .front import KEEPALIVE_TIMEOUT_S, Front, Handler
-from .peer import Peer, endpoint_for, pipe_peer, still, unix_peer
+from .peer import PIPE_ENDED_ERRORS, Peer, endpoint_for, pipe_peer, still, unix_peer
 
 Log = Callable[[str], None]
 _ACCEPT_JOIN_S = 2.0
@@ -32,9 +33,6 @@ _SDDL_REVISION_1 = 1
 _DACL_SECURITY_INFORMATION = 0x4
 _ACCESS_WHILE_CREATING = 0x12019F
 _ACCESS_AFTER_CREATING = 0x12019B
-_ERROR_BROKEN_PIPE = 109
-_ERROR_NO_DATA = 232
-_ERROR_PIPE_NOT_CONNECTED = 233
 _ERROR_PIPE_CONNECTED = 535
 _ERROR_OPERATION_ABORTED = 995
 
@@ -172,47 +170,6 @@ class _UnixTransport:
 
 
 @functools.cache
-def _kernel32() -> Any:
-    assert sys.platform == "win32"
-    import ctypes
-    from ctypes import wintypes
-
-    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    handle = wintypes.HANDLE
-    pointer = ctypes.c_void_p
-    k32.CreateNamedPipeW.argtypes = (
-        wintypes.LPCWSTR,
-        wintypes.DWORD,
-        wintypes.DWORD,
-        wintypes.DWORD,
-        wintypes.DWORD,
-        wintypes.DWORD,
-        wintypes.DWORD,
-        pointer,
-    )
-    k32.CreateNamedPipeW.restype = handle
-    k32.ConnectNamedPipe.argtypes = (handle, pointer)
-    k32.ConnectNamedPipe.restype = wintypes.BOOL
-    k32.FlushFileBuffers.argtypes = (handle,)
-    k32.FlushFileBuffers.restype = wintypes.BOOL
-    k32.PeekNamedPipe.argtypes = (handle, pointer, wintypes.DWORD, pointer, pointer, pointer)
-    k32.PeekNamedPipe.restype = wintypes.BOOL
-    k32.CancelIoEx.argtypes = (handle, pointer)
-    k32.CancelIoEx.restype = wintypes.BOOL
-    k32.ReadFile.argtypes = (handle, pointer, wintypes.DWORD, ctypes.POINTER(wintypes.DWORD), pointer)
-    k32.ReadFile.restype = wintypes.BOOL
-    k32.WriteFile.argtypes = (handle, pointer, wintypes.DWORD, ctypes.POINTER(wintypes.DWORD), pointer)
-    k32.WriteFile.restype = wintypes.BOOL
-    k32.DisconnectNamedPipe.argtypes = (handle,)
-    k32.DisconnectNamedPipe.restype = wintypes.BOOL
-    k32.CloseHandle.argtypes = (handle,)
-    k32.CloseHandle.restype = wintypes.BOOL
-    k32.LocalFree.argtypes = (pointer,)
-    k32.LocalFree.restype = pointer
-    return k32
-
-
-@functools.cache
 def _advapi32() -> Any:
     assert sys.platform == "win32"
     import ctypes
@@ -245,7 +202,7 @@ def _win_error() -> OSError:
 
 
 def _cancel_io(handle: int) -> None:
-    _kernel32().CancelIoEx(handle, None)
+    kernel32().CancelIoEx(handle, None)
 
 
 # Windows has no read timeout on a synchronous pipe handle, so a timer cancels a call the client leaves hanging.
@@ -283,11 +240,11 @@ class _PipeIO(io.RawIOBase):
         target = (ctypes.c_char * len(view)).from_buffer(view)
         count = wintypes.DWORD()
         with _deadline(self._handle):
-            done = _kernel32().ReadFile(self._handle, target, len(view), ctypes.byref(count), None)
+            done = kernel32().ReadFile(self._handle, target, len(view), ctypes.byref(count), None)
         if done:
             return int(count.value)
         error = ctypes.get_last_error()
-        if error in (_ERROR_BROKEN_PIPE, _ERROR_NO_DATA, _ERROR_PIPE_NOT_CONNECTED):
+        if error in PIPE_ENDED_ERRORS:
             return 0
         if error == _ERROR_OPERATION_ABORTED:
             raise TimeoutError("timed out reading from the pipe")
@@ -304,7 +261,7 @@ class _PipeIO(io.RawIOBase):
             chunk = bytes(view[total : total + _PIPE_BUFFER])
             count = wintypes.DWORD()
             with _deadline(self._handle):
-                done = _kernel32().WriteFile(self._handle, chunk, len(chunk), ctypes.byref(count), None)
+                done = kernel32().WriteFile(self._handle, chunk, len(chunk), ctypes.byref(count), None)
             if not done:
                 if ctypes.get_last_error() == _ERROR_OPERATION_ABORTED:
                     raise TimeoutError("timed out writing to the pipe")
@@ -322,7 +279,7 @@ class _PipeDropWatch:
         self._thread.start()
 
     def _run(self) -> None:
-        k32 = _kernel32()
+        k32 = kernel32()
         while not self._stop.wait(0.25):
             if not k32.PeekNamedPipe(self._handle, None, 0, None, None, None):
                 self._cancel.set()
@@ -343,7 +300,7 @@ class _PipeHandler(LocalHandler):
 
     def finish(self) -> None:
         assert sys.platform == "win32"
-        k32 = _kernel32()
+        k32 = kernel32()
         with contextlib.suppress(OSError, ValueError):
             self.wfile.flush()
         with _deadline(self.request):
@@ -404,14 +361,14 @@ class _PipePool:
         finally:
             for descriptor in (building, built):
                 if descriptor.value:
-                    _kernel32().LocalFree(descriptor)
+                    kernel32().LocalFree(descriptor)
 
     def _create(self, attributes: Any, size: int, first: bool) -> int:
         import ctypes
 
         flags = _PIPE_ACCESS_DUPLEX | _WRITE_DAC | (_FILE_FLAG_FIRST_PIPE_INSTANCE if first else 0)
         mode = _PIPE_TYPE_BYTE | _PIPE_WAIT | _PIPE_REJECT_REMOTE_CLIENTS
-        handle = _kernel32().CreateNamedPipeW(self.name, flags, mode, size, _PIPE_BUFFER, _PIPE_BUFFER, 0, ctypes.byref(attributes))
+        handle = kernel32().CreateNamedPipeW(self.name, flags, mode, size, _PIPE_BUFFER, _PIPE_BUFFER, 0, ctypes.byref(attributes))
         if handle is None or handle == _invalid_handle():
             raise _win_error()
         return int(handle)
@@ -426,7 +383,7 @@ class _PipePool:
         assert sys.platform == "win32"
         import ctypes
 
-        k32 = _kernel32()
+        k32 = kernel32()
         closing = self._closing
         while not closing.is_set():
             try:
@@ -435,7 +392,7 @@ class _PipePool:
                     return
                 if error in (0, _ERROR_PIPE_CONNECTED):
                     self._serve(handle, front, log)
-                elif error not in (_ERROR_BROKEN_PIPE, _ERROR_NO_DATA, _ERROR_PIPE_NOT_CONNECTED):
+                elif error not in PIPE_ENDED_ERRORS:
                     log(f"local endpoint accept failed: {ctypes.WinError(error)}")
                     closing.wait(_RETRY_S)
                 k32.DisconnectNamedPipe(handle)
@@ -456,7 +413,7 @@ class _PipePool:
             log(f"local connection failed: {type(e).__name__}: {e}")
 
     def _release(self) -> None:
-        k32 = _kernel32()
+        k32 = kernel32()
         for handle in self._handles:
             thread = self._threads.get(handle)
             if thread is None or not thread.is_alive():
@@ -464,7 +421,7 @@ class _PipePool:
 
     def close(self) -> None:
         self._closing.set()
-        k32 = _kernel32()
+        k32 = kernel32()
         running = [(handle, thread) for handle, thread in self._threads.items() if thread.is_alive()]
         deadline = time.monotonic() + _ACCEPT_JOIN_S
         while running and time.monotonic() < deadline:

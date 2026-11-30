@@ -6,7 +6,6 @@ import re
 import subprocess
 import sys
 import threading
-import time
 import unittest
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from typing import Any, ClassVar
@@ -41,20 +40,11 @@ from ide_agent_tabs.shared.state import (
 from shared_support import McpHttp, free_port, pid_headers, reset_store_mode, serve
 from shared_support import request as raw_request
 from store_host import StoreHost
-from support import ROOT, temp_home
+from support import ROOT, temp_home, wait_until
 
 PLUGIN = os.path.join(ROOT, "claude-plugin")
 LAUNCHER = launcher_path(PLUGIN)
 START_WAIT_MS = 20_000
-
-
-def wait_until(check: Any, timeout: float = 10.0) -> bool:
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        if check():
-            return True
-        time.sleep(0.05)
-    return bool(check())
 
 
 def stop_after(test: unittest.TestCase, home: str, port: int) -> None:
@@ -121,14 +111,14 @@ class StartedServerTest(unittest.TestCase):
         self.assertTrue(stop_server(home, port)["stopped"])
         self.assertEqual(probe(port).kind, "free")
         self.assertIn("nothing listens", stop_server(home, port)["problem"])
-        self.assertTrue(wait_until(lambda: not pid_alive(pid)))
+        self.assertTrue(wait_until(lambda: not pid_alive(pid), 10, 0.05))
         self.assertIsNone(read_state(home, port))
 
     def test_a_server_whose_state_file_is_gone_exits_within_5_seconds(self) -> None:
         home, port, ensured = self.started()
         os.remove(state_path(home, port))
-        self.assertTrue(wait_until(lambda: probe(port).kind == "free", 8))
-        self.assertTrue(wait_until(lambda: not pid_alive(int(ensured.health["pid"])), 5))  # type: ignore[index]
+        self.assertTrue(wait_until(lambda: probe(port).kind == "free", 8, 0.05))
+        self.assertTrue(wait_until(lambda: not pid_alive(int(ensured.health["pid"])), 5, 0.05))  # type: ignore[index]
 
     def test_a_started_server_runs_in_the_home_folder_without_the_session_variables(self) -> None:
         home = temp_home(self, "iat-srv-")
@@ -136,7 +126,7 @@ class StartedServerTest(unittest.TestCase):
         code = "import json, os, sys; json.dump([os.getcwd(), os.environ.get('IDE_AGENT_TABS_ID'), os.environ['IDE_AGENT_TABS_HOME']], open(sys.argv[1], 'w'))"
         env = {**os.environ, "IDE_AGENT_TABS_ID": "tab-parent"}
         self.assertIsNotNone(start_server([sys.executable, "-I", "-S", "-c", code, out], home, env))
-        self.assertTrue(wait_until(lambda: os.path.exists(out) and os.path.getsize(out) > 0, 30))
+        self.assertTrue(wait_until(lambda: os.path.exists(out) and os.path.getsize(out) > 0, 30, 0.05))
         with open(out, encoding="utf-8") as f:
             cwd, tab, seen_home = json.load(f)
         self.assertEqual(os.path.normcase(os.path.realpath(cwd)), os.path.normcase(os.path.realpath(os.path.expanduser("~"))))

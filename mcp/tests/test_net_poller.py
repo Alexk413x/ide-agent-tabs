@@ -12,11 +12,10 @@ from ide_agent_tabs.net.client import NetClientError
 from ide_agent_tabs.net.poller import Poller
 from ide_agent_tabs.net.store import NetStore
 from ide_agent_tabs.shared.server import SharedServer
-from net_support import wait_until
 from outbound_support import Ticks, peer_grant, write_config, write_policy
 from shared_support import free_port
 from store_host import StoreHost
-from support import temp_home
+from support import Clock, temp_home, wait_until
 
 SESSION = {"id": "tab-r", "name": "api", "agent": "claude", "status": "idle"}
 INVENTORY = {"re": "r", "ok": True, "body": {"sessions": [SESSION]}}
@@ -28,14 +27,6 @@ def peer_id(index: int) -> str:
 
 def peers(count: int) -> list[Any]:
     return [peer_grant(peer_id(i), f"peer-{i}", f"192.168.1.{10 + i}") for i in range(count)]
-
-
-class FakeClock:
-    def __init__(self) -> None:
-        self.at = 1000.0
-
-    def __call__(self) -> float:
-        return self.at
 
 
 class Fetch:
@@ -73,7 +64,7 @@ class PollerCase(unittest.TestCase):
         self.home = temp_home(self)
         write_config(self.home, network="lan", bind="192.168.1.5")
         write_policy(self.home, peers(2))
-        self.clock = FakeClock()
+        self.clock = Clock(1000.0)
         self.ticks = Ticks()
         self.fetch = Fetch()
         self.logs: list[str] = []

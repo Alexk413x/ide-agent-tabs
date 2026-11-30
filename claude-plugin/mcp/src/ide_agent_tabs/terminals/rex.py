@@ -9,20 +9,29 @@ from collections.abc import Mapping
 from typing import Any, Callable
 
 from ..clock import now_ms
-from ..files import discard_file, write_new_private_file
+from ..files import write_new_private_file
 from ..jsjson import parse
 from ..net.wsl import DISTRO_ENV, is_wsl
 from ..processes import RunResult, platform_name, run, terminal_environment
 from ..spec import LaunchSpec, check_posix_env_names, posix_spec, power_shell_spec
-from .driver import OpenOptions, TerminalContext, TerminalDriver, TerminalTab, caps
+from .driver import OpenOptions, TerminalContext, TerminalDriver, TerminalTab, caps, discard_on_error, new_tab
 from .powershell import default_power_shell
-from .processes import STARTUP_GRACE_MS, find_executable
-from .shell import ENTER_DELAY_MS, argv_mode_command, check_argv_paths, check_input_line, launcher_name, login_shell, sleep_ms
+from .processes import STARTUP_GRACE_MS, find_executable, require
+from .shell import (
+    ENTER_DELAY_MS,
+    LAUNCHER_WSL,
+    argv_mode_command,
+    check_argv_paths,
+    check_input_line,
+    launcher_name,
+    login_shell,
+    sleep_ms,
+    wsl_argv,
+)
 from .windows_terminal import LAUNCHER_PS1, power_shell_argv
 
 REX = "rex"
 REX_SESSION = "agent-tabs"
-LAUNCHER_WSL = "agent-launch.wsl"
 BLOCK_ENV = "REX_BLOCK"
 NOT_FOUND_CODE = 3
 _ID = r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
@@ -53,10 +62,7 @@ def _find_rex(ctx: TerminalContext) -> str | None:
 
 
 def _rex_path(ctx: TerminalContext) -> str:
-    exe = _find_rex(ctx)
-    if not exe:
-        raise RuntimeError("rex was not found")
-    return exe
+    return require(_find_rex(ctx), "rex")
 
 
 # Without --autostart=false the command starts a Rex server when none runs, and a tab opened in a server
@@ -88,7 +94,7 @@ def wsl_pane_argv(distro: str, shell: str, wrapper: str, launcher: str, spec_fil
     if _DISTRO.fullmatch(distro) is None:
         raise ValueError(f"{DISTRO_ENV} names no distribution that Rex can start a tab in")
     check_argv_paths("Rex", [shell, wrapper, launcher, spec_file], ' ";')
-    return ["wsl.exe", "-d", distro, "--cd", "~", "-e", "/bin/sh", wrapper, shell, launcher, spec_file]
+    return wsl_argv(distro, wrapper, shell, launcher, spec_file)
 
 
 def _object(text: str, what: str) -> dict[str, Any]:
@@ -149,9 +155,7 @@ class Rex(TerminalDriver):
     def available(self, ctx: TerminalContext) -> bool:
         return _find_rex(ctx) is not None
 
-    def unavailable_reason(self, ctx: TerminalContext) -> str | None:
-        if self.available(ctx):
-            return None
+    def missing(self, ctx: TerminalContext) -> str:
         return "the rex command was not found; install Rex and, in WSL, run `rex skill setup` or link `rex` into ~/.local/bin"
 
     def notes(self, ctx: TerminalContext) -> list[str]:
@@ -214,19 +218,9 @@ class Rex(TerminalDriver):
         session = self._session_for(exe, env, ctx.env.get(BLOCK_ENV), options)
         args = rex_new_args(title, session, cwd, options.focus if options is not None else None, argv)
         write_new_private_file(spec_file, power_shell_spec(spec) if windows else posix_spec(spec))
-        try:
+        with discard_on_error(spec_file):
             block, window = parse_new_window(self._checked(exe, args, env, "rex window new", 30_000))
-        except BaseException:
-            discard_file(spec_file)
-            raise
-        tab: TerminalTab = {
-            "id": spec.id,
-            "terminal": REX,
-            "agent": spec.agent,
-            "path": spec.cwd,
-            "createdAt": now_ms(),
-            "terminalId": block,
-        }
+        tab = new_tab(REX, spec, terminalId=block)
         if window is not None:
             tab["window"] = window
         if session is None:

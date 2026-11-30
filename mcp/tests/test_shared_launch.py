@@ -12,7 +12,7 @@ from ide_agent_tabs.shared.client import probe, stop_server
 from ide_agent_tabs.shared.state import read_token
 from shared_support import free_port, reset_store_mode, serve
 from store_host import StoreHost
-from support import ROOT, temp_home
+from support import ROOT, clean_env, temp_home
 from test_bridge_e2e import BridgeProcess
 from test_hook import git_bash
 
@@ -23,13 +23,6 @@ PLACEHOLDER = re.compile(r"\$\{([^}]*)\}")
 def mcp_entry() -> dict[str, object]:
     with open(os.path.join(PLUGIN, "mcp", "claude.mcp.json"), encoding="utf-8") as f:
         return json.load(f)["mcpServers"]["ide-agent-tabs"]
-
-
-def clean_env(home: str, **extra: str) -> dict[str, str]:
-    env = {k: v for k, v in os.environ.items() if not k.startswith(("IDE_AGENT_TABS", "CLAUDE_PLUGIN", "CLAUDE_CODE_MCP"))}
-    env["IDE_AGENT_TABS_HOME"] = home
-    env.update(extra)
-    return env
 
 
 LAUNCH = os.path.join(PLUGIN, "mcp", "launch")

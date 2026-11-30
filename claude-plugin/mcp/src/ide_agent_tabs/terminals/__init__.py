@@ -26,6 +26,7 @@ def drivers_for(wsl: bool) -> list[TerminalDriver]:
 
 
 TERMINAL_DRIVERS: list[TerminalDriver] = drivers_for(is_wsl())
+TERMINAL_NAMES: tuple[str, ...] = tuple(d.name for d in drivers_for(False))
 
 _DEFAULT_ORDER: dict[str, list[str]] = {
     "win32": [WINDOWS_TERMINAL, WEZTERM, REX],

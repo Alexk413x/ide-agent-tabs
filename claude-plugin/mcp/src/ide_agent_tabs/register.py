@@ -57,15 +57,13 @@ from .processes import RunResult
 from .profiles import AGENT_ENV, BUILTIN_PROFILES, CLAUDE_TAB_SETTINGS_FILE, TAB_ID_ENV
 from .server_copy import (
     Source,
-    build_name,
+    bundled_build,
     copy_root,
     current_build,
     hook_copy_path,
     refresh_server_copy,
     server_copy_path,
     slashes,
-    source_files,
-    source_hash,
     write_python,
 )
 from .toml_table import read_toml_table, toml_table, with_toml_table
@@ -96,10 +94,6 @@ class RegisterContext(NamedTuple):
     user_home: str
     python: str
     server_command: tuple[str, ...] | None = None
-
-
-def is_agent_name(name: str) -> bool:
-    return name in AGENTS
 
 
 # Codex tabs bring their own hooks, and the shared Codex daemon would run global ones with another tab's
@@ -171,14 +165,6 @@ def hook_target(ctx: RegisterContext) -> HookTarget:
     return HookTarget(slashes(ctx.python, ctx.platform), hook_copy_path(ctx.home, ctx.platform), ctx.platform)
 
 
-def register_args(argv: Sequence[str]) -> list[str]:
-    return ["mcp", "add", SERVER_NAME, "--", *argv]
-
-
-def unregister_args() -> list[str]:
-    return ["mcp", "remove", SERVER_NAME]
-
-
 def _tab_env() -> dict[str, str]:
     return {TAB_ID_ENV: f"${{{TAB_ID_ENV}}}", AGENT_ENV: f"${{{AGENT_ENV}}}"}
 
@@ -187,9 +173,8 @@ def agy_argv(argv: Sequence[str], platform: str) -> list[str]:
     return [*agy_python(argv[0], platform), *argv[1:]]
 
 
-def agy_entry(argv: Sequence[str], platform: str) -> dict[str, Any]:
-    full = agy_argv(argv, platform)
-    return {"command": full[0], "args": full[1:]}
+def _entry(argv: Sequence[str], **extra: Any) -> dict[str, Any]:
+    return {"command": argv[0], "args": list(argv[1:]), **extra}
 
 
 # OpenCode applies timeout (ms) to tool calls too, and its default would cut wait_for_message short.
@@ -204,16 +189,16 @@ def grok_table(argv: Sequence[str]) -> list[str]:
 
 # Pi hides MCP tools behind its codemode tool unless the server is exposed directly, and times a request out after 60 s.
 def pi_entry(argv: Sequence[str]) -> dict[str, Any]:
-    return {"command": argv[0], "args": list(argv[1:]), "env": _tab_env(), "timeout": TOOL_TIMEOUT_S, "exposure": "direct"}
+    return _entry(argv, env=_tab_env(), timeout=TOOL_TIMEOUT_S, exposure="direct")
 
 
 # Hermes passes an MCP server only the variables its env names, and times a tool call out after 300 s.
 def hermes_entry(argv: Sequence[str]) -> dict[str, Any]:
-    return {"command": argv[0], "args": list(argv[1:]), "env": _tab_env(), "timeout": TOOL_TIMEOUT_S}
+    return _entry(argv, env=_tab_env(), timeout=TOOL_TIMEOUT_S)
 
 
 def qwen_entry(argv: Sequence[str]) -> dict[str, Any]:
-    return {"command": argv[0], "args": list(argv[1:]), "env": _tab_env(), "timeout": QWEN_TIMEOUT_MS}
+    return _entry(argv, env=_tab_env(), timeout=QWEN_TIMEOUT_MS)
 
 
 def goose_entry(argv: Sequence[str]) -> dict[str, Any]:
@@ -346,10 +331,6 @@ def parse_codex_get(stdout: str) -> dict[str, Any]:
     return {"command": transport.get("command"), "args": transport.get("args")}
 
 
-def _is_codex_not_found(output: str) -> bool:
-    return re.search(r"No MCP server named", output, re.IGNORECASE) is not None
-
-
 BACKUP_SUFFIX = ".agent-tabs.bak"
 
 
@@ -468,23 +449,23 @@ def hooks_name_this_home(ctx: RegisterContext, agent: str) -> bool:
     return any(p in text for p in paths)
 
 
-def _change_json(file: str, change: Callable[[dict[str, Any]], dict[str, Any]]) -> None:
-    nxt = edit_json(read_text_if_exists(file), file, change)
+def _rewrite(file: str, edit: Callable[[str | None], str | None]) -> None:
+    nxt = edit(read_text_if_exists(file))
     if nxt is not None:
         write_config(file, nxt)
+
+
+def _change_json(file: str, change: Callable[[dict[str, Any]], dict[str, Any]]) -> None:
+    _rewrite(file, lambda text: edit_json(text, file, change))
 
 
 def _change_yaml(file: str, change: Callable[[YamlDoc], None]) -> None:
-    nxt = edit_yaml(read_text_if_exists(file), file, change)
-    if nxt is not None:
-        write_config(file, nxt)
+    _rewrite(file, lambda text: edit_yaml(text, file, change))
 
 
 def _install_codex_settings(ctx: RegisterContext) -> None:
     config = config_file("codex", ctx.env, ctx.user_home, platform=ctx.platform)
-    nxt = with_codex_settings(read_text_if_exists(config) or "", config)
-    if nxt is not None:
-        write_config(config, nxt)
+    _rewrite(config, lambda text: with_codex_settings(text or "", config))
 
 
 def install_hooks(ctx: RegisterContext, agent: str) -> None:
@@ -557,7 +538,7 @@ def _read_entry(ctx: RegisterContext, agent: str, file: str) -> Any:
         cli, result = _run_agent_cli(ctx, agent, args)
         if result.code == 0:
             return parse_codex_get(result.stdout)
-        if _is_codex_not_found(result.stderr + result.stdout):
+        if re.search(r"No MCP server named", result.stderr + result.stdout, re.IGNORECASE):
             return None
         raise cli_failure(cli, args, result)
     text = read_text_if_exists(file)
@@ -573,13 +554,9 @@ def _read_entry(ctx: RegisterContext, agent: str, file: str) -> Any:
     return section.get(SERVER_NAME) if isinstance(section, dict) else None
 
 
-def desired_argv(ctx: RegisterContext, agent: str) -> list[str]:
-    argv = server_argv(ctx)
-    return agy_argv(argv, ctx.platform) if agent == "agy" else argv
-
-
 def agent_status(ctx: RegisterContext, agent: str) -> dict[str, Any]:
     command, label = _profile_of(agent)
+    argv = server_argv(ctx)
     config = config_file(agent, ctx.env, ctx.user_home, os.path.exists, ctx.platform)
     installed = is_installed(command, path_var_of(ctx.env), ctx.platform == "win32")
     status: dict[str, Any] = {
@@ -605,7 +582,7 @@ def agent_status(ctx: RegisterContext, agent: str) -> dict[str, Any]:
         elif agent == "agy":
             settings = has_agy_allow_rule(_read_json_if_exists(agy_settings_file(ctx.user_home)))
         elif agent == "copilot":
-            expected = copilot_server_entry(server_argv(ctx), ctx.home)["env"]
+            expected = copilot_server_entry(argv, ctx.home)["env"]
             env = entry.get("env")
             settings = isinstance(env, dict) and all(env.get(key) == value for key, value in expected.items())
         else:
@@ -613,7 +590,7 @@ def agent_status(ctx: RegisterContext, agent: str) -> dict[str, Any]:
         status.update(
             registered=True,
             path=entry_server_path(entry),
-            stable=settings and same_argv(entry_argv(entry), desired_argv(ctx, agent), ctx.platform),
+            stable=settings and same_argv(entry_argv(entry), agy_argv(argv, ctx.platform) if agent == "agy" else argv, ctx.platform),
         )
         return status
     except (OSError, ValueError, RuntimeError, TimeoutError) as e:
@@ -622,7 +599,7 @@ def agent_status(ctx: RegisterContext, agent: str) -> dict[str, Any]:
 
 _JSON_ENTRIES: dict[str, Callable[[RegisterContext, list[str]], Any]] = {
     "copilot": lambda ctx, argv: copilot_server_entry(argv, ctx.home),
-    "agy": lambda ctx, argv: agy_entry(argv, ctx.platform),
+    "agy": lambda ctx, argv: _entry(agy_argv(argv, ctx.platform)),
     "opencode": lambda _, argv: opencode_entry(argv),
     "pi": lambda _, argv: pi_entry(argv),
     "qwen": lambda _, argv: qwen_entry(argv),
@@ -630,19 +607,18 @@ _JSON_ENTRIES: dict[str, Callable[[RegisterContext, list[str]], Any]] = {
 
 
 def _edit_config(ctx: RegisterContext, file: str, agent: str, argv: list[str] | None) -> None:
-    text = read_text_if_exists(file)
-    if agent == "grok":
-        nxt = with_toml_table(text, file, "mcp_servers", SERVER_NAME, None if argv is None else grok_table(argv))
-    elif agent in ("hermes", "goose"):
-        if argv is None and text is None:
-            return
-        entry = None if argv is None else hermes_entry(argv) if agent == "hermes" else goose_entry(argv)
-        nxt = edit_yaml(text, file, lambda doc: doc.set_entry(_yaml_section(agent), SERVER_NAME, entry))
-    else:
+    def edit(text: str | None) -> str | None:
+        if agent == "grok":
+            return with_toml_table(text, file, "mcp_servers", SERVER_NAME, None if argv is None else grok_table(argv))
+        if agent in ("hermes", "goose"):
+            if argv is None and text is None:
+                return None
+            entry = None if argv is None else hermes_entry(argv) if agent == "hermes" else goose_entry(argv)
+            return edit_yaml(text, file, lambda doc: doc.set_entry(_yaml_section(agent), SERVER_NAME, entry))
         skeleton = {"$schema": OPENCODE_SCHEMA} if agent == "opencode" else {}
-        nxt = with_server_entry(text, file, _section_of(agent), None if argv is None else _JSON_ENTRIES[agent](ctx, argv), skeleton)
-    if nxt is not None:
-        write_config(file, nxt)
+        return with_server_entry(text, file, _section_of(agent), None if argv is None else _JSON_ENTRIES[agent](ctx, argv), skeleton)
+
+    _rewrite(file, edit)
 
 
 # Antigravity CLI asks before each call to an MCP tool it has no allow rule for, and denies the call in -p runs.
@@ -656,7 +632,7 @@ def _set_agy_allow_rule(ctx: RegisterContext, allow: bool) -> None:
 def register(ctx: RegisterContext, agent: str, file: str) -> None:
     argv = server_argv(ctx)
     if agent == "codex":
-        _change_with_cli(ctx, agent, register_args(argv))
+        _change_with_cli(ctx, agent, ["mcp", "add", SERVER_NAME, "--", *argv])
         _install_codex_settings(ctx)
     else:
         _edit_config(ctx, file, agent, argv)
@@ -670,7 +646,7 @@ def unregister(ctx: RegisterContext, agent: str, file: str) -> None:
     if takes_hooks(agent):
         _remove_hooks(ctx, agent)
     if agent == "codex":
-        _change_with_cli(ctx, agent, unregister_args())
+        _change_with_cli(ctx, agent, ["mcp", "remove", SERVER_NAME])
     else:
         _edit_config(ctx, file, agent, None)
     if agent == "agy":
@@ -680,7 +656,7 @@ def unregister(ctx: RegisterContext, agent: str, file: str) -> None:
 def server_status(ctx: RegisterContext) -> dict[str, Any]:
     build = current_build(ctx.home)
     try:
-        bundled: str | None = build_name(ctx.source.version, source_hash(source_files(ctx.source)))
+        bundled: str | None = bundled_build(ctx.source)
     except OSError:
         bundled = None
     return {
@@ -706,7 +682,7 @@ def _parse_agent_names(names: Sequence[str], errors: list[str]) -> list[str]:
     for name in names:
         if name == "claude":
             errors.append("claude: Claude Code gets the server from the plugin; nothing to register")
-        elif not is_agent_name(name):
+        elif name not in AGENTS:
             errors.append(f"{name}: unknown agent; use {', '.join(AGENTS)}")
         elif name not in agents:
             agents.append(name)

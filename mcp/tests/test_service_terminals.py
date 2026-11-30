@@ -20,7 +20,7 @@ from ide_agent_tabs.terminals.powershell import ShellProbe
 from ide_agent_tabs.terminals.rex import Rex
 from support import temp_home
 from test_messaging import session
-from test_service import FakeTerminal, Setup, write
+from test_service import STUDIO, FakeLauncher, FakeRex, FakeTerminal, Setup, register_later, write
 
 MSI = "C:/Program Files/PowerShell/7/pwsh.exe"
 STORE = "C:/Users/a/AppData/Local/Microsoft/WindowsApps/pwsh.exe"
@@ -391,3 +391,105 @@ class RexRegistrationTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+NOTE_UNAVAILABLE = "tabHost {host} isn't available here, so the tab opened by the usual order."
+
+
+class FixedTabHostTest(unittest.TestCase):
+    def fixed(self, host: str, **deps: Any) -> Setup:
+        return Setup(self, config={"tabRouting": "fixed", "tabHost": host, "terminal": "rex"}, **deps)
+
+    def test_a_fixed_terminal_host_takes_the_tab_even_when_an_ide_has_the_project(self) -> None:
+        s = self.fixed("rex", terminal=FakeRex())
+        ide = fake_ide(self, projects=[{"name": "app", "path": s.work, "focused": True}])
+        ide.register(s.home, "jetbrains-1")
+        opened = s.service.open_tab({"path": s.work, "prompt": "p"})
+        self.assertEqual((opened["ide"], opened["reason"]), ("rex", "tabRouting is fixed; tabHost rex"))
+        self.assertEqual(opened["note"], "hello")
+        self.assertEqual([route for route, _ in ide.requests if route == "open"], [])
+
+    def test_a_fixed_host_comes_before_the_caller_terminal(self) -> None:
+        s = self.fixed("rex", terminal=FakeRex(), env={"PATH": "", "IDE_AGENT_TABS_ID": "term-1"})
+        s.service.open_tab({"path": s.other, "ide": "rex"})
+        opened = s.service.open_tab({"path": s.work, "prompt": "p"})
+        self.assertEqual(opened["reason"], "tabRouting is fixed; tabHost rex")
+        options = s.terminal.opened[-1][2]
+        assert options is not None
+        self.assertIsNone(options.near)
+
+    def test_tab_host_is_ignored_unless_tab_routing_is_fixed(self) -> None:
+        s = Setup(self, config={"tabHost": "rex", "terminal": "rex"}, terminal=FakeRex())
+        ide = fake_ide(self, projects=[{"name": "app", "path": s.work, "focused": True}])
+        ide.register(s.home, "jetbrains-1")
+        self.assertEqual(s.service.open_tab({"path": s.work, "prompt": "p"})["ide"], "jetbrains-1")
+
+    def test_a_named_ide_wins_over_a_fixed_host(self) -> None:
+        s = self.fixed("rex", terminal=FakeRex())
+        ide = fake_ide(self, projects=[{"name": "app", "path": s.work, "focused": True}])
+        ide.register(s.home, "jetbrains-1")
+        self.assertEqual(s.service.open_tab({"path": s.work, "prompt": "p", "ide": "jetbrains-1"})["ide"], "jetbrains-1")
+
+    def test_a_fixed_ide_host_that_runs_takes_the_tab_over_the_project_ide(self) -> None:
+        s = self.fixed("vscode")
+        project = fake_ide(self, projects=[{"name": "app", "path": s.work, "focused": True}])
+        project.register(s.home, "jetbrains-1")
+        editor = fake_ide(self, product="Visual Studio Code", projects=[{"name": "other", "path": s.other, "focused": True}])
+        editor.register(s.home, "vscode-1", ide="vscode")
+        opened = s.service.open_tab({"path": s.work, "prompt": "p"})
+        self.assertEqual(opened["ide"], "vscode-1")
+        self.assertTrue(opened["reason"].startswith("tabRouting is fixed; "), opened["reason"])
+        self.assertNotIn("note", opened)
+        self.assertEqual([route for route, _ in project.requests if route == "open"], [])
+
+    def test_a_fixed_terminal_host_that_is_unavailable_falls_back_to_the_usual_order_with_a_note(self) -> None:
+        s = self.fixed("rex", terminal=FakeRex(ok=False))
+        ide = fake_ide(self, projects=[{"name": "app", "path": s.work, "focused": True}])
+        ide.register(s.home, "jetbrains-1")
+        opened = s.service.open_tab({"path": s.work, "prompt": "p"})
+        self.assertEqual(opened["ide"], "jetbrains-1")
+        self.assertEqual(opened["note"], NOTE_UNAVAILABLE.format(host="rex"))
+        self.assertNotIn("tabRouting is fixed", opened["reason"])
+
+    def test_a_fixed_host_note_joins_the_note_of_the_tab_that_opened(self) -> None:
+        s = self.fixed("vscode", terminal=FakeRex())
+        opened = s.service.open_tab({"path": s.work, "prompt": "p"}, start_ide=False)
+        self.assertEqual(opened["ide"], "rex")
+        self.assertEqual(opened["note"], f"{NOTE_UNAVAILABLE.format(host='vscode')} hello")
+
+    def test_a_fixed_ide_host_that_is_not_running_starts_when_the_open_may_start_it(self) -> None:
+        holder: dict[str, Setup] = {}
+        launcher = FakeLauncher([STUDIO], register_later(self, holder))
+        s = Setup(self, config={"tabRouting": "fixed", "tabHost": "android-studio", "ideStartTimeoutSec": 5}, ides=launcher)
+        holder["s"] = s
+        opened = s.service.open_tab({"path": s.work, "prompt": "p"})
+        self.assertEqual(opened["ide"], "jetbrains-9")
+        self.assertEqual(opened["reason"], "tabRouting is fixed; started Android Studio")
+        self.assertEqual(launcher.launches[0][1], s.work)
+
+    def test_a_fixed_ide_host_that_is_not_running_is_not_started_when_the_open_may_not_start_it(self) -> None:
+        launcher = FakeLauncher([STUDIO])
+        s = Setup(self, config={"tabRouting": "fixed", "tabHost": "android-studio", "terminal": "fake-term"}, ides=launcher)
+        opened = s.service.open_tab({"path": s.work, "prompt": "p"}, start_ide=False)
+        self.assertEqual(launcher.launches, [])
+        self.assertEqual(opened["ide"], "fake-term")
+        self.assertEqual(opened["note"], f"{NOTE_UNAVAILABLE.format(host='android-studio')} hello")
+
+    def test_a_fixed_ide_host_that_is_not_installed_still_opens_through_the_fallback(self) -> None:
+        s = Setup(self, config={"tabRouting": "fixed", "tabHost": "android-studio", "terminal": "fake-term"})
+        opened = s.service.open_tab({"path": s.work, "prompt": "p"})
+        self.assertEqual(opened["ide"], "fake-term")
+        self.assertIn("Android Studio isn't installed, so the tab opened in Fake Terminal instead.", opened["note"])
+        self.assertIn(NOTE_UNAVAILABLE.format(host="android-studio"), opened["note"])
+
+    def test_a_fixed_routing_with_no_host_follows_the_project_order_and_reports_a_warning(self) -> None:
+        s = Setup(self, config={"tabRouting": "fixed", "terminal": "fake-term"})
+        ide = fake_ide(self, projects=[{"name": "app", "path": s.work, "focused": True}])
+        ide.register(s.home, "jetbrains-1")
+        opened = s.service.open_tab({"path": s.work, "prompt": "p"})
+        self.assertEqual(opened["ide"], "jetbrains-1")
+        self.assertNotIn("note", opened)
+        self.assertEqual(
+            s.service.settings().warnings,
+            ['tabRouting is "fixed" in config.json but tabHost is not set; new tabs follow the project order'],
+        )

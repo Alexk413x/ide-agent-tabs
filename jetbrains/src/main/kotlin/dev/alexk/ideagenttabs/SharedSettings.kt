@@ -12,57 +12,33 @@ interface Valued {
     val value: String
 }
 
-private fun <T : Valued> List<T>.withValue(value: String?): T? = firstOrNull { it.value == value }
+inline fun <reified T> valued(value: String?): T? where T : Enum<T>, T : Valued = enumValues<T>().firstOrNull { it.value == value }
 
 enum class TabRouting(override val value: String, val label: String) : Valued {
     PROJECT("project", "IDE that has the project open"),
     CALLER("caller", "IDE the request came from"),
-    ;
-
-    companion object {
-        fun of(value: String?): TabRouting? = entries.withValue(value)
-    }
+    FIXED("fixed", "Always the tab host")
 }
 
 enum class TerminalWindow(override val value: String, val label: String) : Valued {
     LAST("last", "Use my last window"),
-    DEDICATED("dedicated", "A dedicated Agent Tabs window"),
-    ;
-
-    companion object {
-        fun of(value: String?): TerminalWindow? = entries.withValue(value)
-    }
+    DEDICATED("dedicated", "A dedicated Agent Tabs window")
 }
 
 enum class LaunchVia(override val value: String) : Valued {
     DIRECT("direct"),
-    ORI("ori"),
-    ;
-
-    companion object {
-        fun of(value: String?): LaunchVia? = entries.withValue(value)
-    }
+    ORI("ori")
 }
 
 enum class SharedTransport(override val value: String) : Valued {
     PIPE("pipe"),
-    HTTP("http"),
-    ;
-
-    companion object {
-        fun of(value: String?): SharedTransport? = entries.withValue(value)
-    }
+    HTTP("http")
 }
 
 enum class FocusNewTabs(override val value: String, val label: String) : Valued {
     AUTO_FOCUS(AUTO, "When you asked for the tab"),
     ALWAYS("always", "Always"),
-    NEVER("never", "Never"),
-    ;
-
-    companion object {
-        fun of(value: String?): FocusNewTabs? = entries.withValue(value)
-    }
+    NEVER("never", "Never")
 }
 
 data class SharedSettings(
@@ -79,6 +55,7 @@ data class SharedSettings(
     val showOllamaAgents: Boolean = false,
     val focusNewTabs: FocusNewTabs = FocusNewTabs.AUTO_FOCUS,
     val claudeMod: Boolean = true,
+    val tabHost: String? = null,
 )
 
 data class DetectedTerminal(val id: String, val name: String)
@@ -96,19 +73,20 @@ data class Detected(
 fun readSharedSettings(text: String): SharedSettings {
     val root = parseJsonObject(text, CONFIG_FILE)
     return SharedSettings(
-        tabRouting = TabRouting.of(root.stringOrNull("tabRouting")) ?: TabRouting.PROJECT,
+        tabRouting = valued<TabRouting>(root.stringOrNull("tabRouting")) ?: TabRouting.PROJECT,
         terminal = root.stringOrNull("terminal")?.ifBlank { AUTO } ?: AUTO,
         shell = root.stringOrNull("shell")?.ifBlank { AUTO } ?: AUTO,
-        terminalWindow = TerminalWindow.of(root.stringOrNull("terminalWindow")) ?: TerminalWindow.LAST,
-        launchVia = LaunchVia.of(root.stringOrNull("launchVia")) ?: LaunchVia.DIRECT,
-        sharedTransport = SharedTransport.of(root.stringOrNull("sharedTransport")) ?: SharedTransport.PIPE,
+        terminalWindow = valued<TerminalWindow>(root.stringOrNull("terminalWindow")) ?: TerminalWindow.LAST,
+        launchVia = valued<LaunchVia>(root.stringOrNull("launchVia")) ?: LaunchVia.DIRECT,
+        sharedTransport = valued<SharedTransport>(root.stringOrNull("sharedTransport")) ?: SharedTransport.PIPE,
         closeAfterHandoff = root.booleanOrNull("closeAfterHandoff") ?: true,
         allowResume = root.booleanOrNull("allowResume") ?: true,
         showOriAgents = root.booleanOrNull("showOriAgents") ?: false,
         showLmStudioAgents = root.booleanOrNull("showLmStudioAgents") ?: false,
         showOllamaAgents = root.booleanOrNull("showOllamaAgents") ?: false,
-        focusNewTabs = FocusNewTabs.of(root.stringOrNull("focusNewTabs")) ?: FocusNewTabs.AUTO_FOCUS,
+        focusNewTabs = valued<FocusNewTabs>(root.stringOrNull("focusNewTabs")) ?: FocusNewTabs.AUTO_FOCUS,
         claudeMod = root.stringOrNull("claudeMod") != CLAUDE_MOD_OFF,
+        tabHost = root.stringOrNull("tabHost")?.takeIf { it.isNotBlank() && it != AUTO },
     )
 }
 

@@ -38,9 +38,10 @@ from ide_agent_tabs.net.policy import Hub, PeerGrant, Policy, load_network_confi
 from ide_agent_tabs.net.store import NetStore
 from ide_agent_tabs.shared import client as shared_client
 from ide_agent_tabs.shared.state import server_dir
+from outbound_support import OTHER, PEER, Ticks, write_config
 from support import Clock as SecondsClock
 from support import temp_home
-from test_net_dispatch import HELP, OTHER, PEER, Clock, FakeService, write_config, write_presence
+from test_net_dispatch import HELP, FakeService, write_presence
 
 LABEL = "wsl-ubuntu"
 SESSION = "0123456789abcdef"
@@ -646,7 +647,7 @@ class LinkCase(unittest.TestCase):
         write_presence(self.host, "h1")
         write_presence(self.guest, "g1")
         self.logs: list[str] = []
-        self.clock = Clock()
+        self.clock = Ticks()
         self.host_service, self.guest_service = FakeService(), FakeService()
         self.host_dispatcher, self.host_store = self.dispatcher(self.host, self.host_service)
         self.guest_dispatcher, self.guest_store = self.dispatcher(self.guest, self.guest_service)
@@ -682,7 +683,7 @@ class LinkCase(unittest.TestCase):
         self.relays.append(process.thread)
         return process
 
-    def post(self, _path: str, payload: Mapping[str, Any], _timeout_ms: float) -> dict[str, Any] | None:
+    def post(self, payload: Mapping[str, Any], _timeout_ms: float) -> dict[str, Any] | None:
         return link.handle_local(self.host, json.loads(json.dumps(payload)), self.host_dispatcher.handle, self.logs.append)
 
     def link_up(self) -> LinkClient:
@@ -714,7 +715,7 @@ class LinkCase(unittest.TestCase):
 
 
 class RelayProcess:
-    def __init__(self, post: Callable[[str, Mapping[str, Any], float], dict[str, Any] | None]) -> None:
+    def __init__(self, post: Callable[[Mapping[str, Any], float], dict[str, Any] | None]) -> None:
         to_relay, from_guest = os.pipe()
         from_relay, to_guest = os.pipe()
         self.pid = 4242

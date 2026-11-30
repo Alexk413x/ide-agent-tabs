@@ -9,6 +9,7 @@ from collections.abc import Callable, Collection, Mapping
 from typing import Any
 from unittest import mock
 
+from ide_agent_tabs.ide_client import ide_caller
 from ide_agent_tabs.messaging.db import MailError
 from ide_agent_tabs.messaging.sessions import update_presence
 from ide_agent_tabs.messaging.store import MAX_SENT_PER_MINUTE, mail_to, stored_for
@@ -20,13 +21,13 @@ from ide_agent_tabs.net.outbound import FOLDER_NOT_ALLOWED, PEER_REFUSED, Outbou
 from ide_agent_tabs.net.policy import FolderGrant, PeerGrant, Policy
 from ide_agent_tabs.net.remote_launch import FIRST_TURN, REMOTE_ALLOWED_TOOLS
 from ide_agent_tabs.net.store import Launch, NetStore, Reservation
+from ide_agent_tabs.service import Service, ServiceDeps
+from outbound_support import OTHER, PEER, START, Ticks, write_config, write_policy
 from support import temp_home
+from test_service import FakeRex, FakeTerminal
 
-NOW = 1_800_000_000_000
 MINUTE = 60_000
 HOUR = 60 * MINUTE
-PEER = "AAAAAAA-BBBBBBB-CCCCCCC-DDDDDDD-EEEEEEE-FFFFFFF-GGGGGGG-HHHHHHH"
-OTHER = "BBBBBBB-CCCCCCC-DDDDDDD-EEEEEEE-FFFFFFF-GGGGGGG-HHHHHHH-AAAAAAA"
 TASK = "TASK-TEXT-SENTINEL rotate the signing keys"
 HELP = (
     "Options:\n  --permission-mode <mode>   Permission mode to use for the session\n"
@@ -71,14 +72,6 @@ class FakeService:
         return {"tabs": [{"id": t} for t in self.live]}
 
 
-class Clock:
-    def __init__(self) -> None:
-        self.at = NOW
-
-    def __call__(self) -> int:
-        return self.at
-
-
 class HooksStore(NetStore):
     after_reserve: Any = None
 
@@ -87,15 +80,6 @@ class HooksStore(NetStore):
         if self.after_reserve is not None:
             self.after_reserve()
         return reserved
-
-
-def write_policy(home: str, peers: Collection[PeerGrant], generation: int = 0) -> None:
-    policy.save_policy(home, Policy(tuple(peers), generation))
-
-
-def write_config(home: str, **network: Any) -> None:
-    with open(os.path.join(home, "config.json"), "w", encoding="utf-8") as f:
-        json.dump({"network": network}, f)
 
 
 def folder_of(path: str, alias: str = "proj") -> FolderGrant:
@@ -127,7 +111,7 @@ class DispatchCase(unittest.TestCase):
         self.folder = os.path.join(self.home, "work", "proj")
         os.makedirs(self.folder)
         self.service = FakeService()
-        self.clock = Clock()
+        self.clock = Ticks()
         self.logs: list[str] = []
         self.help = HELP
         self.grant = self.peer_grant()
@@ -322,7 +306,7 @@ class OpenTest(DispatchCase):
         session = Caller("s-0123456789ab", os.path.join(self.folder, "sub"))
 
         def look() -> None:
-            seen.append((observer.inflight_launches(NOW), checker.is_remote(session)))
+            seen.append((observer.inflight_launches(START), checker.is_remote(session)))
 
         self.service.on_open = look
         return seen
@@ -330,10 +314,10 @@ class OpenTest(DispatchCase):
     def test_the_launch_is_recorded_while_the_tab_opens_and_cleared_after_the_tab_is_recorded(self) -> None:
         seen = self.watch_launches()
         tab = self.open_ok()
-        self.assertEqual(seen, [([Launch(PEER, "r1", os.path.realpath(self.folder), NOW)], True)])
+        self.assertEqual(seen, [([Launch(PEER, "r1", os.path.realpath(self.folder), START)], True)])
         store = NetStore(self.home)
         self.addCleanup(store.close)
-        self.assertEqual(store.inflight_launches(NOW), [])
+        self.assertEqual(store.inflight_launches(START), [])
         self.assertEqual(store.remote_tab_peer(tab), PEER)
         checker = OriginChecker(self.home, self.clock)
         self.addCleanup(checker.close)
@@ -347,14 +331,14 @@ class OpenTest(DispatchCase):
         self.assertEqual([[x.request_id for x in launches] for launches, _ in seen], [["r1"]])
         store = NetStore(self.home)
         self.addCleanup(store.close)
-        self.assertEqual(store.inflight_launches(NOW), [])
+        self.assertEqual(store.inflight_launches(START), [])
 
     def test_the_launch_is_cleared_when_the_launcher_returns_no_tab_id(self) -> None:
         self.service.reply_id = False
         self.assertRefused(self.handle(self.open_request()), "r1", "launch-failed")
         store = NetStore(self.home)
         self.addCleanup(store.close)
-        self.assertEqual(store.inflight_launches(NOW), [])
+        self.assertEqual(store.inflight_launches(START), [])
 
     def test_remote_origin_without_a_database_creates_nothing(self) -> None:
         self.assertIsNone(self.dispatcher.is_remote_origin("tab-1"))
@@ -455,6 +439,48 @@ class OpenTest(DispatchCase):
         self.assertEqual([m["text"] for m in mail_to(self.home, "tab-1")], [TASK])
 
 
+class FixedHostTest(DispatchCase):
+    def real_service(self, **config: Any) -> tuple[Service, FakeRex, FakeTerminal]:
+        with open(os.path.join(self.home, "config.json"), "w", encoding="utf-8") as f:
+            json.dump({"network": {"network": "lan", "bind": "192.168.1.10"}, "terminal": "fake-term", **config}, f)
+        fixed, preferred = FakeRex(), FakeTerminal()
+        deps = ServiceDeps(
+            home=self.home,
+            scripts_dir=self.home,
+            platform="linux",
+            env={"PATH": ""},
+            call_ide=ide_caller(5_000),
+            drivers=[preferred, fixed],
+            is_alive=lambda _pid: True,
+        )
+        return Service(deps), fixed, preferred
+
+    def dispatcher_for(self, service: Service) -> NetDispatcher:
+        return NetDispatcher(
+            self.home, lambda: service, self.clock, self.logs.append, claude_help=lambda: self.help, alive=lambda _pid: True
+        )
+
+    def test_a_tab_a_peer_opens_lands_in_the_fixed_host(self) -> None:
+        service, fixed, preferred = self.real_service(tabRouting="fixed", tabHost="rex")
+        reply = self.dispatcher_for(service).handle(PEER, self.open_request())
+        self.assertTrue(reply["ok"], self.logs)
+        self.assertEqual([(spec.cwd, spec.agent) for spec, _title, _options in fixed.opened], [(self.folder, "claude")])
+        self.assertEqual(fixed.opened[0][0].id, reply["body"]["tab"])
+        self.assertEqual(preferred.opened, [])
+
+    def test_a_tab_a_peer_opens_follows_the_project_order_without_a_fixed_routing(self) -> None:
+        service, fixed, preferred = self.real_service(tabHost="rex")
+        reply = self.dispatcher_for(service).handle(PEER, self.open_request())
+        self.assertTrue(reply["ok"], self.logs)
+        self.assertEqual((len(fixed.opened), len(preferred.opened)), (0, 1))
+
+    def test_a_peer_opened_tab_follows_the_project_order_when_the_fixed_host_is_not_running(self) -> None:
+        service, fixed, preferred = self.real_service(tabRouting="fixed", tabHost="vscode")
+        reply = self.dispatcher_for(service).handle(PEER, self.open_request())
+        self.assertTrue(reply["ok"], self.logs)
+        self.assertEqual((len(fixed.opened), len(preferred.opened)), (0, 1))
+
+
 class LimitTest(DispatchCase):
     def test_a_peer_may_hold_only_max_tabs(self) -> None:
         write_policy(self.home, [self.peer_grant(max_tabs=2)])
@@ -512,7 +538,7 @@ class ReplayTest(DispatchCase):
 
     def test_a_replay_of_a_request_still_in_flight_is_refused(self) -> None:
         store = self.use_store()
-        store.reserve(PEER, "r1", "digest", "open", 0, NOW)
+        store.reserve(PEER, "r1", "digest", "open", 0, START)
         self.assertRefused(self.handle(self.open_request()), "r1")
 
     def test_a_replay_still_needs_a_grant(self) -> None:
@@ -522,7 +548,7 @@ class ReplayTest(DispatchCase):
 
     def test_a_dispatched_record_left_by_a_crash_is_never_launched_again(self) -> None:
         seeded = NetStore(self.home)
-        seeded.reserve(PEER, "r1", "x", "open", 0, NOW)
+        seeded.reserve(PEER, "r1", "x", "open", 0, START)
         self.assertTrue(seeded.dispatch_handoff(PEER, "r1", 0, lambda: True))
         seeded.close()
         self.assertTrue(self.handle(self.open_request("r2"))["ok"])
@@ -686,7 +712,7 @@ class SendTest(DispatchCase):
         store = self.use_store()
         generation = session_generation({"startedAt": "2027-01-15T07:00:00.000Z"})
         assert generation is not None
-        store.add_reply_grant("local-1", generation, PEER, "remote-sess", "m-0123456789abcdef", NOW)
+        store.add_reply_grant("local-1", generation, PEER, "remote-sess", "m-0123456789abcdef", START)
         reply = self.handle(self.send_request("local-1", "answer", replyTo="m-0123456789abcdef"))
         self.assertTrue(reply["ok"])
         mail = mail_to(self.home, "local-1")
@@ -696,7 +722,7 @@ class SendTest(DispatchCase):
     def test_a_reply_without_a_grant_is_refused(self) -> None:
         write_presence(self.home, "local-1")
         store = self.use_store()
-        store.add_reply_grant("local-1", "2027-01-15T07:00:00.000Z", PEER, "remote-sess", "m-0123456789abcdef", NOW)
+        store.add_reply_grant("local-1", "2027-01-15T07:00:00.000Z", PEER, "remote-sess", "m-0123456789abcdef", START)
         self.assertRefused(self.handle(self.send_request("local-1", replyTo="m-fedcba9876543210")), "s1", "target-not-granted")
         self.assertRefused(self.handle(self.send_request("local-1", "no reply to", "s2")), "s2", "target-not-granted")
         write_presence(self.home, "local-2")
@@ -707,9 +733,9 @@ class SendTest(DispatchCase):
     def test_a_reply_grant_is_tied_to_the_peer_the_session_generation_and_the_day(self) -> None:
         write_presence(self.home, "local-1")
         store = self.use_store()
-        store.add_reply_grant("local-1", "2027-01-15T07:00:00.000Z", OTHER, "remote-sess", "m-0123456789abcdef", NOW)
-        store.add_reply_grant("local-1", "an older generation", PEER, "remote-sess", "m-1111111111111111", NOW)
-        store.add_reply_grant("local-1", "2027-01-15T07:00:00.000Z", PEER, "remote-sess", "m-2222222222222222", NOW)
+        store.add_reply_grant("local-1", "2027-01-15T07:00:00.000Z", OTHER, "remote-sess", "m-0123456789abcdef", START)
+        store.add_reply_grant("local-1", "an older generation", PEER, "remote-sess", "m-1111111111111111", START)
+        store.add_reply_grant("local-1", "2027-01-15T07:00:00.000Z", PEER, "remote-sess", "m-2222222222222222", START)
         self.assertRefused(self.handle(self.send_request("local-1", replyTo="m-0123456789abcdef")), "s1", "target-not-granted")
         self.assertRefused(self.handle(self.send_request("local-1", "x", "s2", replyTo="m-1111111111111111")), "s2", "target-not-granted")
         self.clock.at += 24 * HOUR + 1
@@ -718,7 +744,7 @@ class SendTest(DispatchCase):
     def test_a_reply_grant_never_allows_open_close_or_inventory_beyond_the_peers_own(self) -> None:
         write_presence(self.home, "local-1")
         store = self.use_store()
-        store.add_reply_grant("local-1", "2027-01-15T07:00:00.000Z", PEER, "remote-sess", "m-0123456789abcdef", NOW)
+        store.add_reply_grant("local-1", "2027-01-15T07:00:00.000Z", PEER, "remote-sess", "m-0123456789abcdef", START)
         self.assertEqual(self.handle({"id": "i1", "op": "inventory", "body": {}})["body"], {"sessions": []})
         self.assertRefused(self.handle({"id": "c1", "op": "close", "body": {"tab": "local-1"}}), "c1", "not-opened-by-peer")
 
@@ -936,7 +962,7 @@ class MemberSendTest(MemberCase):
         store = self.use_store()
         generation = session_generation({"startedAt": "2027-01-15T07:00:00.000Z"})
         assert generation is not None
-        store.add_reply_grant("local-1", generation, PEER, "remote-sess", "m-0123456789abcdef", NOW)
+        store.add_reply_grant("local-1", generation, PEER, "remote-sess", "m-0123456789abcdef", START)
         self.assertTrue(self.handle(self.send_request("local-1", "answer", replyTo="m-0123456789abcdef"))["ok"])
         self.assertEqual(mail_to(self.home, "local-1")[0]["from"]["id"], "remote-sess@laptop")
 

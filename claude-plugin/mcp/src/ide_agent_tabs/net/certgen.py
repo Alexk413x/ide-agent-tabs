@@ -45,7 +45,7 @@ def _environment() -> dict[str, str]:
     return {name: os.environ[name] for name in ("SYSTEMROOT", "SYSTEMDRIVE") if name in os.environ}
 
 
-def _run(openssl: Path, out_dir: Path, arguments: list[str], stdin: bytes) -> str:
+def _exec(openssl: Path, out_dir: Path, arguments: list[str], stdin: bytes, what: str) -> tuple[int, str]:
     try:
         result = subprocess.run(
             [str(openssl), *arguments],
@@ -58,28 +58,19 @@ def _run(openssl: Path, out_dir: Path, arguments: list[str], stdin: bytes) -> st
             check=False,
         )
     except (OSError, subprocess.SubprocessError) as error:
-        raise CertgenError(f"openssl {arguments[0]} could not run: {error}") from error
-    output = (result.stdout + result.stderr).decode("utf-8", "replace")
-    if result.returncode:
-        raise CertgenError(f"openssl {arguments[0]} exited {result.returncode}: {output.strip()}")
+        raise CertgenError(f"openssl {what} could not run: {error}") from error
+    return result.returncode, (result.stdout + result.stderr).decode("utf-8", "replace")
+
+
+def _run(openssl: Path, out_dir: Path, arguments: list[str], stdin: bytes) -> str:
+    code, output = _exec(openssl, out_dir, arguments, stdin, arguments[0])
+    if code:
+        raise CertgenError(f"openssl {arguments[0]} exited {code}: {output.strip()}")
     return output
 
 
 def _supports_not_before(openssl: Path, out_dir: Path) -> bool:
-    try:
-        result = subprocess.run(
-            [str(openssl), "req", "-help"],
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            env=_environment(),
-            cwd=str(out_dir),
-            timeout=_TIMEOUT_S,
-            shell=False,
-            check=False,
-        )
-    except (OSError, subprocess.SubprocessError) as error:
-        raise CertgenError(f"openssl req -help could not run: {error}") from error
-    text = (result.stdout + result.stderr).decode("utf-8", "replace")
+    text = _exec(openssl, out_dir, ["req", "-help"], b"", "req -help")[1]
     return "-not_before" in text and "-not_after" in text
 
 

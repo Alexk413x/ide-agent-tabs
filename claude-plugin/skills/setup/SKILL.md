@@ -61,7 +61,7 @@ Add `--json` for one JSON object with the same content. Read these parts:
   and why. When `config.json` names a terminal that isn't available, this line says the server falls back
   to the platform default.
 - **IDEs**: the installed IDEs with their kind, and the running ones.
-- **Settings**: the current `terminal`, `startIde`, `windowsTerminalProfile`, `tabRouting` and
+- **Settings**: the current `terminal`, `startIde`, `windowsTerminalProfile`, `tabHost`, `tabRouting` and
   `terminalWindow`, and any warnings from reading `config.json`.
 - **Network**: the network mode. In WSL, run `agent-tabs net wsl status` for the link.
 
@@ -90,7 +90,7 @@ Terminals, in the order the server tries them when `terminal` isn't set:
   project.
 - Config keys: `terminal` picks the terminal, `shell` picks the PowerShell that runs the agent,
   `terminalWindow` picks the last window or a window kept for Agent Tabs, and `tabRouting` picks the IDE
-  that has the project or the IDE of the caller.
+  that has the project, the IDE of the caller, or with `fixed` the one terminal or IDE that `tabHost` names.
 - Doesn't work: Ghostty, iTerm2, kitty and tmux. The server doesn't drive them on Windows.
 
 ### WSL
@@ -108,17 +108,11 @@ section shows whether interop is on. Terminals, in the order the server tries th
 | `rex` | The Rex app running on Windows, and `rex` found by the server | Tabs; the wake line can be typed. See below. |
 
 - **Windows-side commands.** The network, hub and Tailscale commands (`net discoverable`, `net hub`,
-  `net tailscale`) belong on the Windows side. WSL sessions use the Windows host's hub through the WSL link,
-  and the distribution needs no network setup. To run one from WSL, call the Windows launcher through
-  `powershell.exe`, for example
+  `net tailscale`) belong on the Windows side, and the distribution needs no network setup. To run one from
+  WSL, call the Windows launcher through `powershell.exe`, for example
   `powershell.exe -NoProfile -Command "& '<Windows plugin folder>\mcp\launch\agent-tabs.ps1' net status"`.
   The Windows plugin folder is the plugin's install folder on the Windows side, usually under
-  `C:\Users\<you>\.claude\plugins\cache\`. Or ask the user to open a session on the Windows side. The
-  `network` skill has the steps.
-- **The WSL link.** Run `agent-tabs net wsl status` in WSL. A linked distribution prints
-  `wsl link: linked to the Windows host as wsl-<distribution>`. Any other line gives the reason. The link
-  needs the network on `lan` or `tailscale` on the Windows side, version 0.14.7 or later on both sides, the
-  distribution's own network `off`, and Windows interop.
+  `C:\Users\<you>\.claude\plugins\cache\`. The `network` skill has the steps and the WSL link checks.
 - **Windows Terminal.** The tab opens, lists and closes from the Linux side, but nothing can type into it.
   Set `"windowsTerminalProfile"` to a profile name or GUID with no space, `;` or `"`, or leave it unset for
   the default profile.
@@ -144,7 +138,7 @@ section shows whether interop is on. Terminals, in the order the server tries th
     marks VS Code with this note. This path is untested.
   - `"startIde": "antigravity"` starts that editor when no running IDE has the project, before a terminal
     opens a tab.
-- Config keys: `terminal`, `startIde`, `windowsTerminalProfile`, `tabRouting` and `terminalWindow`.
+- Config keys: `terminal`, `startIde`, `windowsTerminalProfile`, `tabHost`, `tabRouting` and `terminalWindow`.
 - Doesn't work: iTerm2 (macOS only), a distribution with interop off (Windows Terminal and Rex need it), WSL 1,
   and the WSL link with a distribution that has its own network turned on.
 
@@ -162,7 +156,7 @@ Terminals, in the order the server tries them:
 | `rex` | The Rex app running, and `rex` | Untested on macOS. |
 
 - IDEs: JetBrains IDEs, and VS Code and the editors built on it. `startIde` takes any of their names.
-- Config keys: `terminal`, `startIde`, `tabRouting` and `terminalWindow`.
+- Config keys: `terminal`, `startIde`, `tabHost`, `tabRouting` and `terminalWindow`.
 - Doesn't work: Windows Terminal. The `shell` and `windowsTerminalProfile` keys apply to Windows and WSL
   only.
 - Untested: every macOS driver. No terminal is tested on a real Mac.
@@ -180,7 +174,7 @@ Terminals, in the order the server tries them:
 | `rex` | The Rex app running, and `rex` | Untested on Linux. |
 
 - IDEs: JetBrains IDEs, and VS Code and the editors built on it. `startIde` takes any of their names.
-- Config keys: `terminal`, `startIde`, `tabRouting` and `terminalWindow`.
+- Config keys: `terminal`, `startIde`, `tabHost`, `tabRouting` and `terminalWindow`.
 - Doesn't work: Windows Terminal and iTerm2.
 
 ## 4. Find the IDEs
@@ -335,7 +329,8 @@ handoff. An explicit request always wins: an `open_tab` call that names `ide`, a
 
 | Setting | Key | Values | Default |
 |---|---|---|---|
-| Open new tabs in | `tabRouting` | `project` (IDE that has the project open), `caller` (IDE the request came from) | `project` |
+| Tab host | `tabHost` | `auto` (not set), or a terminal such as `rex`, `ghostty` or `windows-terminal`, or an IDE name such as `vscode`, `antigravity` or `idea` | `auto` |
+| Open new tabs in | `tabRouting` | `project` (IDE that has the project open), `caller` (IDE the request came from), `fixed` (always the tab host) | `project` |
 | Start an IDE when none has the project | `startIde` | `auto` (none), or an IDE name such as `vscode`, `antigravity` or `idea` | `auto` |
 | Bring new agent tabs to the front | `focusNewTabs` | `auto` (when you asked for the tab), `always`, `never` | `auto` |
 

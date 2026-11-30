@@ -945,7 +945,7 @@
           "pricePerMillionInput": 0.042
         },
         "warnings": [
-          "Ignoring tabRouting in config.json: it must be \"project\" or \"caller\"",
+          "Ignoring tabRouting in config.json: it must be \"project\" or \"caller\" or \"fixed\"",
           "Ignoring focusNewTabs in config.json: it must be \"auto\" or \"always\" or \"never\"",
           "Ignoring allowResume in config.json: it must be true or false",
           "Ignoring ideStartTimeoutSec in config.json: it must be a number of seconds above 0 and at most 3600",
@@ -1415,7 +1415,7 @@
         },
         "warnings": [
           "Ignoring /h/agents.json and using the built-in agent profiles: profile name 'bad name!' must be letters, digits, '.', '_' or '-'",
-          "Ignoring tabRouting in config.json: it must be \"project\" or \"caller\"",
+          "Ignoring tabRouting in config.json: it must be \"project\" or \"caller\" or \"fixed\"",
           "Ignoring focusNewTabs in config.json: it must be \"auto\" or \"always\" or \"never\"",
           "Ignoring allowResume in config.json: it must be true or false",
           "Ignoring ideStartTimeoutSec in config.json: it must be a number of seconds above 0 and at most 3600",

@@ -73,7 +73,7 @@ class OriginChecker:
             return self._store
 
     def _launched_by_peer(self, store: NetStore, tab: str) -> bool:
-        return is_session_id(tab) and (store.remote_tab_peer(tab) is not None or store.opened_by(tab) is not None)
+        return is_session_id(tab) and store.tab_opener(tab) is not None
 
     def _in_launching_folder(self, store: NetStore, caller: Caller) -> bool:
         if not caller.path:
@@ -89,11 +89,6 @@ class OriginChecker:
             return []
         found = (read_presence(self.home, name) for name in names)
         return [p for p in found if p is not None]
-
-    # The ancestry of the pid the caller named and of the process that holds its connection, together: a session
-    # counts as started by a peer when either descends from a tab a peer opened.
-    def _chain(self, caller: Caller) -> dict[int, float]:
-        return self._chain_of([pid for pid in (caller.pid, caller.socket_pid) if pid is not None])
 
     def _chain_of(self, starts: list[int]) -> dict[int, float]:
         if not starts:
@@ -111,9 +106,6 @@ class OriginChecker:
                 chain[pid] = info.start_ms
                 pid = info.ppid
         return chain
-
-    def _ancestor_tabs(self, caller: Caller) -> list[str]:
-        return self._tabs_in(self._chain(caller), caller.session)
 
     def _tabs_in(self, chain: dict[int, float], skip: str | None) -> list[str]:
         if not chain:
@@ -133,14 +125,17 @@ class OriginChecker:
         own = [t for t in (caller.session, caller.tab) if t is not None]
         if any(self._launched_by_peer(store, tab) for tab in own):
             return True
-        if any(self._launched_by_peer(store, tab) for tab in self._ancestor_tabs(caller)):
+        # The ancestry of the pid the caller named and of the process that holds its connection, together: a session
+        # counts as started by a peer when either descends from a tab a peer opened.
+        chain = self._chain_of([pid for pid in (caller.pid, caller.socket_pid) if pid is not None])
+        if any(self._launched_by_peer(store, tab) for tab in self._tabs_in(chain, caller.session)):
             return True
         return self._in_launching_folder(store, caller)
 
     def _openers(self, store: NetStore, tabs: Sequence[str | None]) -> list[str]:
         found: list[str] = []
         for tab in tabs:
-            peer = (store.remote_tab_peer(tab) or store.opened_by(tab)) if tab is not None and is_session_id(tab) else None
+            peer = store.tab_opener(tab) if tab is not None and is_session_id(tab) else None
             if peer is not None and peer not in found:
                 found.append(peer)
         return found

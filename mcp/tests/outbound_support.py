@@ -46,10 +46,15 @@ class FakeRequest:
 class FakeService:
     def __init__(self) -> None:
         self.opened: list[dict[str, Any]] = []
+        self.closed: list[str | None] = []
 
     def open_tab(self, given: Mapping[str, Any], wait: str = "full", on_progress: Any = None) -> dict[str, Any]:
         self.opened.append(dict(given))
         return {"id": "tab-new"}
+
+    def close_tab(self, tab_id: str | None = None, close_window: bool = False) -> dict[str, Any]:
+        self.closed.append(tab_id)
+        return {"id": tab_id, "closed": True}
 
 
 class FakeHandoffs:
@@ -81,8 +86,8 @@ def write_config(home: str, **network: Any) -> None:
         json.dump({"network": network} if network else {}, f)
 
 
-def write_policy(home: str, peers: Collection[PeerGrant]) -> None:
-    save_policy(home, Policy(tuple(peers), 0))
+def write_policy(home: str, peers: Collection[PeerGrant], generation: int = 0) -> None:
+    save_policy(home, Policy(tuple(peers), generation))
 
 
 def write_member_policy(home: str, peers: Collection[PeerGrant]) -> None:

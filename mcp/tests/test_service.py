@@ -6,7 +6,7 @@ import os
 import threading
 import time
 import unittest
-from typing import Any
+from typing import Any, Callable
 
 from fake_ide import FakeIde, fake_ide
 from ide_agent_tabs import jsjson
@@ -50,6 +50,11 @@ class FakeTerminal(TerminalDriver):
 
     def input(self, ctx: TerminalContext, tab: TerminalTab, text: str) -> None:
         self.typed.append((tab["id"], text))
+
+
+class FakeRex(FakeTerminal):
+    name = "rex"
+    label = "Rex"
 
 
 class FakeLauncher:
@@ -125,6 +130,19 @@ class Setup:
     def tabs_file(self) -> list[dict[str, Any]]:
         with open(os.path.join(self.home, "terminal-tabs.json"), encoding="utf-8") as f:
             return json.load(f)["tabs"]
+
+
+def register_later(test: unittest.TestCase, holder: dict[str, Setup]) -> Callable[[str], None]:
+    def register(folder: str) -> None:
+        def later() -> None:
+            time.sleep(0.05)
+            ide = FakeIde("Android Studio", [{"name": "w", "path": folder, "focused": True}])
+            test.addCleanup(ide.close)
+            ide.register(holder["s"].home, "jetbrains-9")
+
+        threading.Thread(target=later, daemon=True).start()
+
+    return register
 
 
 def fresh_detection(home: str, shells: list[dict[str, str]] | None = None) -> None:
@@ -307,17 +325,7 @@ class OpenTabTest(unittest.TestCase):
 
     def test_a_named_ide_that_is_not_running_starts_and_takes_the_tab(self) -> None:
         holder: dict[str, Setup] = {}
-
-        def register_later(folder: str) -> None:
-            def later() -> None:
-                time.sleep(0.05)
-                ide = FakeIde("Android Studio", [{"name": "w", "path": folder, "focused": True}])
-                self.addCleanup(ide.close)
-                ide.register(holder["s"].home, "jetbrains-9")
-
-            threading.Thread(target=later, daemon=True).start()
-
-        launcher = FakeLauncher([STUDIO], register_later)
+        launcher = FakeLauncher([STUDIO], register_later(self, holder))
         s = Setup(self, config={"terminal": "fake-term", "ideStartTimeoutSec": 5}, ides=launcher)
         holder["s"] = s
         progress: list[tuple[float, float, str]] = []

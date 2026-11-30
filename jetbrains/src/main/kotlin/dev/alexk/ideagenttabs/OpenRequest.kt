@@ -148,7 +148,7 @@ data class OpenRequest(
             if (model != null && !MODEL_PATTERN.matches(model)) {
                 throw IllegalArgumentException("model must be 1 to 200 characters from letters, digits and . _ : / @ + -")
             }
-            val chosenVia = via?.let { LaunchVia.of(it) ?: throw IllegalArgumentException("via must be 'ori' or 'direct'") }
+            val chosenVia = via?.let { valued<LaunchVia>(it) ?: throw IllegalArgumentException("via must be 'ori' or 'direct'") }
             val ori = agent != null && agent.startsWith(ORI_PREFIX)
             if (ori && chosenVia == LaunchVia.DIRECT) {
                 throw IllegalArgumentException("agent $agent opens through Ori, so via must be 'ori' or left out")

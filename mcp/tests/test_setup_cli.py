@@ -252,6 +252,7 @@ class SettingsReportTest(unittest.TestCase):
                 "terminal": None,
                 "startIde": None,
                 "windowsTerminalProfile": None,
+                "tabHost": None,
                 "tabRouting": "project",
                 "terminalWindow": "last",
                 "warnings": [],
@@ -263,22 +264,34 @@ class SettingsReportTest(unittest.TestCase):
             "terminal": "rex",
             "startIde": "antigravity",
             "windowsTerminalProfile": "Ubuntu",
-            "tabRouting": "caller",
+            "tabHost": "rex",
+            "tabRouting": "fixed",
             "terminalWindow": "sideways",
         }
         settings = Setup(self, config=config).report()["settings"]
         self.assertEqual(
-            {k: settings[k] for k in ("terminal", "startIde", "windowsTerminalProfile", "tabRouting", "terminalWindow")},
+            {k: settings[k] for k in ("terminal", "startIde", "windowsTerminalProfile", "tabHost", "tabRouting", "terminalWindow")},
             {
                 "terminal": "rex",
                 "startIde": "antigravity",
                 "windowsTerminalProfile": "Ubuntu",
-                "tabRouting": "caller",
+                "tabHost": "rex",
+                "tabRouting": "fixed",
                 "terminalWindow": "last",
             },
         )
         self.assertEqual(len(settings["warnings"]), 1)
         self.assertIn("terminalWindow", settings["warnings"][0])
+
+    def test_the_settings_list_tab_host_directly_above_tab_routing(self) -> None:
+        keys = list(Setup(self).report()["settings"])
+        self.assertEqual(keys.index("tabHost") + 1, keys.index("tabRouting"))
+
+    def test_a_fixed_tab_routing_with_no_tab_host_warns(self) -> None:
+        settings = Setup(self, config={"tabRouting": "fixed"}).report()["settings"]
+        self.assertEqual(
+            settings["warnings"], ['tabRouting is "fixed" in config.json but tabHost is not set; new tabs follow the project order']
+        )
 
     def test_a_config_that_is_not_json_warns_and_keeps_the_defaults(self) -> None:
         settings = Setup(self, config="{nope").report()["settings"]
@@ -360,6 +373,11 @@ class TextReportTest(unittest.TestCase):
         self.assertIn("  windowsTerminalProfile  unset", self.lines)
         self.assertIn("  network   off", self.lines)
         self.assertIn("  wsl link  on; run `agent-tabs net wsl status` for the link", self.lines)
+
+    def test_the_settings_table_lists_tab_host_directly_above_tab_routing(self) -> None:
+        table = [line for line in self.lines if line.startswith(("  tabHost ", "  tabRouting "))]
+        self.assertEqual([line.split()[0] for line in table], ["tabHost", "tabRouting"])
+        self.assertEqual(self.lines.index(table[0]) + 1, self.lines.index(table[1]))
 
     def test_a_warning_prints_on_its_own_line(self) -> None:
         _code, text = Setup(self, config={"tabRouting": "everywhere"}).run()
