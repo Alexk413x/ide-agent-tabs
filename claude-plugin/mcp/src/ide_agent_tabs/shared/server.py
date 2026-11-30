@@ -13,7 +13,7 @@ from ..clock import now_iso
 from ..files import ensure_private_dir, read_text_if_exists
 from ..home import agent_tabs_home
 from ..liveness import pid_alive
-from ..server_copy import copy_root, own_build, write_copilot_config, write_port
+from ..server_copy import copy_root, own_build, write_copilot_bridge_config, write_copilot_config, write_port
 from ..version import PACKAGE_VERSION
 from .ancestry import Lookup, process_lookup
 from .front import Front, FrontDeps
@@ -41,7 +41,7 @@ IDLE_EXIT_MS = 8 * 60 * 60 * 1000
 IDLE_CHECK_S = 60.0
 STATE_CHECK_S = 2.0
 LOG_LIMIT_BYTES = 1024 * 1024
-# Repeated from profiles, whose imports slow the server's start; a server with the setting off never imports it.
+# Repeated from profiles, which this module imports only inside functions to keep its own import light.
 CONFIG_FILE = "config.json"
 SHARED_TRANSPORT_KEY = "sharedTransport"
 
@@ -170,6 +170,8 @@ class SharedServer:
             ensure_private_dir(copy_root(self.home))
             write_port(self.home, self.port)
             write_copilot_config(self.home, self.port, self.token)
+        with contextlib.suppress(OSError):
+            write_copilot_bridge_config(self.home, self.port)
         self.log(f"{SERVICE} {self.version} serving http://127.0.0.1:{self.port}/mcp for {self.home}")
         self.start_local()
         return True
@@ -178,12 +180,12 @@ class SharedServer:
         try:
             text = read_text_if_exists(os.path.join(self.home, CONFIG_FILE))
         except OSError:
-            return False
+            return True
         if text is None or SHARED_TRANSPORT_KEY not in text:
-            return False
+            return True
         from ..profiles import resolve_settings
 
-        return resolve_settings(None, text).terminal.shared_transport == "pipe"
+        return resolve_settings(None, text).terminal.shared_transport != "http"
 
     def start_local(self) -> None:
         if not self.pipe_transport_enabled():

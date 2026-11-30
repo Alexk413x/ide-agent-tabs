@@ -51,17 +51,17 @@ def prepare(test: unittest.TestCase, home: str, bridge_stub: bool = True, port: 
 
 
 class SharedTransportSettingTest(unittest.TestCase):
-    def test_the_setting_is_http_when_absent_or_http_and_pipe_when_set(self) -> None:
-        self.assertEqual(transport(None), ("http", []))
-        self.assertEqual(transport("{}"), ("http", []))
-        self.assertEqual(transport('{"sharedTransport": "http"}'), ("http", []))
+    def test_the_setting_is_pipe_when_absent_or_pipe_and_http_when_set_to_http(self) -> None:
+        self.assertEqual(transport(None), ("pipe", []))
+        self.assertEqual(transport("{}"), ("pipe", []))
         self.assertEqual(transport('{"sharedTransport": "pipe"}'), ("pipe", []))
+        self.assertEqual(transport('{"sharedTransport": "http"}'), ("http", []))
 
-    def test_an_unknown_value_warns_and_falls_back_to_http(self) -> None:
+    def test_an_unknown_value_warns_and_falls_back_to_pipe(self) -> None:
         for value in ('"socket"', '"PIPE"', "true", "1", '""'):
             with self.subTest(value=value):
                 got, warnings = transport(f'{{"sharedTransport": {value}}}')
-                self.assertEqual(got, "http")
+                self.assertEqual(got, "pipe")
                 self.assertEqual(len(warnings), 1)
                 self.assertIn('Ignoring sharedTransport in config.json: it must be "http" or "pipe"', warnings[0])
 
@@ -233,20 +233,28 @@ class ServiceTest(unittest.TestCase):
         self.assertRegex(entries[0], r"'--tab', 'term-\d+', '--agent', 'codex'")
 
     @POSIX_HOME
-    def test_http_and_an_absent_setting_leave_the_command_as_it_is(self) -> None:
+    def test_an_absent_or_unknown_setting_gives_the_bridge_entry_like_pipe(self) -> None:
         commands = []
-        for config in (None, {"sharedTransport": "http"}, {"sharedTransport": "bogus"}):
+        for config in ({"sharedTransport": "pipe"}, None, {"sharedTransport": "bogus"}):
             s = self.setup(config)
             args = self.opened_args(s)
             (entry,) = self.server_entries(args)
-            self.assertIn("url = 'http://127.0.0.1:", entry)
+            self.assertIn("command = ", entry)
+            self.assertIn("/bridge.py", entry)
             commands.append(re.sub(r"term-\d+", "ID", json.dumps([s.terminal.opened[-1][0].command, args]).replace(s.home, "H")))
         self.assertEqual(commands[0], commands[1])
         self.assertEqual(commands[0], commands[2])
 
     @POSIX_HOME
+    def test_http_leaves_the_http_entry_in_place(self) -> None:
+        s = self.setup({"sharedTransport": "http"})
+        (entry,) = self.server_entries(self.opened_args(s))
+        self.assertIn("url = 'http://127.0.0.1:", entry)
+        self.assertNotIn("bridge.py", entry)
+
+    @POSIX_HOME
     def test_pipe_changes_only_the_server_entry(self) -> None:
-        http_args = self.opened_args(self.setup(None))
+        http_args = self.opened_args(self.setup({"sharedTransport": "http"}))
         pipe_args = self.opened_args(self.setup({"sharedTransport": "pipe"}))
         self.assertEqual(len(http_args), len(pipe_args))
         changed = [a for a, b in zip(http_args, pipe_args) if a != b]

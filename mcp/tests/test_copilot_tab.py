@@ -22,7 +22,17 @@ from ide_agent_tabs.profiles import (
     is_copilot_command,
     with_copilot_http,
 )
-from ide_agent_tabs.server_copy import copilot_config, copilot_config_port, write_copilot_config
+from ide_agent_tabs.server_copy import (
+    COPILOT_BRIDGE_FILE,
+    bridge_copy_path,
+    copilot_bridge_config,
+    copilot_bridge_config_path,
+    copilot_bridge_config_port,
+    copilot_config,
+    copilot_config_port,
+    write_copilot_bridge_config,
+    write_copilot_config,
+)
 from ide_agent_tabs.shared.hub import Identity, session_key
 from shared_support import PROTOCOL, McpHttp, request, serve
 from store_host import StoreHost
@@ -195,6 +205,226 @@ class CopilotHttpTest(unittest.TestCase):
         self.assertEqual(copilot_config_port(home), server.port)
         with open(os.path.join(home, "mcp", "copilot-http.json"), encoding="utf-8") as f:
             self.assertEqual(json.load(f), copilot_config(server.port, server.token))
+
+
+PIPE_PORT = 47951
+
+
+class CopilotBridgeConfigTest(unittest.TestCase):
+    def home(self, python: bool = True, stub: bool = True, prefix: str = "iat-copilot-bridge-") -> str:
+        home = temp_home(self, prefix)
+        if python:
+            exe = os.path.join(home, "python.exe")
+            _touch(exe)
+            _write(os.path.join(home, "mcp", "python.json"), {"python": exe})
+        if stub:
+            _touch(bridge_copy_path(home, sys.platform))
+        return home
+
+    def path(self, home: str) -> str:
+        return os.path.join(home, "mcp", COPILOT_BRIDGE_FILE)
+
+    def test_the_file_is_a_local_stdio_entry_that_runs_the_bridge_stub_with_the_tab_variables(self) -> None:
+        home = self.home()
+        write_copilot_bridge_config(home, PIPE_PORT)
+        python = os.path.join(home, "python.exe")
+        stub = bridge_copy_path(home, sys.platform)
+        expected = {
+            "mcpServers": {
+                "ide-agent-tabs": {
+                    "type": "local",
+                    "command": python,
+                    "args": ["-I", "-S", stub, "--port", str(PIPE_PORT), "--home", home, "--cwd-from", "IDE_AGENT_TABS_CWD"],
+                    "env": {
+                        "IDE_AGENT_TABS_ID": "${IDE_AGENT_TABS_ID}",
+                        "IDE_AGENT_TABS_AGENT": "${IDE_AGENT_TABS_AGENT}",
+                        "IDE_AGENT_TABS_CWD": "${IDE_AGENT_TABS_CWD}",
+                    },
+                    "tools": ["*"],
+                }
+            }
+        }
+        with open(self.path(home), encoding="utf-8", newline="") as f:
+            text = f.read()
+        self.assertEqual(json.loads(text), expected)
+        self.assertEqual(text, json.dumps(expected, indent=2) + "\n")
+        self.assertEqual(copilot_bridge_config(python, stub, PIPE_PORT, home), expected)
+        if not WINDOWS:
+            self.assertEqual(stat.S_IMODE(os.stat(self.path(home)).st_mode), 0o600)
+
+    def test_a_new_port_rewrites_the_file(self) -> None:
+        home = self.home()
+        write_copilot_bridge_config(home, PIPE_PORT)
+        write_copilot_bridge_config(home, PIPE_PORT + 1)
+        self.assertEqual(copilot_bridge_config_port(home), PIPE_PORT + 1)
+
+    def test_the_file_is_not_written_without_the_interpreter_the_stub_or_a_safe_path(self) -> None:
+        for name, home in (
+            ("no interpreter record", self.home(python=False)),
+            ("no stub", self.home(stub=False)),
+            ("a space in the home", self.home(prefix="iat-copilot sp ace-")),
+        ):
+            with self.subTest(name):
+                write_copilot_bridge_config(home, PIPE_PORT)
+                self.assertFalse(os.path.exists(self.path(home)))
+        home = self.home()
+        os.remove(os.path.join(home, "python.exe"))
+        write_copilot_bridge_config(home, PIPE_PORT)
+        self.assertFalse(os.path.exists(self.path(home)))
+
+    def test_a_stale_file_is_removed_when_a_condition_stops_holding(self) -> None:
+        home = self.home()
+        write_copilot_bridge_config(home, PIPE_PORT)
+        self.assertTrue(os.path.isfile(self.path(home)))
+        os.remove(bridge_copy_path(home, sys.platform))
+        write_copilot_bridge_config(home, PIPE_PORT)
+        self.assertFalse(os.path.exists(self.path(home)))
+
+    def test_the_port_reader_takes_the_value_after_the_flag(self) -> None:
+        home = temp_home(self, "iat-copilot-bridge-")
+
+        def entry(args: Any) -> None:
+            _write(self.path(home), {"mcpServers": {"ide-agent-tabs": {"type": "local", "args": args}}})
+
+        entry(["-I", "-S", "/x/bridge.py", "--port", "47951", "--home", "/h"])
+        self.assertEqual(copilot_bridge_config_port(home), 47951)
+        for args in (
+            ["-I", "-S"],
+            ["--port"],
+            ["--port", "abc"],
+            ["--port", "0"],
+            ["--port", "65536"],
+            ["--port", "123456"],
+            ["--port", "-1"],
+            ["--port", 47951],
+            "--port 47951",
+            None,
+        ):
+            with self.subTest(args=args):
+                entry(args)
+                self.assertIsNone(copilot_bridge_config_port(home))
+
+    def test_the_port_reader_is_none_for_a_missing_or_foreign_file(self) -> None:
+        home = temp_home(self, "iat-copilot-bridge-")
+        self.assertIsNone(copilot_bridge_config_port(home))
+        for value in ([], {"mcpServers": []}, {"mcpServers": {"other": {"args": ["--port", "47951"]}}}):
+            _write(self.path(home), value)
+            self.assertIsNone(copilot_bridge_config_port(home))
+        with open(self.path(home), "w", encoding="utf-8") as f:
+            f.write("{")
+        self.assertIsNone(copilot_bridge_config_port(home))
+
+    def test_the_path_names_the_file_in_the_mcp_folder(self) -> None:
+        home = temp_home(self, "iat-copilot-bridge-")
+        expected = os.path.join(home, "mcp", "copilot-bridge.json")
+        self.assertEqual(copilot_bridge_config_path(home, sys.platform), expected.replace("\\", "/") if WINDOWS else expected)
+
+    def test_the_server_writes_the_file_at_its_claim_and_removes_a_stale_one(self) -> None:
+        home = self.home()
+        _write(self.path(home), {"stale": True})
+        server = serve(self, home, StoreHost(home))
+        self.assertEqual(copilot_bridge_config_port(home), server.port)
+        self.assertEqual(copilot_config_port(home), server.port)
+        other = self.home(stub=False)
+        _write(self.path(other), {"stale": True})
+        serve(self, other, StoreHost(other))
+        self.assertFalse(os.path.exists(self.path(other)))
+
+    def test_a_server_still_claims_its_port_when_the_file_cannot_be_written(self) -> None:
+        home = self.home()
+        os.makedirs(self.path(home))
+        server = serve(self, home, StoreHost(home))
+        self.assertEqual(copilot_config_port(home), server.port)
+
+
+class CopilotPipeChoiceTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.user, self.hooks = _hooks_file(self)
+
+    def home(self, bridge_port: int | None = PIPE_PORT, http_port: int | None = PIPE_PORT, prefix: str = "iat-copilot-pipe-") -> str:
+        home = temp_home(self, prefix)
+        _write(os.path.join(home, "mcp", "port.json"), {"port": PIPE_PORT})
+        if http_port is not None:
+            write_copilot_config(home, http_port, TOKEN)
+        if bridge_port is not None:
+            exe = os.path.join(home, "python.exe")
+            _touch(exe)
+            _write(os.path.join(home, "mcp", "python.json"), {"python": exe})
+            _touch(bridge_copy_path(home, sys.platform))
+            write_copilot_bridge_config(home, bridge_port)
+        return home
+
+    def config(self, home: str, name: str) -> str:
+        path = os.path.join(home, "mcp", name)
+        return path.replace("\\", "/") if WINDOWS else path
+
+    def test_pipe_chooses_the_bridge_file_and_http_chooses_the_http_file(self) -> None:
+        home = self.home()
+        piped = copilot_http(home, WINDOWS, self.hooks, lambda _p: True, pipe=True)
+        plain = copilot_http(home, WINDOWS, self.hooks, lambda _p: True)
+        assert piped is not None and plain is not None
+        self.assertEqual((piped.config, piped.port), (self.config(home, "copilot-bridge.json"), PIPE_PORT))
+        self.assertEqual((plain.config, plain.port), (self.config(home, "copilot-http.json"), PIPE_PORT))
+
+    def test_pipe_falls_back_to_the_http_file_without_a_usable_bridge_file(self) -> None:
+        for name, home in (("no bridge file", self.home(bridge_port=None)), ("another port", self.home(bridge_port=PIPE_PORT + 1))):
+            with self.subTest(name):
+                http = copilot_http(home, WINDOWS, self.hooks, lambda _p: True, pipe=True)
+                assert http is not None
+                self.assertEqual(http.config, self.config(home, "copilot-http.json"))
+
+    def test_pipe_gives_nothing_for_a_path_with_a_space(self) -> None:
+        home = self.home(prefix="iat-copilot sp ace-")
+        self.assertIsNone(copilot_http(home, WINDOWS, self.hooks, lambda _p: True, pipe=True))
+
+    def test_pipe_with_neither_file_gives_nothing(self) -> None:
+        home = self.home(bridge_port=None, http_port=None)
+        self.assertIsNone(copilot_http(home, WINDOWS, self.hooks, lambda _p: True, pipe=True))
+
+    def test_the_bridge_file_alone_does_not_serve_a_tab_that_asks_for_http(self) -> None:
+        home = self.home(http_port=None)
+        self.assertIsNone(copilot_http(home, WINDOWS, self.hooks, lambda _p: True))
+        http = copilot_http(home, WINDOWS, self.hooks, lambda _p: True, pipe=True)
+        assert http is not None
+        self.assertTrue(http.config.endswith("copilot-bridge.json"))
+
+    def test_the_hooks_file_and_the_health_check_gate_the_bridge_file_too(self) -> None:
+        home = self.home()
+        asked: list[int] = []
+
+        def answers(port: int) -> bool:
+            asked.append(port)
+            return False
+
+        self.assertIsNone(copilot_http(home, WINDOWS, self.hooks, answers, pipe=True))
+        self.assertEqual(asked, [PIPE_PORT])
+        _user, missing = _hooks_file(self, registered=False)
+        self.assertIsNone(copilot_http(home, WINDOWS, missing, lambda _p: True, pipe=True))
+        self.assertEqual(asked, [PIPE_PORT])
+
+    def test_a_terminal_tab_takes_the_bridge_file_by_default_and_the_http_file_when_set_to_http(self) -> None:
+        for config, name in (
+            (None, "copilot-bridge.json"),
+            ({"sharedTransport": "pipe"}, "copilot-bridge.json"),
+            ({"sharedTransport": "http"}, "copilot-http.json"),
+        ):
+            with self.subTest(config=config):
+                s = Setup(self, config={"terminal": "fake-term", **(config or {})}, user_home=self.user)
+                _touch(os.path.join(s.home, "python.exe"))
+                _write(os.path.join(s.home, "mcp", "python.json"), {"python": os.path.join(s.home, "python.exe")})
+                _touch(bridge_copy_path(s.home, sys.platform))
+                server = serve(self, s.home, StoreHost(s.home))
+                s.service.open_tab({"path": s.work, "agent": "copilot", "ide": "fake-term"})
+                spec = s.terminal.opened[-1][0]
+                self.assertEqual(spec.args, ["--additional-mcp-config", "@" + os.path.join(s.home, "mcp", name)])
+                self.assertEqual(spec.env, {CWD_ENV: cwd_header(s.work)})
+                server.stop("test")
+
+
+def _touch(path: str) -> None:
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8"):
+        pass
 
 
 def _modern(port: int, token: str, method: str, params: dict[str, Any], headers: dict[str, str]) -> dict[str, Any]:

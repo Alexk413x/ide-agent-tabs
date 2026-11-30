@@ -11,6 +11,7 @@ import threading
 import time
 import unittest
 from typing import Any, Callable, NamedTuple
+from urllib.parse import quote
 
 from ide_agent_tabs.shared import bridge as bridge_module
 from ide_agent_tabs.shared.bridge import (
@@ -22,10 +23,12 @@ from ide_agent_tabs.shared.bridge import (
     Transport,
     Wire,
     connect,
+    cwd_header_from,
     local_endpoint,
     open_endpoint,
     open_loopback,
 )
+from ide_agent_tabs.shared.headers import helper_headers, option_env
 from ide_agent_tabs.shared.peer import LocalEndpoint
 from ide_agent_tabs.shared.state import SERVICE, ServerState, ensure_token, health_proof, write_state
 from shared_support import free_port
@@ -479,6 +482,49 @@ class ConcurrencyTest(RelayCase):
         sock = socket.socket()
         self.addCleanup(sock.close)
         self.assertFalse(pending.attach(SocketWire(sock, False)))
+
+
+CWD_FLAGS = ["--port", "47828", "--cwd-from", "IDE_AGENT_TABS_CWD"]
+
+
+class CwdFromTest(unittest.TestCase):
+    def test_a_printable_ascii_value_is_the_header_as_is(self) -> None:
+        for value in ("/work/dir", "C:\\work\\my repo", "/w/%E6%97%A5", "$HOME/x", "a" * 3072, " "):
+            with self.subTest(value=value[:20]):
+                self.assertEqual(cwd_header_from(CWD_FLAGS, {"IDE_AGENT_TABS_CWD": value}), value)
+
+    def test_an_unexpanded_placeholder_too_long_or_non_ascii_value_is_refused(self) -> None:
+        for value in ("${IDE_AGENT_TABS_CWD}", "${", "", "a" * 3073, "/w/日本", "/w/\x7f", "/w/\n", "/w/\t"):
+            with self.subTest(value=value[:20]):
+                self.assertIsNone(cwd_header_from(CWD_FLAGS, {"IDE_AGENT_TABS_CWD": value}))
+
+    def test_an_unset_variable_or_a_missing_flag_gives_nothing(self) -> None:
+        self.assertIsNone(cwd_header_from(CWD_FLAGS, {}))
+        self.assertIsNone(cwd_header_from(["--port", "47828"], {"IDE_AGENT_TABS_CWD": "/w"}))
+        self.assertIsNone(cwd_header_from([], {"IDE_AGENT_TABS_CWD": "/w"}))
+
+    def test_only_the_tab_folder_variable_is_accepted(self) -> None:
+        for name in ("HOME", "IDE_AGENT_TABS_ID", "ide_agent_tabs_cwd", "IDE_AGENT_TABS_CWD2", ""):
+            with self.subTest(name=name):
+                self.assertIsNone(cwd_header_from(["--cwd-from", name], {name: "/w", "IDE_AGENT_TABS_CWD": "/w"}))
+
+    def test_the_flag_is_found_among_the_other_pairs(self) -> None:
+        argv = ["-x", "1", "--cwd-from", "IDE_AGENT_TABS_CWD", "--tab", "t1"]
+        self.assertEqual(cwd_header_from(argv, {"IDE_AGENT_TABS_CWD": "/w"}), "/w")
+        self.assertEqual(option_env(argv), {"IDE_AGENT_TABS_ID": "t1"})
+
+
+class HelperCwdHeaderTest(unittest.TestCase):
+    def headers(self, **kwargs: Any) -> dict[str, str]:
+        home = temp_home(self, "iat-cwd-header-")
+        env = {"IDE_AGENT_TABS_HOME": home, "CLAUDE_PLUGIN_OPTION_SERVER_PORT": str(free_port())}
+        return helper_headers(env, home, 0.1, 0, launcher=os.path.join(home, "missing.py"), **kwargs)
+
+    def test_a_given_header_replaces_the_working_folder(self) -> None:
+        self.assertEqual(self.headers(cwd_header="/given%20x")["X-Agent-Tabs-Cwd"], "/given%20x")
+
+    def test_without_one_the_header_is_the_encoded_working_folder(self) -> None:
+        self.assertEqual(self.headers()["X-Agent-Tabs-Cwd"], quote(os.getcwd(), safe="/: \\"))
 
 
 class OutputTest(unittest.TestCase):

@@ -13,6 +13,7 @@ from ide_agent_tabs.shared.state import read_token
 from shared_support import free_port, reset_store_mode, serve
 from store_host import StoreHost
 from support import ROOT, temp_home
+from test_bridge_e2e import BridgeProcess
 from test_hook import git_bash
 
 PLUGIN = os.path.join(ROOT, "claude-plugin")
@@ -31,28 +32,66 @@ def clean_env(home: str, **extra: str) -> dict[str, str]:
     return env
 
 
-class McpJsonTest(unittest.TestCase):
-    def test_the_entry_keeps_the_shape_sentinel_swarm_copies(self) -> None:
-        entry = mcp_entry()
-        self.assertEqual(entry["type"], "http")
-        self.assertEqual(entry["url"], "http://127.0.0.1:${user_config.server_port}/mcp")
-        self.assertEqual(entry["timeout"], 300000)
-        helper = str(entry["headersHelper"])
-        self.assertEqual(set(PLACEHOLDER.findall(helper)), {"CLAUDE_PLUGIN_ROOT"})
-        self.assertNotIn("node", helper.split())
-        self.assertEqual([part.split()[0] for part in helper.split("||")], ["py", "python3", "python"])
+LAUNCH = os.path.join(PLUGIN, "mcp", "launch")
 
-    def test_the_helper_command_runs_in_the_shell_claude_code_uses_and_prints_the_token(self) -> None:
+
+class McpJsonTest(unittest.TestCase):
+    def test_the_entry_runs_the_bridge_launcher_as_a_stdio_server(self) -> None:
+        entry = mcp_entry()
+        self.assertEqual(
+            entry,
+            {
+                "command": "${CLAUDE_PLUGIN_ROOT}/mcp/launch/agent-bridge",
+                "args": ["--port", "${user_config.server_port}"],
+                "timeout": 300000,
+            },
+        )
+        text = json.dumps(entry)
+        self.assertEqual(set(PLACEHOLDER.findall(text)), {"CLAUDE_PLUGIN_ROOT", "user_config.server_port"})
+        self.assertNotIn("node", text)
+        for key in ("type", "url", "headersHelper"):
+            self.assertNotIn(key, entry)
+
+    def test_both_launchers_exist_and_have_the_line_endings_of_their_shell(self) -> None:
+        with open(os.path.join(LAUNCH, "agent-bridge"), "rb") as f:
+            sh = f.read()
+        with open(os.path.join(LAUNCH, "agent-bridge.cmd"), "rb") as f:
+            cmd = f.read()
+        self.assertTrue(sh.startswith(b"#!/bin/sh\n"))
+        self.assertNotIn(b"\r", sh)
+        self.assertTrue(cmd.startswith(b"@echo off\r\n"))
+        self.assertEqual(cmd.count(b"\n"), cmd.count(b"\r\n"))
+        if sys.platform != "win32":
+            self.assertTrue(os.access(os.path.join(LAUNCH, "agent-bridge"), os.X_OK))
+
+
+def launcher_command(port: int) -> str | list[str]:
+    if sys.platform == "win32":
+        path = os.path.join(LAUNCH, "agent-bridge.cmd")
+        # Claude Code hands cmd.exe the command line as is, which list2cmdline's quoting would change.
+        return f'cmd.exe /d /s /c ""{path}" --port {port}"'
+    return [os.path.join(LAUNCH, "agent-bridge"), "--port", str(port)]
+
+
+class BridgeLauncherTest(unittest.TestCase):
+    def test_the_launcher_starts_the_bridge_and_relays_an_initialize_to_the_server(self) -> None:
         home = temp_home(self, "iat-launch-")
         server = serve(self, home, StoreHost(home), version="99.0.0")
-        command = str(mcp_entry()["headersHelper"]).replace("${CLAUDE_PLUGIN_ROOT}", PLUGIN.replace("\\", "/"))
-        # Claude Code hands cmd.exe the command line as is, which list2cmdline's quoting would change.
-        shell: str | list[str] = f'cmd.exe /d /s /c "{command}"' if sys.platform == "win32" else ["/bin/sh", "-c", command]
-        env = clean_env(home, CLAUDE_CODE_MCP_SERVER_URL=f"http://127.0.0.1:{server.port}/mcp")
-        done = subprocess.run(shell, env=env, capture_output=True, timeout=60, check=False, stdin=subprocess.DEVNULL)
-        headers = json.loads(done.stdout.decode("utf-8").strip().splitlines()[-1])
-        self.assertEqual(headers["Authorization"], f"Bearer {server.token}")
-        self.assertRegex(headers["X-Agent-Tabs-Pid"], r"^\d+$")
+        bridge = BridgeProcess(self, home, server.port, command=launcher_command(server.port), env=clean_env(home))
+        bridge.send(
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "launch-test", "version": "1"}},
+            }
+        )
+        reply = bridge.reply()
+        self.assertEqual(reply["id"], 1, bridge.stderr)
+        self.assertEqual(reply["result"]["protocolVersion"], "2025-06-18")
+        assert bridge.child.stdin is not None
+        bridge.child.stdin.close()
+        self.assertEqual(bridge.child.wait(10), 0, bridge.stderr)
 
 
 def server_hook_commands() -> dict[str, str]:

@@ -24,7 +24,7 @@ class CodexManifestTest(unittest.TestCase):
             self.assertEqual(codex[key], claude[key], key)
 
     def test_it_declares_no_mcp_server(self) -> None:
-        # Codex follows mcpServers in the Claude manifest when it finds no .codex-plugin, loads the HTTP
+        # Codex follows mcpServers in the Claude manifest when it finds no .codex-plugin, loads that
         # entry, cannot expand ${user_config.server_port}, and fails to start every thread.
         self.assertNotIn("mcpServers", read_json(".codex-plugin", "plugin.json"))
 
