@@ -3,7 +3,7 @@ from __future__ import annotations
 import os
 import sys
 from collections.abc import Mapping, Sequence
-from typing import Any, Callable, NamedTuple
+from typing import Any, Callable, NamedTuple, cast
 
 from .detection import DRIVER_ERRORS, unavailable_reason
 from .editor_clis import path_var_of
@@ -191,6 +191,7 @@ def build_report(deps: SetupDeps) -> Report:
             "windowsTerminalProfile": terminal.windows_terminal_profile,
             "tabHost": terminal.tab_host,
             "tabRouting": terminal.tab_routing,
+            "rexHosts": list(terminal.rex_hosts),
             "terminalWindow": terminal.terminal_window,
             "warnings": settings.warnings,
         },
@@ -204,6 +205,8 @@ def _table(rows: list[tuple[str, ...]], indent: str = "  ") -> list[str]:
 
 
 def _shown(value: object) -> str:
+    if isinstance(value, list):
+        return ", ".join(cast("list[str]", value)) or "unset"
     return "unset" if value is None else str(value)
 
 
@@ -263,7 +266,7 @@ def render_text(report: Report) -> str:
     lines += _table(
         [
             (key, _shown(settings[key]))
-            for key in ("terminal", "startIde", "windowsTerminalProfile", "tabHost", "tabRouting", "terminalWindow")
+            for key in ("terminal", "startIde", "windowsTerminalProfile", "tabHost", "tabRouting", "rexHosts", "terminalWindow")
         ]
     )
     lines += [f"  warning: {w}" for w in settings["warnings"]]

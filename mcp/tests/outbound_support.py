@@ -56,6 +56,12 @@ class FakeService:
         self.closed.append(tab_id)
         return {"id": tab_id, "closed": True}
 
+    def rex_host(self, host: str) -> str | None:
+        return None
+
+    def rex_tab(self, tab_id: str | None) -> dict[str, Any] | None:
+        return None
+
 
 class FakeHandoffs:
     def __init__(self) -> None:

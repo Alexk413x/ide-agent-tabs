@@ -19,6 +19,7 @@ from . import link, wire
 from .link_host import is_link_peer
 from .origin import REMOTE_ORIGIN_REFUSAL, REMOTE_REPLY_REFUSAL, Caller, OriginChecker
 from .policy import ALIAS, DEFAULT_PORT, NetworkConfig, PeerGrant, PolicyError, load_network_config
+from .remote_launch import REFUSED_FIELD
 from .store import NetStore, NetStoreError
 from .transport import network_enabled
 
@@ -52,6 +53,10 @@ _SHELL_UNSAFE = frozenset("\"'`$;|&<>%")
 
 
 class OutboundError(Exception):
+    pass
+
+
+class NoRoute(OutboundError):
     pass
 
 
@@ -141,7 +146,7 @@ class Outbound:
     def _admit(self, caller: Caller) -> NetworkConfig:
         config = link.load_config(self.home)
         if not network_enabled(config):
-            raise OutboundError(NETWORK_OFF)
+            raise NoRoute(NETWORK_OFF)
         self.require_local_origin(caller)
         if not any(is_inside(caller.path, folder) for folder in config.outbound_folders):
             raise OutboundError(FOLDER_REFUSAL)
@@ -167,10 +172,22 @@ class Outbound:
             raise OutboundError("the peer policy can't be read") from None
         found = next((p for p in peers if p.label == label), None)
         if found is None:
-            raise OutboundError(f"no trusted peer is labeled {label}")
+            raise NoRoute(f"no trusted peer is labeled {label}")
         if not is_link_peer(found.device_id) and link.guest_clash(self.home, label):
             raise OutboundError(f"a peer and a linked WSL guest are both labeled {label}; rename the peer with agent-tabs net rename")
         return found
+
+    def has_peer(self, label: str) -> bool:
+        if not network_enabled(link.load_config(self.home)):
+            return False
+        try:
+            return any(peer.label == label for peer in link.effective_policy(self.home).peers)
+        except PolicyError:
+            return False
+
+    def admit_rex(self, caller: Caller) -> None:
+        self.require_local_origin(caller)
+        self._take_slot(caller.session)
 
     def names_peer(self, to: object) -> bool:
         target = parse_remote_name(to)
@@ -305,7 +322,7 @@ class Outbound:
             raise OutboundError("host must be a peer label")
         for key in OPEN_REFUSED_FIELDS:
             if given.get(key):
-                raise OutboundError(f"{key} can't be set when host is given; the peer builds the launch itself")
+                raise OutboundError(REFUSED_FIELD.format(key=key))
         agent, folder, task, model = given.get("agent"), given.get("path"), given.get("prompt"), given.get("model")
         if agent not in wire.OPEN_AGENTS:
             raise OutboundError(f"agent must be one of {', '.join(wire.OPEN_AGENTS)} when host is given")
@@ -502,6 +519,12 @@ class SessionNet:
 
     def names_peer(self, to: object) -> bool:
         return self.outbound.names_peer(to)
+
+    def has_peer(self, label: str) -> bool:
+        return self.outbound.has_peer(label)
+
+    def admit_rex(self) -> None:
+        self.outbound.admit_rex(self._caller())
 
     def send(self, given: Mapping[str, Any]) -> dict[str, Any]:
         return self.outbound.send(self._caller(), given)

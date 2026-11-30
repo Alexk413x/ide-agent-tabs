@@ -3,6 +3,36 @@
 Each entry names the Claude Code plugin version (`claude-plugin/.claude-plugin/plugin.json`) and the
 bundled IDE versions when they change. Tags are `ide-agent-tabs--v<version>`.
 
+## 0.14.9
+
+Plugin and MCP server 0.14.9. The IDE versions don't change.
+
+### Added
+
+- Remote tabs through Rex. Agent Tabs can open, list and close agent tabs on another machine through the
+  Rex connection between the two machines, with no Agent Tabs network. Add the Rex host labels to
+  `rexHosts` in `config.json`, such as `["Marbles Pc"]`, then call `open_tab` or `close_tab` with `host` set
+  to the lowercase label, such as `marbles-pc`. A trusted network peer with that label still wins while the
+  network is on. The tab runs Claude Code or Codex with a pinned permission mode, takes its task as the CLI
+  prompt, and its message tools ask for permission. `list_tabs` shows these tabs with `remote` and
+  `via: "rex"`, and marks a host that does not answer as `offline`. `agent-tabs setup` lists `rexHosts`.
+  `send_message` reaches such a tab only when both machines also share an Agent Tabs hub.
+- Registered agents connect through the stdio bridge. Antigravity CLI, OpenCode, Grok Build, Pi, Hermes,
+  Qwen Code, Goose, and a Codex or Copilot CLI session registered outside a tab now run the bridge to the
+  shared server in place of a standalone server. Each session costs one small process, about 20 MB
+  resident, in place of about 35 to 41 MB. When no shared server answers, the bridge runs the standalone
+  server inside its own process and logs one line. `"sharedTransport": "http"` in `config.json` keeps the
+  standalone entries. A plugin update, or a change to the setting or the port, rewrites the entries at the
+  next Claude Code session start; otherwise run `sync-ides --register` again.
+
+### Fixed
+
+- On Windows, the process start lookup reports a process that has exited as gone, even while another
+  process still holds a handle to it. Before, the server could treat an exited peer as still running.
+- The bridge starts the shared server when it runs from the server copy under the Agent Tabs home. Before,
+  it looked for the launcher in a folder that does not exist in the copy, so a Codex tab's bridge could
+  not start a stopped server.
+
 ## 0.14.8
 
 Plugin and MCP server 0.14.8, with VS Code 0.1.40 and JetBrains 0.4.22.

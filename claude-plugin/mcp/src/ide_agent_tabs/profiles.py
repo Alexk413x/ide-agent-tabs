@@ -5,11 +5,11 @@ import os
 import re
 from collections.abc import Mapping, Sequence
 from types import MappingProxyType
-from typing import Any, Callable, NamedTuple
+from typing import Any, Callable, NamedTuple, cast
 
 from .ide_catalog import find_ide_entry
 from .jev.settings import CONFIG_FILE, JEV_OFF, JevSettings, parse_jev_settings
-from .jsjson import entries, is_finite, parse, trim, utf16_len
+from .jsjson import entries, is_finite, parse, stringify, trim, utf16_len
 from .jspath import posix_is_absolute, win32_is_absolute
 
 DEFAULT_AGENT = "claude"
@@ -29,10 +29,14 @@ MAX_IDE_START_TIMEOUT_SEC = 3600
 WT_PROFILE_KEY = "windowsTerminalProfile"
 START_IDE_KEY = "startIde"
 TAB_HOST_KEY = "tabHost"
+REX_HOSTS_KEY = "rexHosts"
+MAX_HOST_CHARS = 32
 
 _WT_PROFILE = re.compile(r'[^\s\x00-\x1f\x7f-\x9f;"-][^\s\x00-\x1f\x7f-\x9f;"]{0,79}')
 _PROFILE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 _BAD_ENV_NAME = re.compile("[=\\s\ufeff\x00]")
+_NOT_HOST_CHARS = re.compile(r"[^a-z0-9]+")
+_CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
 
 Env = dict[str, str]
 _NO_ENV: Mapping[str, str] = MappingProxyType({})
@@ -585,6 +589,7 @@ class TerminalSettings(NamedTuple):
     windows_terminal_profile: str | None = None
     start_ide: str | None = None
     tab_host: str | None = None
+    rex_hosts: tuple[str, ...] = ()
 
 
 def variant_settings(t: TerminalSettings) -> dict[str, bool]:
@@ -642,6 +647,46 @@ def _named(config: dict[str, Any], key: str, valid: Callable[[str], bool], rest:
     return None
 
 
+def rex_host_name(label: str) -> str:
+    return _NOT_HOST_CHARS.sub("-", label.lower()).strip("-")
+
+
+def _rex_label_problem(label: object) -> str | None:
+    if not isinstance(label, str):
+        return "a Rex host label is a string"
+    if _CONTROL.search(label):
+        return "it holds a control character"
+    name = rex_host_name(label)
+    if name == "":
+        return "it holds no letter or digit"
+    if len(name) > MAX_HOST_CHARS:
+        return f"its host name {name} is longer than {MAX_HOST_CHARS} characters"
+    return None
+
+
+def _rex_hosts(config: dict[str, Any], warnings: list[str]) -> tuple[str, ...]:
+    value = config.get(REX_HOSTS_KEY)
+    if value is None:
+        return ()
+    if not isinstance(value, list):
+        warnings.append(f"Ignoring {REX_HOSTS_KEY} in {CONFIG_FILE}: it must be a list of Rex host labels")
+        return ()
+    labels: dict[str, str] = {}
+    for item in cast("list[object]", value):
+        problem = _rex_label_problem(item)
+        if problem is not None or not isinstance(item, str):
+            warnings.append(f"Ignoring {stringify(item)} in {REX_HOSTS_KEY} in {CONFIG_FILE}: {problem}")
+            continue
+        name = rex_host_name(item)
+        if name in labels:
+            warnings.append(
+                f"Ignoring {stringify(item)} in {REX_HOSTS_KEY} in {CONFIG_FILE}: it names the same host as {stringify(labels[name])}"
+            )
+            continue
+        labels[name] = item
+    return tuple(labels.values())
+
+
 def read_terminal_settings(config: dict[str, Any], warnings: list[str]) -> TerminalSettings:
     tab_routing = _choice(config, "tabRouting", ("project", "caller", "fixed"), warnings)
     terminal_window = _choice(config, "terminalWindow", ("last", "dedicated"), warnings)
@@ -686,6 +731,7 @@ def read_terminal_settings(config: dict[str, Any], warnings: list[str]) -> Termi
         f'it must be "auto", a terminal ({", ".join(TERMINAL_NAMES)}), or an IDE name such as vscode, antigravity or idea',
         warnings,
     )
+    rex_hosts = _rex_hosts(config, warnings)
     if tab_routing == "fixed" and tab_host is None:
         warnings.append(f'tabRouting is "fixed" in {CONFIG_FILE} but {TAB_HOST_KEY} is not set; new tabs follow the project order')
     return TerminalSettings(
@@ -705,6 +751,7 @@ def read_terminal_settings(config: dict[str, Any], warnings: list[str]) -> Termi
         windows_terminal_profile=wt_profile,
         start_ide=start_ide,
         tab_host=tab_host,
+        rex_hosts=rex_hosts,
     )
 
 

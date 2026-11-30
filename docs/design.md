@@ -258,6 +258,19 @@ them.
 
 #### Registration and state for the added agents
 
+Unless `sharedTransport` in `config.json` is `"http"`, each entry below runs the stdio bridge, `<python> -I -S <bridge.py> --port <port> --home <home> --agent <name> --fallback stdio`, where a bullet shows `<server>` or `-I -S <server>`. With `"http"`, it runs the standalone server, `mcp_server.py`, as before. The bridge starts the way the standalone server did, so it has the same environment and working folder. Each CLI's own behavior:
+
+| Agent | Environment the bridge gets | Working folder | Checked |
+|---|---|---|---|
+| Codex | `IDE_AGENT_TABS_ID`, `IDE_AGENT_TABS_AGENT`, `IDE_AGENT_TABS_HOME` (`env_vars`). `--agent`, `--home` and `--owner self` carry the rest. | The session's folder | Run: Codex 0.172.0 `app-server` on Linux. The bridge was a direct child of Codex, and the session showed the thread's folder. |
+| Copilot CLI | The `env` table: the tab variables and `IDE_AGENT_TABS_CWD`, unexpanded outside a tab | The bridge's own folder, or `IDE_AGENT_TABS_CWD` when `--cwd-from` names it and Copilot expands it | Listed only: `copilot mcp list`. Copilot starts no MCP server before sign-in. |
+| Antigravity CLI | Its own environment | `agy`'s working folder | Run as far as possible: `agy acp` started the bridge as a child of `agy` in its folder, then stopped at "Authentication required". |
+| Grok Build | Its own environment (no `env` table) | Not checked; assumed to be the session's folder | Format only, not run |
+| Pi, Hermes, Qwen Code | The `env` table, which names `IDE_AGENT_TABS_ID` and `IDE_AGENT_TABS_AGENT` | Not checked; assumed to be the session's folder | Format only, not run |
+| OpenCode, Goose | Not checked. The Goose entry lists no `env_keys`, and whether Goose passes the tab's `IDE_AGENT_TABS_ID` is untested. | Not checked; assumed to be the session's folder | Format only, not run |
+
+The session's folder is the bridge's working folder, so it matches the CLI's folder only where the CLI starts the bridge in it. The session's agent is `--agent`.
+
 - **Grok Build** (`grok`).
   - `--register grok` writes `[mcp_servers.ide-agent-tabs]` (`command = "<python>"`, `args = ["-I", "-S", <server>]`) to
     `$GROK_HOME/config.toml`, by default `~/.grok/config.toml`, with no `env` table: Grok passes its own
@@ -795,7 +808,7 @@ its own, such as a peer test or delegated work, passes no `focus`. With `auto`, 
 `never` decide alone and ignore it. The New Agent Tab button and the open-on-startup tab don't use the setting; they always take focus. What
 `focus: false` does depends on the host; see [Focus](#focus).
 
-Six more settings in `config.json` don't depend on where a tab opens:
+Seven more settings in `config.json` don't depend on where a tab opens:
 
 | Setting | Key | Values | Default |
 |---|---|---|---|
@@ -805,6 +818,7 @@ Six more settings in `config.json` don't depend on where a tab opens:
 | Close the old tab after a handoff | `closeAfterHandoff` | `true`: the new session closes the old tab. `false`: the old tab stays open, marked `handedOffTo`. See [Handoff](#handoff). | `true` |
 | Allow resuming closed sessions | `allowResume` | `true`: `resume_tab` reopens closed sessions. `false`: it refuses every call. See [Resume](#resume). | `true` |
 | Wait for a started IDE | `ideStartTimeoutSec` | Seconds to wait for an IDE that `open_tab`, `handoff` or `resume_tab` started by name to register, above 0 and at most 3600. After that the tab opens in the fallback. Only `config.json` sets it. | `180` |
+| Rex hosts | `rexHosts` | A list of Rex host labels, such as `["Marbles Pc"]`, that `open_tab` and `close_tab` may use as `host`. See [Remote tabs through Rex](#remote-tabs-through-rex). Only `config.json` sets it. | none: off |
 
 VS Code shows the first five in the **Agent Tabs** section, as `ideAgentTabs.showOriAgents`, `ideAgentTabs.showLmStudioAgents`, `ideAgentTabs.showOllamaAgents`,
 `ideAgentTabs.closeAfterHandoff` and `ideAgentTabs.allowResume`. JetBrains shows them on the Agent Tabs
@@ -870,7 +884,7 @@ then the Jev rules when Jev is on. Claude Code cuts each server's instructions a
 
 Claude Code sessions share one Python server per machine. Each session reaches it through a stdio bridge
 that relays over the local endpoint or Streamable HTTP on loopback (see [Local endpoint and stdio
-bridge](#local-endpoint-and-stdio-bridge)). The other agent CLIs keep their stdio servers. This section
+bridge](#local-endpoint-and-stdio-bridge)). The other agent CLIs that `sync-ides --register` registers reach it through the same bridge, and keep their own stdio server as the fallback. This section
 records what Claude Code does over HTTP, measured against the 0.8.0 Node server, and the numbers the
 shared server was built against.
 
@@ -934,10 +948,10 @@ One Python process, `claude-plugin/mcp/launch/shared_server.py`, serves every Cl
 machine at `http://127.0.0.1:<port>/mcp`. The port is the plugin option `server_port`, 47828 by default,
 in the 47821-47829 block where each of the author's plugins takes one slot. Codex and Copilot CLI tabs
 connect to it when they can (see [Codex tabs](#codex-tabs) and [Copilot tabs](#copilot-tabs)).
-Antigravity CLI, OpenCode, Grok Build, Pi, Hermes, Qwen Code and Goose keep their own stdio server
-(`mcp_server.py`) and never connect to the shared server. So do a Codex or Copilot CLI session that is
-registered outside a tab. A shim per session would cost almost as much memory as the server it forwards to.
-Claude Code accepts that cost (see [Local endpoint and stdio bridge](#local-endpoint-and-stdio-bridge)).
+Antigravity CLI, OpenCode, Grok Build, Pi, Hermes, Qwen Code and Goose, and a Codex or Copilot CLI session
+that is registered outside a tab, connect through the stdio bridge too. Their registration runs the bridge
+unless `sharedTransport` is `"http"`, and the bridge runs the standalone stdio server (`mcp_server.py`) when
+no shared server answers (see [Local endpoint and stdio bridge](#local-endpoint-and-stdio-bridge)).
 
 `claude-plugin/mcp/claude.mcp.json`, named by `mcpServers` in the Claude manifest, declares the server as
 a stdio entry: `"command": "${CLAUDE_PLUGIN_ROOT}/mcp/launch/agent-bridge"`, `"args": ["--port",
@@ -1007,7 +1021,7 @@ A tool call that the client drops is cancelled. The front sends no progress noti
 
 ### Local endpoint and stdio bridge
 
-Unless `"sharedTransport"` in `config.json` is `"http"`, the shared server opens a second listener beside its loopback port. The operating system names the process on the other end of a connection to that listener. A stdio bridge relays an agent's MCP stream to the server over it. Claude Code sessions, Codex tabs and Copilot CLI tabs use the bridge. With `"http"`, the server opens no socket, no pipe and no endpoint file, and the bridge of a Claude Code session relays over loopback. The server reads the setting when it claims its port, so a change takes effect when the server restarts.
+Unless `"sharedTransport"` in `config.json` is `"http"`, the shared server opens a second listener beside its loopback port. The operating system names the process on the other end of a connection to that listener. A stdio bridge relays an agent's MCP stream to the server over it. Claude Code sessions, Codex tabs, Copilot CLI tabs and the agents that `sync-ides --register` registers use the bridge. With `"http"`, the server opens no socket, no pipe and no endpoint file, and the bridge of a Claude Code session relays over loopback. The server reads the setting when it claims its port, so a change takes effect when the server restarts.
 
 **Endpoint.** The listener opens after the server claims its TCP port, and it speaks the same HTTP/1.1 as the loopback listener, with the same bearer token and `X-Agent-Tabs-*` headers. One request uses one connection.
 
@@ -1035,8 +1049,9 @@ The server reads the peer at accept, before it reads a byte, and closes the conn
 - A Claude Code session starts it through `agent-bridge` with `--port <port>`. The bridge reads `IDE_AGENT_TABS_ID` and `IDE_AGENT_TABS_AGENT` from the session's environment, and sends the session's working directory as `X-Agent-Tabs-Cwd`. It finds the Claude Code process as its nearest ancestor that isn't a shell or `py`. The client id is one per bridge process, so one per session.
 - A Codex tab starts it as `<python> -I -S <bridge.py> --tab <id> --agent <agent> --port <port> --home <home>`.
 - A Copilot CLI tab starts it as `<python> -I -S <bridge.py> --port <port> --home <home> --cwd-from IDE_AGENT_TABS_CWD`, with the tab's variables in its environment. The bridge takes `X-Agent-Tabs-Cwd` from `IDE_AGENT_TABS_CWD` only when `--cwd-from` names it and the value is 1 to 3072 printable ASCII characters and isn't an unexpanded `${…}` placeholder. Otherwise it sends its own working directory.
+- A registered agent starts it as `<python> -I -S <home>/mcp/py/launch/bridge.py --port <port> --home <home> --agent <name> --fallback stdio`, Copilot CLI adds `--cwd-from IDE_AGENT_TABS_CWD`, and Codex adds `--owner self`. There is no `--tab`: the tab id comes from `IDE_AGENT_TABS_ID` when the CLI passes it on, and the server keys the session on the process above the bridge, as for Claude Code. `<port>` is the port in `mcp/port.json`, else the `server_port` option, else 47828. `--agent` replaces `IDE_AGENT_TABS_AGENT`, because a CLI that expands `${VAR}` in its `env` table passes an unset variable on as literal text.
 
-The bridge gets the token and starts the server through the same `ensure_server` path that the headers helper uses.
+The bridge gets the token and starts the server through the same `ensure_server` path that the headers helper uses. It finds the server launcher in the `launch/` folder next to its own `src/` folder, so a bridge that runs from the server copy under `<home>/mcp/py/<build>/` starts the server too.
 
 - Each message goes to the server as one `POST /mcp` on its own connection, with the headers that `headers.py` sends and the bearer token.
 - A `notifications/cancelled` for a request in flight closes that request's connection. A notification, or a 202 reply, writes nothing.
@@ -1058,14 +1073,19 @@ A Copilot CLI tab gets `--additional-mcp-config @<home>/mcp/copilot-bridge.json`
 
 **When the server is down.** At start, the bridge looks for the server, starts it when none runs, and waits up to 7 s for a server whose proof it can verify. A request that arrives before the bridge is ready waits for it. A request that finds no token or no reachable server makes the bridge ask `ensure_server` again, once. When that fails, the request gets a `-32603` error ("the Agent Tabs server is not available" or "cannot reach the Agent Tabs server"). The `SessionStart` hook also starts the server.
 
+**Fallback to the standalone server.** A bridge started with `--fallback stdio`, as a registered agent's entry does, does not fail a request when no server is available. It logs one line to standard error ("…; running the standalone server in this process"), loads the stdio server (`stdio_server.py`, not imported before) inside its own process, and replays the client's `initialize` and `notifications/initialized` to it without sending a reply. From then on it hands every line on standard input to that server, which answers on standard output, so the agent keeps its tools. The session then does what a standalone session does: it takes its agent from `IDE_AGENT_TABS_AGENT` (set from `--agent`), its id from the tab id or a random `s-` id, and its folder from the working directory, its presence names the bridge process as owner, and it ends when standard input closes. The bridge switches in two cases: the start-up finds no verifiable server (a foreign program holds the port, or no server comes up within 7 s), or a later request finds none after its one `ensure_server` retry. It never switches back. A bridge without the flag, which includes the Claude Code bridge and the Codex and Copilot tab bridges, keeps the errors above.
+
 **Limits.**
 
 - The loopback HTTP port stays open. The endpoint gives clients that use it a faster and more certain owner lookup. It closes no path that exists on loopback.
 - Every Claude Code session runs one bridge process. Measured per bridge process: about 21 MB resident and 9 MB private on Linux; about 21 MB working set and 12 MB private on Windows. On Windows, a Claude Code session also has `cmd.exe` and `py.exe` in front of the bridge, and `py.exe` takes about 9 MB working set and 2 MB private.
-- Antigravity CLI, OpenCode, Grok Build, Pi, Hermes, Qwen Code, Goose, and Codex or Copilot CLI sessions registered outside a tab keep their own stdio server (`mcp_server.py`) and never connect to the shared server.
+- A registered agent's session runs one bridge process in place of a standalone server process. Measured on Linux with Python 3.14 and Codex 0.172.0 (`codex app-server`) as the client, after one `list_sessions` call: the bridge takes 19.9 to 20.5 MB resident (10.1 to 10.7 MB proportional, 8.1 to 8.6 MB private), and `mcp_server.py` takes 35.2 to 41.3 MB resident (24.1 to 30.3 MB proportional, 20.7 to 26.4 MB private). The shared server grew from 33.7 MB to 36.0 MB with its first session and by 0.04 MB with its second. The shared server is one process for the machine, so with no Claude Code session running it is an extra cost: one bridge session takes about 54 MB in total against about 35 to 41 MB for a standalone server, and two or more sessions cost less than the standalone servers.
+- A bridged session ends within 15 s of its agent process exiting, as a Claude Code session does. A standalone session ends when its server's standard input closes.
+- A CLI that runs several sessions in one process starts every session's bridge as a child of that process, so the ancestor lookup would name one process for all of them and the server would key them as one session. Codex does this: its interactive client attaches to a shared app-server daemon unless it runs with `--no-daemon`, and a daemon was running on the Linux machine where this was measured. A bridge started with `--owner self` therefore sends its own pid and start time as the owner, which is what a standalone server's presence holds. The Codex registration passes it. The other registered agents keep the ancestor lookup; none of them is known to host several sessions in one process, which no test or live run covered.
 - The macOS peer calls (`LOCAL_PEERPID`, `LOCAL_PEERCRED`) ran in CI only, not on a real machine.
 - On Windows, the pid is a strong hint, not proof. The DACL and the server-created instance pool limit who can connect.
 - No Codex tab and no Copilot CLI tab has run with the bridge entry on a real machine. Tests cover the arguments, the launch plans and the bridge against a real server.
+- On Linux, Codex 0.172.0 started the registered bridge entry (`codex app-server`, a temporary `CODEX_HOME`, no sign-in, no model turn). The bridge started the shared server, `mcpServerStatus/list` listed the tools through it, and an `mcpServer/tool/call` of `list_sessions` showed the session with the agent `codex`, the id `codex-<thread id>`, the thread's folder and the Codex pid. Antigravity CLI listed the entry (`agy mcp list`), and `agy acp` started the bridge as its child in its working folder before it stopped at "Authentication required". Copilot CLI listed the entry (`copilot mcp list`) and starts no MCP server without a sign-in. The other six agents were checked only against the entry formats in the tests.
 - A Claude Code connection through the launcher, the bridge and the endpoint was checked with `claude mcp list` on Linux and Windows.
 
 ### Server start
@@ -1094,7 +1114,7 @@ MCP 2026-07-28 has no sessions, and Claude Code gives a stdio server no session 
 | `X-Agent-Tabs-Client` | A random id per bridge process, so one per session |
 | `X-Agent-Tabs-Pid`, `X-Agent-Tabs-Pid-Start` | The pid and start time of the nearest ancestor process that isn't a shell: the Claude Code process |
 | `X-Agent-Tabs-Tab` | `IDE_AGENT_TABS_ID`, when it has the tab id format |
-| `X-Agent-Tabs-Agent` | `IDE_AGENT_TABS_AGENT`, when it is a plain name |
+| `X-Agent-Tabs-Agent` | `--agent`, else `IDE_AGENT_TABS_AGENT`, when it is a plain name |
 | `X-Agent-Tabs-Cwd` | The bridge's working directory, which is the session's folder, or the `IDE_AGENT_TABS_CWD` value that `--cwd-from` names (see [Local endpoint and stdio bridge](#local-endpoint-and-stdio-bridge)) |
 | `Authorization` | `Bearer <token>` |
 
@@ -1436,7 +1456,7 @@ note for a terminal tab.
 | Windows Terminal | Windows | Tab | Tracked | Best effort | `wt.exe -w 0 new-tab` with the configured PowerShell and `agent-launch.ps1`. No outside API to query tabs, so `list_tabs` shows only the tabs this server opened, while their launcher's shell runs. `close_tab` ends that shell, which may leave the tab open with an exit message. |
 | Windows Terminal from WSL | WSL 2 | Tab | Tracked | Best effort | `wt.exe -w 0 new-tab wsl.exe -d <distribution> --cd ~ -e /bin/sh agent-launch.wsl <shell> <launcher> <spec>`, started through Windows interop. The wrapper runs the same steps as the Linux login shell command. The server finds `wt.exe` on `PATH`, then in the Windows profile's `WindowsApps` folder. The launcher writes its shell's pid; `list_tabs` checks that the shell runs, and `close_tab` sends it `SIGHUP`, as for Ghostty on Linux. No wake line can be typed into the tab. |
 | Ghostty 1.3+ | macOS | Tab | Yes | Yes | AppleScript: `new tab` with a surface configuration (command and environment variables); query `terminals` by id; `close`. |
-| Rex | Windows, WSL 2, macOS, Linux | Tab | Yes | Yes | The `rex` command with `--autostart=false`, so it never starts a Rex server that no Rex window shows: `window new <title> --shell none --json [-s <session>] [-c <dir>] -- <command>` returns the pane's `block_ids`; `block ls --json`; `block close`; `send -b <block> -- <line>` then `send-key -b <block> enter` for the wake line. The session is the caller's tab's (with `tabRouting` `caller`), the one named `agent-tabs` (with `terminalWindow` `dedicated`, created when missing), the one of the caller's own Rex pane (`REX_BLOCK`), else the first one `rex ls` lists. On Windows the pane runs PowerShell with `agent-launch.ps1`. In WSL the pane runs `wsl.exe -d <distribution> --cd ~ -e /bin/sh agent-launch.wsl …`, and the server runs the Windows `rex` in its own folder, because a Windows program started in a Linux folder warns about it. |
+| Rex | Windows, WSL 2, macOS, Linux | Tab | Yes | Yes | The `rex` command with `--autostart=false`, so it never starts a Rex server that no Rex window shows: `window new <title> --shell none --json [-s <session>] [-c <dir>] -- <command>` returns the pane's `block_ids`; `block ls --json`; `block close`; `send -b <block> -- <line>` then `send-key -b <block> enter` for the wake line. The session is the caller's tab's (with `tabRouting` `caller`), the one named `agent-tabs` (with `terminalWindow` `dedicated`, created when missing), the one of the caller's own Rex pane (`REX_BLOCK`), else the first one `rex ls` lists. On Windows the pane runs PowerShell with `agent-launch.ps1`. In WSL the pane runs `wsl.exe -d <distribution> --cd ~ -e /bin/sh agent-launch.wsl …`, and the server runs the Windows `rex` in its own folder, because a Windows program started in a Linux folder warns about it. With `rexHosts`, `open_tab` with `host` runs the same commands on another machine with `-S <label>` (see [Remote tabs through Rex](#remote-tabs-through-rex)). |
 | Ghostty | Linux | Window | Tracked | Best effort | A new process per agent: `ghostty --gtk-single-instance=false --working-directory=<dir> --confirm-close-surface=false --wait-after-command=false -e <shell> -l -i -c …`. Ghostty can't open a tab in a running instance from outside ([ghostty#12136](https://github.com/ghostty-org/ghostty/issues/12136)). The launcher writes its shell's pid; `list_tabs` checks that the shell runs, and `close_tab` sends it `SIGHUP`. In WSL, the server starts Ghostty with `MESA_D3D12_DEFAULT_ADAPTER_NAME=NVIDIA` when the distribution has an NVIDIA adapter (`/usr/lib/wsl/lib/libnvwgf2umx.so`) and the variable isn't set, because WSL's default adapter is often an integrated GPU that offers OpenGL 4.1, and Ghostty needs 4.3. |
 | iTerm2 | macOS | Tab | Yes | Yes | AppleScript through `/usr/bin/osascript -` with fixed `on run argv` scripts: `create tab with default profile command <cmd>` in the current window, or `create window` when none is open, returns the session's `unique ID`; list every session's `unique ID`; `close` the session with that id. |
 | WezTerm | Windows, macOS, Linux | Tab | Yes | Yes | `wezterm cli --no-auto-start spawn --cwd <dir> -- …` prints the pane id; `cli list --format json`; `cli kill-pane --pane-id`. `WEZTERM_UNIX_SOCKET` names the newest running GUI's `gui-sock-<pid>` ([wezterm#4456](https://github.com/wezterm/wezterm/issues/4456)). With no GUI running, `wezterm start` opens one. |
@@ -3757,6 +3777,68 @@ launch plan, and the request can't name a permission mode.
   before anything destructive. To answer, call send_message with to set to that message's sender." The task
   arrives in that session's mailbox, queued against its assigned session id, from the opening session when
   the request names it (see Requests). This lowers the authority of the text; it doesn't make the text safe.
+
+### Remote tabs through Rex
+
+Two machines that both run Rex need no Agent Tabs network to open, list and close tabs on each other. The
+server uses the connection that `rex hosts` lists and runs `rex -S "<host label>" <command>`, with
+`--autostart=false`, as the Rex driver does. The other machine needs Rex running, and the agent CLI installed
+and logged in.
+
+- **Consent.** `rexHosts` in `config.json` is a list of Rex host labels, such as `["Marbles Pc"]`. Absent or
+  empty turns the feature off. A label in the list lets agent sessions on this machine open agent tabs on that
+  host, in any absolute folder there, with the permissions below. Network folders and grants don't apply: the
+  user's choice to list the host is the consent, and the network can stay off. The tab runs as the account that
+  runs the Rex server on the host. An invalid value gives a warning and is ignored. Two labels that give the same
+  host name give a warning, and the second is ignored.
+- **Naming a host.** `open_tab` and `close_tab` take the label as `host`. The host name is the label in lowercase,
+  with each run of characters outside `a-z` and `0-9` replaced by one `-`, trimmed of `-`: `Marbles Pc` is
+  `marbles-pc`. The server resolves `host` in this order: a trusted network peer with that label, which needs the
+  network on, then a `rexHosts` entry. With neither, the error is the unknown-peer error, followed by "A Rex
+  host must be listed in rexHosts in config.json."
+- **Open.** `open_tab` with a Rex host runs `rex -S "<label>" window new <title> --json -s <session> -c <path>
+  [--focus=false] -- <command> <arguments>`, and reads the block id from the JSON. `path` is an absolute POSIX
+  or Windows drive path on the host. The server doesn't check that it exists. The session is the first one that
+  `rex ls` lists on the host, or with `terminalWindow` `dedicated` the one named `agent-tabs`. The server
+  creates `agent-tabs` when the host has no usable session. `focus` follows the same rules as a local tab.
+  `agent` must be `claude` or `codex`. `args`, `env`, `ide`, `via` and `newWindow` are refused, with the texts
+  the network route uses. `prompt` is optional: when present, it is the CLI's last argument. The server refuses
+  a prompt over 30,000 characters, one with a control character other than a line break or tab, and one that
+  starts with `-`, which the CLI would read as an option. These refusals apply to the Rex route only: the command
+  line runs on another machine, and a local tab or a network open has no such rule. The command line is a list of separate arguments,
+  never a shell string.
+- **Pinned permissions.** The command has the flags a hub member's open gets on the receiving side
+  (see Remote tabs): for Claude Code `--permission-mode manual` or `default`; for Codex
+  `--sandbox workspace-write --ask-for-approval on-request -c approvals_reviewer='user'` and the folder with `-C`.
+  The Claude Code command has no `--allowedTools`: the task arrives as the prompt, so the tab needs no message
+  tool to start, and every message tool asks for permission in a Rex-opened tab. A request can't name a
+  permission mode, a tool or an argument. The server can't read
+  the other machine's Claude Code version, so it picks `manual` or `default` from the Claude Code that runs on
+  this machine, the choice a local probe gives. When this machine has no Claude Code, a Claude open is refused
+  and Codex still opens. `model` goes with the agent's model flag.
+- **Shell mode.** The server leaves out `--shell none`, so the host starts the program in its login environment
+  and finds a CLI that only the user's `PATH` holds. Rex passes each word after `--` as one argument, and the
+  server never builds a shell string. On a Windows host, quoting of a prompt that holds quotes, `%` or line
+  breaks depends on how Rex starts `claude` or the `codex.cmd` shim there; check a prompt with those characters
+  on the host before relying on it.
+- **Record.** The server stores the tab in `terminal-tabs.json`, with `terminal` `rex`, the host label as
+  `rexHost`, and the block, window and session ids. The tab id is an Agent Tabs tab id that this machine makes,
+  not the block id. The result is `remote` (the host name), `tab`, `via: "rex"` and `agent`, with a `note`.
+- **List.** `list_tabs` runs `rex -S "<label>" --timeout 5s block ls --json -s <session>` once per host and
+  session that has stored tabs. A row adds `remote` (the host name) and `via: "rex"`. A tab whose block is gone
+  leaves the list and the store. A host that doesn't answer keeps its rows, marked `offline: true`. A host that
+  is no longer in `rexHosts` is not asked, and its records stay in the store.
+- **Close.** `close_tab` with the tab id runs `rex -S "<label>" block close <block>`, with or without `host`. A
+  given `host` must name the record's host. `closeWindow` is refused. An id with no Rex record goes down the
+  existing paths.
+- **Callers.** A session that another machine opened can't open or close tabs through Rex, as for the network
+  route. Opens and closes take a slot of the same per-session rate limit as network opens and sends. The route
+  works with the network off.
+- **Limits.** A Rex tab gets its task as the CLI's prompt. `send_message` reaches it only when both machines also
+  share an Agent Tabs hub, and no message transport runs over Rex. The other machine's Agent Tabs didn't start
+  the tab, so it keeps no launch record and treats the session as local. For that reason the command passes no
+  `--allowedTools`, and a task injected through the prompt can't message that machine's sessions without a
+  permission prompt. Other agents are refused until their effective permissions are confirmed, as for the network route.
 
 ### Trust boundary
 

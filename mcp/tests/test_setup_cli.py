@@ -254,6 +254,7 @@ class SettingsReportTest(unittest.TestCase):
                 "windowsTerminalProfile": None,
                 "tabHost": None,
                 "tabRouting": "project",
+                "rexHosts": [],
                 "terminalWindow": "last",
                 "warnings": [],
             },
@@ -286,6 +287,16 @@ class SettingsReportTest(unittest.TestCase):
     def test_the_settings_list_tab_host_directly_above_tab_routing(self) -> None:
         keys = list(Setup(self).report()["settings"])
         self.assertEqual(keys.index("tabHost") + 1, keys.index("tabRouting"))
+
+    def test_the_settings_list_rex_hosts_directly_below_tab_routing(self) -> None:
+        setup = Setup(self, config={"rexHosts": ["Marbles Pc", "devbox"]})
+        settings = setup.report()["settings"]
+        keys = list(settings)
+        self.assertEqual(keys.index("tabRouting") + 1, keys.index("rexHosts"))
+        self.assertEqual(settings["rexHosts"], ["Marbles Pc", "devbox"])
+        _code, text = setup.run()
+        lines = [line for line in text.splitlines() if line.startswith("  rexHosts")]
+        self.assertEqual([line.split(None, 1)[1] for line in lines], ["Marbles Pc, devbox"])
 
     def test_a_fixed_tab_routing_with_no_tab_host_warns(self) -> None:
         settings = Setup(self, config={"tabRouting": "fixed"}).report()["settings"]

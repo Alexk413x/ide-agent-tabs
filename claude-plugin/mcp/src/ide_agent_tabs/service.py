@@ -23,6 +23,7 @@ from .installed import is_cmd_shim, is_installed
 from .jsjson import js_round, js_string, trim
 from .launch_plan import ORI_AGENTS, ORI_PREFIX, LaunchPlan, LaunchRequest, plan_launch
 from .mcp_tools import error_text
+from .net.remote_launch import claude_help_text
 from .net.wsl import Paths, is_wsl, windows_profile
 from .parallel import Task, run_all
 from .processes import spawn_detached
@@ -43,6 +44,7 @@ from .profiles import (
     is_copilot_command,
     resolve_focus,
     resolve_settings,
+    rex_host_name,
     variant_settings,
 )
 from .registry import Endpoint, Registry, read_registry
@@ -54,6 +56,8 @@ from .tab_store import TabStore
 from .terminals import default_terminal_name, terminal_platform
 from .terminals.driver import OpenOptions, TerminalContext, TerminalDriver, TerminalTab
 from .terminals.powershell import ShellProbe, list_power_shells, pick_power_shell, system_probe
+from .terminals.rex import REX, Rex
+from .terminals.rex_remote import REX_NOTE, is_rex_remote, parse_rex_open, remote_command
 from .wsl_editors import REMOTE_KIND, remote_wsl_launch, wsl_installs
 
 if TYPE_CHECKING:
@@ -117,6 +121,7 @@ class ServiceDeps(NamedTuple):
     log: Callable[[str], None] | None = None
     presence: PresenceOps | None = None
     user_home: str | None = None
+    claude_help: Callable[[], str] | None = None
 
 
 class SystemIdes:
@@ -946,7 +951,7 @@ class Service:
         dead: set[str] = set()
         errors: list[dict[str, str]] = []
         for driver in [only] if only is not None else self._available_drivers():
-            mine = [t for t in tabs if t["terminal"] == driver.name]
+            mine = [t for t in tabs if t["terminal"] == driver.name and not is_rex_remote(t)]
             if not mine:
                 continue
             try:
@@ -994,10 +999,118 @@ class Service:
             alive, terminal_errors = self._terminal_tabs(driver)
             tabs.extend({"id": t["id"], "agent": t["agent"], "path": t["path"], "ide": t["terminal"]} for t in alive)
             errors.extend(terminal_errors)
+            if driver is None or driver.name == REX:
+                tabs.extend(self._rex_remote_rows())
         result: dict[str, Any] = {"tabs": tabs}
         if errors:
             result["errors"] = errors
         return result
+
+    def rex_host(self, host: str) -> str | None:
+        return next((label for label in self.settings().terminal.rex_hosts if rex_host_name(label) == host), None)
+
+    def rex_tab(self, tab_id: str | None) -> TerminalTab | None:
+        record = self._stored_tab(tab_id)
+        return record if record is not None and is_rex_remote(record) else None
+
+    def _rex_driver(self) -> Rex:
+        driver = self._driver(REX)
+        if not isinstance(driver, Rex):
+            raise ToolError("Rex is not available to this server")
+        if not self._driver_available(driver):
+            raise ToolError(f"terminal rex is not available on this machine: {unavailable_reason(driver, self.ctx)}")
+        return driver
+
+    def open_rex_tab(self, label: str, given: Mapping[str, Any], admit: Callable[[], None]) -> dict[str, Any]:
+        try:
+            request = parse_rex_open(given)
+        except ValueError as e:
+            raise ToolError(error_text(e)) from e
+        admit()
+        driver = self._rex_driver()
+        try:
+            argv = remote_command(request, self.deps.claude_help or claude_help_text)
+        except ValueError as e:
+            raise ToolError(error_text(e)) from e
+        settings = self.settings()
+        profile = find_profile(settings.profiles, request.agent)
+        focus = resolve_focus(settings.terminal.focus_new_tabs, request.focus)
+        dedicated = settings.terminal.terminal_window == "dedicated"
+        try:
+            block, window, session = driver.open_remote(
+                self.ctx, label, profile.label if profile is not None else request.agent, request.path, focus, dedicated, argv
+            )
+        except Exception as e:
+            raise ToolError(f"Rex: {error_text(e)}") from e
+        tab_id = (self.deps.new_id or random_uuid)()
+        tab: TerminalTab = {
+            "id": tab_id,
+            "terminal": REX,
+            "agent": request.agent,
+            "path": request.path,
+            "createdAt": now_ms(),
+            "terminalId": block,
+            "session": session,
+            "rexHost": label,
+        }
+        if window is not None:
+            tab["window"] = window
+        self.store.add(tab)
+        return {"remote": rex_host_name(label), "tab": tab_id, "via": "rex", "agent": request.agent, "note": REX_NOTE}
+
+    def close_rex_tab(self, record: TerminalTab, host: str | None, close_window: bool, admit: Callable[[], None]) -> dict[str, Any]:
+        label = record["rexHost"]
+        name = rex_host_name(label)
+        if host is not None and host != name:
+            raise ToolError(f"tab {record['id']} is on {name}, not {host}")
+        if close_window:
+            raise ToolError("closeWindow can't be set for a tab on another machine; the other machine closes its own windows")
+        if label not in self.settings().terminal.rex_hosts:
+            raise ToolError(f"{label} is not in rexHosts in config.json, so this server doesn't use it")
+        admit()
+        driver = self._rex_driver()
+        try:
+            driver.close_remote(self.ctx, label, record)
+        except Exception as e:
+            raise ToolError(f"Rex: {error_text(e)}") from e
+        self.store.remove({record["id"]})
+        return {"id": record["id"], "remote": name, "via": "rex", "closed": True}
+
+    def _rex_remote_rows(self) -> list[dict[str, Any]]:
+        hosts = set(self.settings().terminal.rex_hosts)
+        remote = [t for t in self.store.read() if is_rex_remote(t) and t["rexHost"] in hosts]
+        if not remote:
+            return []
+        driver = self._driver(REX)
+        rex = driver if isinstance(driver, Rex) and self._driver_available(driver) else None
+        groups = list(dict.fromkeys((t["rexHost"], t.get("session")) for t in remote))
+
+        def blocks(group: tuple[str, Any]) -> set[str] | None:
+            host, session = group
+            return rex.remote_blocks(self.ctx, host, session) if rex is not None and isinstance(session, str) else None
+
+        found = dict(zip(groups, run_all([lambda g=g: blocks(g) for g in groups])))
+        rows: list[dict[str, Any]] = []
+        gone: set[str] = set()
+        for t in remote:
+            answered = found[(t["rexHost"], t.get("session"))]
+            if answered is not None and t.get("terminalId") not in answered:
+                gone.add(t["id"])
+                continue
+            row: dict[str, Any] = {
+                "id": t["id"],
+                "agent": t["agent"],
+                "path": t["path"],
+                "ide": REX,
+                "remote": rex_host_name(t["rexHost"]),
+                "via": "rex",
+            }
+            if answered is None:
+                row["offline"] = True
+            rows.append(row)
+        if gone:
+            self.store.remove(gone)
+        return rows
 
     def reveal(self, target: str, preferred: str | None, session_folders: Sequence[str]) -> dict[str, Any]:
         endpoints = self._registry().endpoints
@@ -1034,6 +1147,8 @@ class Service:
             with contextlib.suppress(Exception):
                 ending = self.deps.presence.read(self.deps.home, target)
         record = self._stored_tab(target)
+        if record is not None and is_rex_remote(record):
+            return self.close_rex_tab(record, None, close_window, lambda: None)
         if record is not None:
             closed = self._close_terminal_tab(record, target, target == own, ending)
             if close_window:
@@ -1138,7 +1253,7 @@ class Service:
 
     def find_host(self, tab_id: str) -> str | None:
         record = self._stored_tab(tab_id)
-        if record is not None:
+        if record is not None and not is_rex_remote(record):
             return record["terminal"]
         owner = self._ide_owner(tab_id)
         return owner.id if owner is not None else None
@@ -1148,7 +1263,7 @@ class Service:
         if driver is not None:
             if not driver.can_input:
                 return {"ok": False, "reason": f"{driver.label} can't take input from outside", "canInput": False, "host": host}
-            record = next((t for t in self.store.read() if t["id"] == tab_id and t["terminal"] == host), None)
+            record = next((t for t in self.store.read() if t["id"] == tab_id and t["terminal"] == host and not is_rex_remote(t)), None)
             if record is None:
                 return {"ok": False, "reason": f"no {driver.label} tab with id {tab_id}"}
             try:

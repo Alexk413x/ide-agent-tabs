@@ -12,7 +12,7 @@ from .editor_clis import find_editor_clis, resolve_editor_cli
 from .files import ensure_private_dir, mtime_ms, read_text_if_exists, remove_file, write_atomically, write_new_private_file
 from .jsjson import parse, stringify
 from .parallel import run_all
-from .register import RegisterContext, refresh_copy, refresh_registrations, tab_settings_file, tab_settings_text
+from .register import RegisterContext, entry_signature, refresh_copy, refresh_registrations, tab_settings_file, tab_settings_text
 from .server_copy import bundled_build, read_python
 from .version import compare_versions
 
@@ -22,6 +22,7 @@ JETBRAINS_SINCE_BUILD = "262.10315"
 VSIX_NAME = "ide-agent-tabs.vsix"
 JETBRAINS_ZIP_NAME = "ide-agent-tabs-jetbrains.zip"
 MAX_ATTEMPTS = 3
+COPY_KEYS = ("server", "python", "entries")
 LOCK_STALE_MS = 5 * 60_000
 LIST_TIMEOUT_S = 15.0
 INSTALL_TIMEOUT_S = 40.0
@@ -115,7 +116,7 @@ def parse_sync_state(text: str | None) -> dict[str, Any] | None:
         "syncedAt": raw["syncedAt"] if isinstance(raw.get("syncedAt"), str) else "",
         "failures": failures if isinstance(failures, (int, float)) and not isinstance(failures, bool) else 0,
     }
-    for key in ("server", "python"):
+    for key in COPY_KEYS:
         if isinstance(raw.get(key), str):
             state[key] = raw[key]
     return state
@@ -131,7 +132,7 @@ def next_sync_state(previous: dict[str, Any] | None, bundled: dict[str, str], fa
     same = previous is not None and previous["vscode"] == bundled["vscode"] and previous["jetbrains"] == bundled["jetbrains"]
     failures = ((previous["failures"] if same and previous is not None else 0) + 1) if failed else 0
     state: dict[str, Any] = {**bundled, "syncedAt": iso(now), "failures": failures}
-    for key in ("server", "python"):
+    for key in COPY_KEYS:
         if previous is not None and previous.get(key):
             state[key] = previous[key]
     return state
@@ -233,6 +234,7 @@ def _copy_needs(ctx: RegisterContext, previous: dict[str, Any] | None) -> tuple[
     server = None if previous is not None and previous.get("server") == build else build
     python_changed = (
         (previous or {}).get("python") != ctx.python
+        or (previous or {}).get("entries") != entry_signature(ctx)
         or read_python(ctx.home) != ctx.python
         or read_text_if_exists(tab_settings_file(ctx)) != tab_settings_text(ctx)
     )
@@ -253,12 +255,13 @@ def sync_hook(ctx: RegisterContext, bundle_dir: str, now: int | None = None) -> 
         return None
     try:
         errors: list[str] = []
-        synced: dict[str, Any] = {k: previous[k] for k in ("server", "python") if previous is not None and previous.get(k)}
+        synced: dict[str, Any] = {k: previous[k] for k in COPY_KEYS if previous is not None and previous.get(k)}
         if server is not None or python_changed:
             try:
                 refresh_copy(ctx)
                 synced["server"] = bundled_build(ctx.source)
                 synced["python"] = ctx.python
+                synced["entries"] = entry_signature(ctx)
                 _, failures = refresh_registrations(ctx)
                 errors.extend(f"registration: {f}" for f in failures)
             except (OSError, ValueError, TimeoutError) as e:
@@ -269,7 +272,7 @@ def sync_hook(ctx: RegisterContext, bundle_dir: str, now: int | None = None) -> 
             state = next_sync_state(previous, bundle.versions, bool(ide_errors), at)
         else:
             state = {**(previous or {}), "syncedAt": iso(at)}
-        write_sync_state(ctx.home, {**{k: v for k, v in state.items() if k not in ("server", "python")}, **synced})
+        write_sync_state(ctx.home, {**{k: v for k, v in state.items() if k not in COPY_KEYS}, **synced})
         errors.extend(ide_errors)
         if errors:
             append_log(ctx.home, "\n".join(errors), at)

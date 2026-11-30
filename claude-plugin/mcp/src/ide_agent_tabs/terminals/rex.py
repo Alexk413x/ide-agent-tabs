@@ -34,6 +34,8 @@ REX = "rex"
 REX_SESSION = "agent-tabs"
 BLOCK_ENV = "REX_BLOCK"
 NOT_FOUND_CODE = 3
+LIST_TIMEOUT = "5s"
+LIST_TIMEOUT_MS = 8_000
 _ID = r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
 _BLOCK = re.compile(f"block:{_ID}")
 _SESSION = re.compile(f"session:{_ID}")
@@ -67,14 +69,18 @@ def _rex_path(ctx: TerminalContext) -> str:
 
 # Without --autostart=false the command starts a Rex server when none runs, and a tab opened in a server
 # that no Rex app shows is one the user never sees.
-def rex_args(args: list[str]) -> list[str]:
-    return ["--autostart=false", *args]
+def rex_args(args: list[str], server: str | None = None) -> list[str]:
+    return ["--autostart=false", *(["-S", server] if server is not None else []), *args]
 
 
-def rex_new_args(title: str, session: str | None, cwd: str | None, focus: bool | None, argv: list[str]) -> list[str]:
+# Without --shell none the server starts the program in its login environment, which finds a CLI that only
+# the user's PATH holds. A tab on another machine needs that.
+def rex_new_args(
+    title: str, session: str | None, cwd: str | None, focus: bool | None, argv: list[str], *, direct: bool = True
+) -> list[str]:
     if session is not None and _SESSION.fullmatch(session) is None:
         raise ValueError(f"not a Rex session id: {session}")
-    args = ["window", "new", title, "--shell", "none", "--json"]
+    args = ["window", "new", title, *(["--shell", "none"] if direct else []), "--json"]
     if session is not None:
         args += ["-s", session]
     if cwd is not None:
@@ -161,20 +167,30 @@ class Rex(TerminalDriver):
     def notes(self, ctx: TerminalContext) -> list[str]:
         return ["Rex needs the Rex app running, and a tab opened in a session that no Rex window shows is not visible"]
 
-    def _call(self, exe: str, args: list[str], env: Mapping[str, str], timeout_ms: float = 15_000) -> RunResult:
+    def _call(self, exe: str, args: list[str], env: Mapping[str, str], timeout_ms: float = 15_000, server: str | None = None) -> RunResult:
         # Rex is a Windows program when the server runs in WSL, and a Windows program started in a Linux folder
         # warns about its working folder, so it starts beside itself.
         cwd = os.path.dirname(os.path.realpath(exe)) if is_wsl(env) else None
-        return self._run(exe, rex_args(args), env=dict(env), timeout=timeout_ms / 1000, cwd=cwd)
+        return self._run(exe, rex_args(args, server), env=dict(env), timeout=timeout_ms / 1000, cwd=cwd)
 
-    def _checked(self, exe: str, args: list[str], env: Mapping[str, str], what: str, timeout_ms: float = 15_000) -> str:
-        result = self._call(exe, args, env, timeout_ms)
+    def _checked(
+        self, exe: str, args: list[str], env: Mapping[str, str], what: str, timeout_ms: float = 15_000, server: str | None = None
+    ) -> str:
+        result = self._call(exe, args, env, timeout_ms, server)
         if result.code != 0:
             detail = result.stderr.strip() or result.stdout.strip()
+            if server is not None:
+                raise RuntimeError(f"{what} on {server} failed: {detail}")
             if _NOT_RUNNING.search(detail):
                 raise RuntimeError(f"Rex isn't running, so {what} did nothing. Start the Rex app and try again.")
             raise RuntimeError(f"{what} failed: {detail}")
         return result.stdout
+
+    def _new_session(self, exe: str, env: Mapping[str, str], server: str | None = None) -> str:
+        created = _object(self._checked(exe, ["new", REX_SESSION, "--json"], env, "rex new", server=server), "rex new").get("session_id")
+        if isinstance(created, str) and _SESSION.fullmatch(created):
+            return created
+        raise TypeError("rex new returned no session id")
 
     def _session_for(self, exe: str, env: Mapping[str, str], own: str | None, options: OpenOptions | None) -> str | None:
         near = options.near if options is not None else None
@@ -185,10 +201,7 @@ class Rex(TerminalDriver):
             named = next((session for session, label in sessions if label == REX_SESSION), None)
             if named is not None:
                 return named
-            created = _object(self._checked(exe, ["new", REX_SESSION, "--json"], env, "rex new"), "rex new").get("session_id")
-            if isinstance(created, str) and _SESSION.fullmatch(created):
-                return created
-            raise TypeError("rex new returned no session id")
+            return self._new_session(exe, env)
         if own and _BLOCK.fullmatch(own):
             result = self._call(exe, ["block", "inspect", own, "--json"], env)
             found = parse_session_of(result.stdout) if result.code == 0 else None
@@ -229,6 +242,39 @@ class Rex(TerminalDriver):
         if session is not None:
             tab["session"] = session
         return tab
+
+    def open_remote(
+        self, ctx: TerminalContext, host: str, title: str, cwd: str, focus: bool | None, dedicated: bool, argv: list[str]
+    ) -> tuple[str, str | None, str]:
+        exe = _rex_path(ctx)
+        env = terminal_environment(ctx.env)
+        sessions = parse_sessions(self._checked(exe, ["ls", "--json"], env, "rex ls", server=host))
+        named = next((session for session, label in sessions if label == REX_SESSION), None)
+        found = named if dedicated else sessions[0][0] if sessions else None
+        session = found if found is not None else self._new_session(exe, env, host)
+        args = rex_new_args(title, session, cwd, focus, argv, direct=False)
+        block, window = parse_new_window(self._checked(exe, args, env, "rex window new", 30_000, host))
+        return block, window, session
+
+    def remote_blocks(self, ctx: TerminalContext, host: str, session: str) -> set[str] | None:
+        if _SESSION.fullmatch(session) is None:
+            return None
+        args = ["--timeout", LIST_TIMEOUT, "block", "ls", "--json", "-s", session]
+        try:
+            result = self._call(_rex_path(ctx), args, terminal_environment(ctx.env), LIST_TIMEOUT_MS, host)
+            if result.code == NOT_FOUND_CODE:
+                return set()
+            return parse_blocks(result.stdout) if result.code == 0 else None
+        except (OSError, RuntimeError, TimeoutError, TypeError):
+            return None
+
+    def close_remote(self, ctx: TerminalContext, host: str, tab: TerminalTab) -> None:
+        block = self._block_of(tab)
+        result = self._call(_rex_path(ctx), ["block", "close", block], terminal_environment(ctx.env), server=host)
+        if result.code == NOT_FOUND_CODE:
+            raise RuntimeError(f"{host} has no pane {block}; the tab is already closed")
+        if result.code != 0:
+            raise RuntimeError(f"rex block close on {host} failed: {result.stderr.strip()}")
 
     def _blocks(self, exe: str, env: Mapping[str, str], session: str | None) -> set[str] | None:
         args = ["block", "ls", "--json", *(["-s", session] if session is not None else [])]

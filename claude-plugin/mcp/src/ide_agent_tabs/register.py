@@ -54,18 +54,22 @@ from .installed import is_installed
 from .jsjson import parse, stringify
 from .mcp_tools import SERVER_NAME
 from .processes import RunResult
-from .profiles import AGENT_ENV, BUILTIN_PROFILES, CLAUDE_TAB_SETTINGS_FILE, TAB_ID_ENV
+from .profiles import AGENT_ENV, BUILTIN_PROFILES, CLAUDE_TAB_SETTINGS_FILE, CONFIG_FILE, CWD_ENV, TAB_ID_ENV, resolve_settings
 from .server_copy import (
     Source,
+    bridge_copy_path,
     bundled_build,
     copy_root,
     current_build,
     hook_copy_path,
+    read_port,
     refresh_server_copy,
     server_copy_path,
     slashes,
     write_python,
 )
+from .shared.bridge import CWD_FROM_FLAG, FALLBACK_FLAG, FALLBACK_STDIO, OWNER_FLAG, OWNER_SELF
+from .shared.state import DEFAULT_PORT, PORT_OPTION_ENV, parse_port
 from .toml_table import read_toml_table, toml_table, with_toml_table
 from .yaml_block import YamlDoc, edit_yaml, yaml_value
 
@@ -159,6 +163,52 @@ def server_argv(ctx: RegisterContext) -> list[str]:
     if ctx.server_command is not None:
         return list(ctx.server_command)
     return [slashes(ctx.python, ctx.platform), *PYTHON_FLAGS, server_copy_path(ctx.home, ctx.platform)]
+
+
+def shared_transport(home: str) -> str:
+    try:
+        text = read_text_if_exists(os.path.join(home, CONFIG_FILE))
+    except OSError:
+        text = None
+    if text is None or "sharedTransport" not in text:
+        return "pipe"
+    return resolve_settings(None, text).terminal.shared_transport
+
+
+def bridged(ctx: RegisterContext) -> bool:
+    return ctx.server_command is None and shared_transport(ctx.home) != "http"
+
+
+def bridge_port(ctx: RegisterContext) -> int:
+    return read_port(ctx.home) or parse_port(ctx.env.get(PORT_OPTION_ENV)) or DEFAULT_PORT
+
+
+def bridge_argv(ctx: RegisterContext, agent: str) -> list[str]:
+    argv = [
+        slashes(ctx.python, ctx.platform),
+        *PYTHON_FLAGS,
+        bridge_copy_path(ctx.home, ctx.platform),
+        "--port",
+        str(bridge_port(ctx)),
+        "--home",
+        slashes(ctx.home, ctx.platform),
+        "--agent",
+        agent,
+        FALLBACK_FLAG,
+        FALLBACK_STDIO,
+    ]
+    if agent == "copilot":
+        return [*argv, CWD_FROM_FLAG, CWD_ENV]
+    # Codex runs its sessions in a shared daemon, so the bridge, which each session starts, is the owner of its session.
+    return [*argv, OWNER_FLAG, OWNER_SELF] if agent == "codex" else argv
+
+
+def entry_argv_for(ctx: RegisterContext, agent: str) -> list[str]:
+    return bridge_argv(ctx, agent) if bridged(ctx) else server_argv(ctx)
+
+
+def entry_signature(ctx: RegisterContext) -> str:
+    return f"bridge:{bridge_port(ctx)}" if bridged(ctx) else "stdio"
 
 
 def hook_target(ctx: RegisterContext) -> HookTarget:
@@ -556,7 +606,7 @@ def _read_entry(ctx: RegisterContext, agent: str, file: str) -> Any:
 
 def agent_status(ctx: RegisterContext, agent: str) -> dict[str, Any]:
     command, label = _profile_of(agent)
-    argv = server_argv(ctx)
+    argv = entry_argv_for(ctx, agent)
     config = config_file(agent, ctx.env, ctx.user_home, os.path.exists, ctx.platform)
     installed = is_installed(command, path_var_of(ctx.env), ctx.platform == "win32")
     status: dict[str, Any] = {
@@ -582,7 +632,7 @@ def agent_status(ctx: RegisterContext, agent: str) -> dict[str, Any]:
         elif agent == "agy":
             settings = has_agy_allow_rule(_read_json_if_exists(agy_settings_file(ctx.user_home)))
         elif agent == "copilot":
-            expected = copilot_server_entry(argv, ctx.home)["env"]
+            expected = copilot_server_entry(argv, ctx.home, bridged(ctx))["env"]
             env = entry.get("env")
             settings = isinstance(env, dict) and all(env.get(key) == value for key, value in expected.items())
         else:
@@ -598,7 +648,7 @@ def agent_status(ctx: RegisterContext, agent: str) -> dict[str, Any]:
 
 
 _JSON_ENTRIES: dict[str, Callable[[RegisterContext, list[str]], Any]] = {
-    "copilot": lambda ctx, argv: copilot_server_entry(argv, ctx.home),
+    "copilot": lambda ctx, argv: copilot_server_entry(argv, ctx.home, bridged(ctx)),
     "agy": lambda ctx, argv: _entry(agy_argv(argv, ctx.platform)),
     "opencode": lambda _, argv: opencode_entry(argv),
     "pi": lambda _, argv: pi_entry(argv),
@@ -630,7 +680,7 @@ def _set_agy_allow_rule(ctx: RegisterContext, allow: bool) -> None:
 
 
 def register(ctx: RegisterContext, agent: str, file: str) -> None:
-    argv = server_argv(ctx)
+    argv = entry_argv_for(ctx, agent)
     if agent == "codex":
         _change_with_cli(ctx, agent, ["mcp", "add", SERVER_NAME, "--", *argv])
         _install_codex_settings(ctx)
@@ -769,11 +819,13 @@ def unregister_agents(ctx: RegisterContext, names: Sequence[str]) -> dict[str, A
 
 
 def _is_our_server(path: str | None, ctx: RegisterContext) -> bool:
-    return path is not None and same_path(path, server_copy_path(ctx.home, ctx.platform), ctx.platform)
+    ours = (server_copy_path(ctx.home, ctx.platform), bridge_copy_path(ctx.home, ctx.platform))
+    return path is not None and any(same_path(path, p, ctx.platform) for p in ours)
 
 
-# Registrations and hooks written for an interpreter that changed move to the current command; an agent
-# registered with another server, or not at all, stays as it is.
+# Registrations and hooks written for an interpreter, transport or port that changed, or in the standalone form
+# while the bridge is on, move to the current command; an agent registered with another server, or not at all,
+# stays as it is.
 def refresh_registrations(ctx: RegisterContext) -> tuple[list[str], list[str]]:
     refreshed: list[str] = []
     errors: list[str] = []

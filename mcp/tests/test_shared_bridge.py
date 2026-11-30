@@ -27,6 +27,7 @@ from ide_agent_tabs.shared.bridge import (
     local_endpoint,
     open_endpoint,
     open_loopback,
+    owner_is_self,
 )
 from ide_agent_tabs.shared.headers import helper_headers, option_env
 from ide_agent_tabs.shared.peer import LocalEndpoint
@@ -514,6 +515,14 @@ class CwdFromTest(unittest.TestCase):
         self.assertEqual(option_env(argv), {"IDE_AGENT_TABS_ID": "t1"})
 
 
+class OwnerFlagTest(unittest.TestCase):
+    def test_only_the_self_value_makes_the_bridge_its_own_owner(self) -> None:
+        self.assertTrue(owner_is_self(["--agent", "codex", "--owner", "self"]))
+        self.assertFalse(owner_is_self(["--agent", "codex"]))
+        self.assertFalse(owner_is_self(["--owner", "ancestor"]))
+        self.assertFalse(owner_is_self(["--owner", "self", "--owner", "other"]))
+
+
 class HelperCwdHeaderTest(unittest.TestCase):
     def headers(self, **kwargs: Any) -> dict[str, str]:
         home = temp_home(self, "iat-cwd-header-")
@@ -525,6 +534,10 @@ class HelperCwdHeaderTest(unittest.TestCase):
 
     def test_without_one_the_header_is_the_encoded_working_folder(self) -> None:
         self.assertEqual(self.headers()["X-Agent-Tabs-Cwd"], quote(os.getcwd(), safe="/: \\"))
+
+    def test_the_owner_is_the_nearest_agent_ancestor_unless_the_process_is_its_own_owner(self) -> None:
+        self.assertEqual(self.headers(owner_self=True)["X-Agent-Tabs-Pid"], str(os.getpid()))
+        self.assertNotEqual(self.headers().get("X-Agent-Tabs-Pid"), str(os.getpid()))
 
 
 class OutputTest(unittest.TestCase):

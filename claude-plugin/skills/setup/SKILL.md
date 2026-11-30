@@ -61,8 +61,8 @@ Add `--json` for one JSON object with the same content. Read these parts:
   and why. When `config.json` names a terminal that isn't available, this line says the server falls back
   to the platform default.
 - **IDEs**: the installed IDEs with their kind, and the running ones.
-- **Settings**: the current `terminal`, `startIde`, `windowsTerminalProfile`, `tabHost`, `tabRouting` and
-  `terminalWindow`, and any warnings from reading `config.json`.
+- **Settings**: the current `terminal`, `startIde`, `windowsTerminalProfile`, `tabHost`, `tabRouting`,
+  `rexHosts` and `terminalWindow`, and any warnings from reading `config.json`.
 - **Network**: the network mode. In WSL, run `agent-tabs net wsl status` for the link.
 
 Show the user the terminals that are available and the one a tab would open in. Then follow the section in
@@ -138,7 +138,7 @@ section shows whether interop is on. Terminals, in the order the server tries th
     marks VS Code with this note. This path is untested.
   - `"startIde": "antigravity"` starts that editor when no running IDE has the project, before a terminal
     opens a tab.
-- Config keys: `terminal`, `startIde`, `windowsTerminalProfile`, `tabHost`, `tabRouting` and `terminalWindow`.
+- Config keys: `terminal`, `startIde`, `windowsTerminalProfile`, `tabHost`, `tabRouting`, `rexHosts` and `terminalWindow`.
 - Doesn't work: iTerm2 (macOS only), a distribution with interop off (Windows Terminal and Rex need it), WSL 1,
   and the WSL link with a distribution that has its own network turned on.
 
@@ -156,7 +156,7 @@ Terminals, in the order the server tries them:
 | `rex` | The Rex app running, and `rex` | Untested on macOS. |
 
 - IDEs: JetBrains IDEs, and VS Code and the editors built on it. `startIde` takes any of their names.
-- Config keys: `terminal`, `startIde`, `tabHost`, `tabRouting` and `terminalWindow`.
+- Config keys: `terminal`, `startIde`, `tabHost`, `tabRouting`, `rexHosts` and `terminalWindow`.
 - Doesn't work: Windows Terminal. The `shell` and `windowsTerminalProfile` keys apply to Windows and WSL
   only.
 - Untested: every macOS driver. No terminal is tested on a real Mac.
@@ -174,7 +174,7 @@ Terminals, in the order the server tries them:
 | `rex` | The Rex app running, and `rex` | Untested on Linux. |
 
 - IDEs: JetBrains IDEs, and VS Code and the editors built on it. `startIde` takes any of their names.
-- Config keys: `terminal`, `startIde`, `tabHost`, `tabRouting` and `terminalWindow`.
+- Config keys: `terminal`, `startIde`, `tabHost`, `tabRouting`, `rexHosts` and `terminalWindow`.
 - Doesn't work: Windows Terminal and iTerm2.
 
 ## 4. Find the IDEs
@@ -331,6 +331,7 @@ handoff. An explicit request always wins: an `open_tab` call that names `ide`, a
 |---|---|---|---|
 | Tab host | `tabHost` | `auto` (not set), or a terminal such as `rex`, `ghostty` or `windows-terminal`, or an IDE name such as `vscode`, `antigravity` or `idea` | `auto` |
 | Open new tabs in | `tabRouting` | `project` (IDE that has the project open), `caller` (IDE the request came from), `fixed` (always the tab host) | `project` |
+| Rex hosts | `rexHosts` | A list of Rex host labels, such as `["Marbles Pc"]`, that `open_tab` and `close_tab` may use as `host` to open and close tabs on that machine through Rex. Set in `config.json` only. | none (off) |
 | Start an IDE when none has the project | `startIde` | `auto` (none), or an IDE name such as `vscode`, `antigravity` or `idea` | `auto` |
 | Bring new agent tabs to the front | `focusNewTabs` | `auto` (when you asked for the tab), `always`, `never` | `auto` |
 

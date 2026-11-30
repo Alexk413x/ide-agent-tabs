@@ -11,7 +11,7 @@ import unittest
 from unittest import mock
 
 from ide_agent_tabs.shared import peer as peer_module
-from ide_agent_tabs.shared.ancestry import process_start_raw
+from ide_agent_tabs.shared.ancestry import process_lookup, process_start_raw
 from ide_agent_tabs.shared.peer import (
     ENDPOINT_FILE,
     Peer,
@@ -71,6 +71,15 @@ class StillTest(unittest.TestCase):
         self.addCleanup(child.kill)
         self.assertNotEqual(process_start_raw(child.pid), process_start_raw(os.getpid()))
         self.assertIsNone(process_start_raw(finished_pid()))
+
+    @unittest.skipUnless(sys.platform == "win32", "Windows keeps the process object of an exited child while a handle is open")
+    def test_an_exited_child_with_an_open_handle_has_no_start(self) -> None:
+        child = subprocess.Popen([sys.executable, "-I", "-S", "-c", "pass"])
+        self.addCleanup(child.wait, 10)
+        child.wait(30)
+        self.assertIsNone(process_start_raw(child.pid))
+        self.assertIsNone(process_lookup()(child.pid))
+        self.assertIsNone(still(Peer(child.pid, 1)))
 
 
 class CredentialTest(unittest.TestCase):
