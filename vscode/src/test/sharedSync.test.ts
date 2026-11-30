@@ -30,7 +30,7 @@ function fixture(values: Partial<SharedSettings> = {}, defaultAgent?: string, fa
 }
 
 test('every synced setting has an IDE setting name', () => {
-  assert.deepEqual(new Set(SHARED_KEYS), new Set(Object.keys(SHARED_DEFAULTS).filter(k => k !== 'launchVia')));
+  assert.deepEqual(new Set(SHARED_KEYS), new Set(Object.keys(SHARED_DEFAULTS).filter(k => k !== 'launchVia' && k !== 'sharedTransport')));
   assert.equal(SHARED_SETTING_NAMES.tabRouting, 'openNewTabsIn');
 });
 

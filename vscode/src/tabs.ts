@@ -49,7 +49,7 @@ function openTab(ext: Ext, dir: string, project: string, profile: AgentProfile, 
 async function openInFolder(ext: Ext, folder: vscode.WorkspaceFolder | undefined, profile: AgentProfile, via?: LaunchVia): Promise<void> {
   const dir = folder ? folderPath(ext, folder) : os.homedir();
   const id = randomUUID();
-  const copilot = isCopilotCommand(profile.command) ? await copilotHttp(ext.home, ext.windows, copilotHooksFile(process.env, os.homedir())) : undefined;
+  const copilot = isCopilotCommand(profile.command) ? await copilotHttp(ext.home, ext.windows, copilotHooksFile(process.env, os.homedir()), undefined, ext.settings.shared().sharedTransport) : undefined;
   let launch: AgentLaunch;
   try {
     launch = planLaunch(profile, launchContext(ext.settings, profile, { windows: ext.windows, searchPath: searchPath() }, { tab: id, copilot, via, cwd: dir, warn: message => ext.log.warn(message) }));
