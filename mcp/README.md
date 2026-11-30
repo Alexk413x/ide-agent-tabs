@@ -33,8 +33,6 @@ machine, in place of one full server per session. The server, its hooks and the 
   otherwise. See [`sharedTransport`](#config-files) for the setting that turns the endpoint off.
 - It accepts requests only from `127.0.0.1` with this user's token from
   `~/.ide-agent-tabs/server/token`.
-- sentinel-swarm copies only an HTTP server entry into its role sessions, so it can't copy this stdio
-  entry. Update sentinel-swarm before it gives its role sessions this server.
 - `claude-plugin/mcp/launch/agent-tabs server status` shows the running server; `server stop` stops it.
   Both take `--port <port>`. In PowerShell, run `claude-plugin/mcp/launch/agent-tabs.ps1` instead; it takes the same
   arguments, and needs no Git Bash.

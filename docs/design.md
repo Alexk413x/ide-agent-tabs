@@ -947,10 +947,6 @@ Each Claude Code session runs one bridge process. The bridge inherits the sessio
 working directory. It relays the session's MCP stream to the shared server (see [Local endpoint and stdio
 bridge](#local-endpoint-and-stdio-bridge)). `headers.py` stays: a Codex tab's HTTP entry uses it.
 
-Known limit: sentinel-swarm copies the plugin's server entry into its role sessions, and it accepts only
-an entry with `"type": "http"`. It can't copy the stdio entry. Until sentinel-swarm accepts a stdio
-entry, its role sessions can't use this server.
-
 The process has two parts:
 
 - **The front** (`shared/front.py`) speaks MCP 2026-07-28: `server/discover`, `tools/list`,
@@ -1059,7 +1055,6 @@ A Copilot CLI tab gets `--additional-mcp-config @<home>/mcp/copilot-bridge.json`
 - The loopback HTTP port stays open. The endpoint gives clients that use it a faster and more certain owner lookup. It closes no path that exists on loopback.
 - Every Claude Code session runs one bridge process. Measured per bridge process: about 21 MB resident and 9 MB private on Linux; about 21 MB working set and 12 MB private on Windows. On Windows, a Claude Code session also has `cmd.exe` and `py.exe` in front of the bridge, and `py.exe` takes about 9 MB working set and 2 MB private.
 - Antigravity CLI, OpenCode, Grok Build, Pi, Hermes, Qwen Code, Goose, and Codex or Copilot CLI sessions registered outside a tab keep their own stdio server (`mcp_server.py`) and never connect to the shared server.
-- sentinel-swarm copies only an HTTP entry, so it can't give its role sessions this server until it accepts a stdio entry (see [Process and transport](#process-and-transport)).
 - The macOS peer calls (`LOCAL_PEERPID`, `LOCAL_PEERCRED`) ran in CI only, not on a real machine.
 - On Windows, the pid is a strong hint, not proof. The DACL and the server-created instance pool limit who can connect.
 - No Codex tab and no Copilot CLI tab has run with the bridge entry on a real machine. Tests cover the arguments, the launch plans and the bridge against a real server.

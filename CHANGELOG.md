@@ -70,9 +70,8 @@ Plugin and MCP server 0.14.7, with VS Code 0.1.39 and JetBrains 0.4.21.
 - The Claude Code server entry is a stdio command, `mcp/launch/agent-bridge --port <server_port>`, in place of
   an HTTP entry with a headers helper. Each Claude Code session runs one bridge process, about 21 MB resident
   and 9 MB private on Linux, and about 21 MB working set and 12 MB private on Windows, plus `cmd.exe` and
-  `py.exe` in front of it. A tool that copies the old HTTP entry, such as sentinel-swarm, needs an update
-  before it can give its role sessions this server: sentinel-swarm accepts only an entry with
-  `"type": "http"`. `headers.py` stays for a Codex tab's HTTP entry.
+  `py.exe` in front of it. A tool that copies the old HTTP entry into another session needs an update, because
+  the entry has no URL or headers helper to copy. `headers.py` stays for a Codex tab's HTTP entry.
 
 ### Fixed
 
