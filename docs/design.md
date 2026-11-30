@@ -3669,8 +3669,9 @@ LAN mode stays the minimal option for one home or office network, with nothing e
   session's `id` and, when the sender can name it, its `name`. The receiver queues the task in the tab's
   mailbox from `<id>@<peer label>` with the name `<name>@<peer label>`, so the tab answers with `send_message`
   to that address. An `open` without `from` delivers the task from `<peer label>-remote`, which can't be
-  answered. A peer on 0.14.6 or earlier refuses a body with `from`, and the refusal carries no reason, so an
-  `open` refused without a reason goes once more without `from`. A refusal with a reason, such as
+  answered. A peer on 0.14.6 or earlier can't parse a body with `from`, and its listener closes the connection
+  without a reply. The sender reads a connection that closes where the reply starts as a refusal with no reason, and
+  an `open` refused without a reason goes once more without `from`. A refusal with a reason, such as
   `folder-not-allowed`, comes from a peer that read the body, so the sender doesn't retry it. A refused `open`
   starts no tab, so the retry can't start two. Both attempts count as one request against the sender's rate
   limit.

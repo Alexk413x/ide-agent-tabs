@@ -347,8 +347,9 @@ class Outbound:
         if reply.get("ok") is not True:
             if reply.get("reason") is not None:
                 raise OutboundError(_refusal_text(peer, reply, body))
-            # A peer on 0.14.6 or earlier refuses an open body that names its sender, with no reason. A refusal with a
-            # reason comes from a peer that read the body, so only a refusal without one goes again in the older form.
+            # A peer on 0.14.6 or earlier drops an open body that names its sender, which the client reports as a
+            # refusal with no reason. A refusal with a reason comes from a peer that read the body, so only a refusal
+            # without one goes again in the older form.
             reply = self._call(peer, "open", body, OPEN_TIMEOUT_S)
         tab = _field(reply, "tab", _TAB_ID)
         self._nudge_poller(peer)

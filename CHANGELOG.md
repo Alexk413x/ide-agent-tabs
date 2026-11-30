@@ -3,6 +3,17 @@
 Each entry names the Claude Code plugin version (`claude-plugin/.claude-plugin/plugin.json`) and the
 bundled IDE versions when they change. Tags are `ide-agent-tabs--v<version>`.
 
+## 0.14.8
+
+Plugin and MCP server 0.14.8. The IDE versions don't change.
+
+### Fixed
+
+- `open_tab` with `host` toward a machine on 0.14.6 or earlier failed with "the peer sent an invalid frame:
+  connection closed mid-frame". The older listener closes the connection on an `open` that names its sender,
+  and the retry without the sender ran only after an answered refusal. The sender reads a connection that
+  closes where the reply starts as a refusal with no reason, so the retry runs and the tab opens.
+
 ## 0.14.7
 
 Plugin and MCP server 0.14.7, with VS Code 0.1.39 and JetBrains 0.4.21.

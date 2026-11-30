@@ -108,6 +108,23 @@ class ClientTest(unittest.TestCase):
         with self.assertRaisesRegex(NetClientError, "different request"):
             self.send(self.peer(serve).port)
 
+    def test_a_peer_that_closes_instead_of_replying_gives_a_refusal_with_no_reason(self) -> None:
+        def serve(conn: ssl.SSLSocket) -> None:
+            wire.read_frame(conn)
+            wire.write_frame(conn, wire.hello_frame())
+            wire.read_frame(conn)
+
+        peer = self.peer(serve)
+        reply = send_request(self.b, self.a_id, "inventory", {}, port=peer.port, request_id="dropped-1")
+        self.assertEqual(reply, {"re": "dropped-1", "ok": False, "refused": True})
+
+    def test_a_peer_that_closes_before_its_hello_is_an_error(self) -> None:
+        def serve(conn: ssl.SSLSocket) -> None:
+            wire.read_frame(conn)
+
+        with self.assertRaisesRegex(NetClientError, "invalid frame"):
+            self.send(self.peer(serve).port)
+
     def test_a_bad_hello_is_an_error(self) -> None:
         def serve(conn: ssl.SSLSocket) -> None:
             wire.read_frame(conn)

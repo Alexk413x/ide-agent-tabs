@@ -131,7 +131,13 @@ def _exchange(tls_sock: ssl.SSLSocket, deadline: float, expected: bytes, frame: 
     wire.write_frame(sock, wire.hello_frame())
     wire.check_hello(wire.parse_json(wire.read_frame(sock)))
     wire.write_frame(sock, frame)
-    reply = wire.parse_json(wire.read_frame(sock))
+    try:
+        raw = wire.read_frame(sock)
+    except wire.ConnectionClosed:
+        # A listener closes without a reply when it cannot parse a request, as a peer on an older version does with
+        # a body field it does not know. That is a refusal with no reason, which lets a caller retry in an older form.
+        return wire.refused_reply(request_id)
+    reply = wire.parse_json(raw)
     parsed = wire.parse_reply(reply)
     if parsed.re != request_id:
         raise NetClientError("the reply answers a different request")
