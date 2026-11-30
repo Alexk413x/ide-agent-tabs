@@ -84,6 +84,8 @@ class AgentSettings(home: Path, private val warn: (String) -> Unit) {
 
     fun setTabHost(value: String): Boolean = saveShared("tabHost", value)
 
+    fun setRexHosts(value: List<String>): Boolean = save("rexHosts") { withSharedList(it, "rexHosts", value) }
+
     fun setTerminal(value: String): Boolean = saveShared("terminal", value)
 
     fun setShell(value: String): Boolean = saveShared("shell", value)

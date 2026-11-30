@@ -45,7 +45,7 @@ On Windows, Git Bash is optional: the plugin runs in PowerShell without it.
 ## 2. Read the setup report
 
 Run the report before you change anything. It is read-only: it reads files and looks up programs on `PATH`,
-and it starts no terminal, IDE, server, Rex or `wt.exe` process.
+and it starts no terminal, IDE, server or `wt.exe` process. When Rex is installed, it runs `rex hosts --json` once.
 
 ```sh
 "${CLAUDE_PLUGIN_ROOT}/mcp/launch/agent-tabs" setup
@@ -61,6 +61,8 @@ Add `--json` for one JSON object with the same content. Read these parts:
   and why. When `config.json` names a terminal that isn't available, this line says the server falls back
   to the platform default.
 - **IDEs**: the installed IDEs with their kind, and the running ones.
+- **Rex hosts**: the hosts that `rex hosts` lists, each with the `host` value for `open_tab` and whether
+  `rexHosts` lists it. Listing a host is the user's choice.
 - **Settings**: the current `terminal`, `startIde`, `windowsTerminalProfile`, `tabHost`, `tabRouting`,
   `rexHosts` and `terminalWindow`, and any warnings from reading `config.json`.
 - **Network**: the network mode. In WSL, run `agent-tabs net wsl status` for the link.

@@ -858,13 +858,21 @@ session start hook.
   "shells": [
     { "path": "C:\\Program Files\\PowerShell\\7\\pwsh.exe", "label": "PowerShell 7.5.2 (MSI)", "version": "7.5.2", "source": "msi" }
   ],
-  "ori": { "path": "C:\\Users\\me\\.local\\bin\\ori.exe", "version": "0.14.3", "agents": ["claude", "codex"] }
+  "ori": { "path": "C:\\Users\\me\\.local\\bin\\ori.exe", "version": "0.14.3", "agents": ["claude", "codex"] },
+  "rexHosts": [{ "label": "Office Pc", "host": "office-pc" }]
 }
 ```
 
 `ori` is `null` when `ori` isn't on `PATH` or in `~/.local/bin`. Otherwise `agents` holds the launchable
 agents that `ori harness list --json` reports as installed. Detection runs `ori` only here, never when a
 tab opens.
+
+`rexHosts` lists the hosts that `rex hosts --json` reports, except this machine, each with its Rex `label` and the
+`host` value that `open_tab` takes (the label in the normalization of [Remote tabs through Rex](#remote-tabs-through-rex)).
+It is empty when Rex isn't installed, doesn't answer within 5 seconds or lists no host. A label that gives no valid
+host name is left out, and of two labels that give the same host name the first stays. A file from an older server has
+no `rexHosts` key. Detection runs `rex hosts --json --autostart=false` only here, never when a tab opens, and only when
+the Rex driver is available.
 
 `source` is `path`, `msi`, `store`, `preview` or `windows`. `shells` is empty off Windows. `list-ides`
 prints `shells` next to `terminals`. An IDE whose detection file is missing lists only **Automatic**
@@ -3787,7 +3795,8 @@ and logged in.
 
 - **Consent.** `rexHosts` in `config.json` is a list of Rex host labels, such as `["Office Pc"]`. Absent or
   empty turns the feature off. A label in the list lets agent sessions on this machine open agent tabs on that
-  host, in any absolute folder there, with the permissions below. Network folders and grants don't apply: the
+  host, in any absolute folder there, with the permissions below. Detection lists the hosts that Rex knows in
+  `detected.json` and in `agent-tabs setup`, and listing a host in `rexHosts` stays the user's choice. Network folders and grants don't apply: the
   user's choice to list the host is the consent, and the network can stay off. The tab runs as the account that
   runs the Rex server on the host. An invalid value gives a warning and is ignored. Two labels that give the same
   host name give a warning, and the second is ignored.

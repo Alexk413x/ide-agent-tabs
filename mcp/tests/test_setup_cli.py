@@ -11,6 +11,7 @@ from ide_agent_tabs.ide_installs import IdeInstall
 from ide_agent_tabs.setup_cli import SetupDeps
 from ide_agent_tabs.spec import LaunchSpec
 from ide_agent_tabs.terminals.driver import OpenOptions, TerminalContext, TerminalDriver, TerminalTab, caps
+from ide_agent_tabs.terminals.rex import RexHost
 from support import temp_home
 
 ANTIGRAVITY = IdeInstall("antigravity", "Antigravity IDE", "vscode-wsl", "/mnt/c/Antigravity/bin/antigravity-ide")
@@ -74,6 +75,7 @@ class Setup:
         discover: Callable[[], list[IdeInstall]] | None = None,
         alive: Callable[[int], bool] = lambda _pid: True,
         interop: bool = True,
+        rex_hosts: list[RexHost] | None = None,
     ) -> None:
         self.home = temp_home(test, "iat-setup-")
         if config is not None:
@@ -91,6 +93,7 @@ class Setup:
             wsl=wsl,
             interop=lambda: interop,
             is_alive=alive,
+            rex_hosts=(lambda _ctx: rex_hosts) if rex_hosts is not None else (lambda _ctx: None),
         )
 
     def endpoint(self, name: str, product: str, pid: int = 10, version: str = "1.0") -> None:
@@ -122,7 +125,7 @@ class Setup:
 class JsonReportTest(unittest.TestCase):
     def test_the_report_has_one_object_with_every_section(self) -> None:
         report = Setup(self, installs=[ANTIGRAVITY]).report()
-        self.assertEqual(list(report), ["environment", "terminals", "open", "ides", "settings", "network"])
+        self.assertEqual(list(report), ["environment", "terminals", "open", "ides", "rexHosts", "settings", "network"])
 
     def test_the_wsl_environment_names_the_distribution_the_interop_and_the_windows_side(self) -> None:
         env = Setup(self).report()["environment"]
@@ -310,6 +313,61 @@ class SettingsReportTest(unittest.TestCase):
         self.assertEqual(len(settings["warnings"]), 1)
 
 
+OFFICE = RexHost("Office Pc", "office-pc")
+HOME_PC = RexHost("Home Pc", "home-pc")
+
+
+class RexHostsReportTest(unittest.TestCase):
+    def test_a_detected_host_reports_its_label_host_value_and_whether_rex_hosts_lists_it(self) -> None:
+        report = Setup(self, config={"rexHosts": ["office pc"]}, rex_hosts=[OFFICE, HOME_PC]).report()["rexHosts"]
+        self.assertEqual(
+            report,
+            {
+                "installed": True,
+                "hosts": [
+                    {"label": "Office Pc", "host": "office-pc", "listed": True, "found": True},
+                    {"label": "Home Pc", "host": "home-pc", "listed": False, "found": True},
+                ],
+            },
+        )
+
+    def test_a_listed_label_that_rex_hosts_does_not_find_is_reported_as_not_found(self) -> None:
+        report = Setup(self, config={"rexHosts": ["Gone Pc"]}, rex_hosts=[OFFICE]).report()["rexHosts"]
+        self.assertEqual(report["hosts"][1], {"label": "Gone Pc", "host": "gone-pc", "listed": True, "found": False})
+        self.assertEqual(len(report["hosts"]), 2)
+
+    def test_a_missing_rex_reports_not_installed_with_no_hosts(self) -> None:
+        self.assertEqual(Setup(self, config={"rexHosts": ["Office Pc"]}).report()["rexHosts"], {"installed": False, "hosts": []})
+
+    def test_a_failing_host_lookup_does_not_stop_the_report(self) -> None:
+        setup = Setup(self, config={"rexHosts": ["Office Pc"]})
+
+        def fail(_ctx: TerminalContext) -> list[RexHost] | None:
+            raise OSError("rex failed")
+
+        setup.deps = setup.deps._replace(rex_hosts=fail)
+        self.assertEqual(setup.report()["rexHosts"]["hosts"], [{"label": "Office Pc", "host": "office-pc", "listed": True, "found": False}])
+
+    def test_the_text_lists_each_host_in_one_of_three_states(self) -> None:
+        _code, text = Setup(self, config={"rexHosts": ["Office Pc", "Gone Pc"]}, rex_hosts=[OFFICE, HOME_PC]).run()
+        lines = text.splitlines()
+        block = lines[lines.index("Rex hosts") + 1 : lines.index("Settings (config.json)") - 1]
+        self.assertEqual(
+            block,
+            [
+                "  Office Pc  office-pc  listed",
+                "  Home Pc    home-pc    not listed",
+                "  Gone Pc    gone-pc    listed, not found by rex hosts",
+            ],
+        )
+
+    def test_the_text_says_so_when_rex_is_not_installed_or_lists_no_host(self) -> None:
+        lines = Setup(self).run()[1].splitlines()
+        self.assertEqual(lines[lines.index("Rex hosts") + 1], "  Rex is not installed")
+        lines = Setup(self, rex_hosts=[]).run()[1].splitlines()
+        self.assertEqual(lines[lines.index("Rex hosts") + 1], "  none found")
+
+
 class NetworkReportTest(unittest.TestCase):
     def test_the_network_mode_comes_from_config_and_wsl_points_at_the_link_command(self) -> None:
         net = Setup(self, config={"network": {"network": "lan"}}).report()["network"]
@@ -338,6 +396,7 @@ class TextReportTest(unittest.TestCase):
                 "Terminals",
                 "An open_tab with no ide, when no IDE has the project",
                 "IDEs",
+                "Rex hosts",
                 "Settings (config.json)",
                 "Network",
             ],

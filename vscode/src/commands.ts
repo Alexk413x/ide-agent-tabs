@@ -2,7 +2,7 @@ import * as vscode from 'vscode';
 import { BUILTIN_AGENTS, config, entries, Ext, icon, ORI_MENU_AGENTS, usesOri } from './ext';
 import { commandKey, VIA_LABEL } from './labels';
 import { ORI_PREFIX } from './request';
-import { AUTO } from './sharedSettings';
+import { AUTO, pickedRexHosts, rexHostChoices } from './sharedSettings';
 import { SHARED_SETTING_NAMES } from './sharedSync';
 import { openFromButton } from './tabs';
 
@@ -48,6 +48,20 @@ async function chooseShell(ext: Ext) {
   );
 }
 
+async function chooseRexHosts(ext: Ext) {
+  const detected = ext.settings.detected().rexHosts;
+  if (detected.length === 0) {
+    void vscode.window.showInformationMessage('Rex reports no other hosts. Type host labels into the ideAgentTabs.rexHosts setting.');
+    return;
+  }
+  const picked = await vscode.window.showQuickPick(rexHostChoices(detected, ext.sync.ide.value('rexHosts')), {
+    title: 'Rex Hosts',
+    placeHolder: 'Hosts that agent tabs may use',
+    canPickMany: true,
+  });
+  if (picked) await config().update(SHARED_SETTING_NAMES.rexHosts, pickedRexHosts(picked), vscode.ConfigurationTarget.Global);
+}
+
 async function chooseAgent(ext: Ext) {
   const items = entries(ext).map(entry => ({
     label: entry.label,
@@ -72,6 +86,7 @@ export function registerCommands(ext: Ext): vscode.Disposable[] {
     vscode.commands.registerCommand('ideAgentTabs.newTabWith', () => chooseAgent(ext)),
     vscode.commands.registerCommand('ideAgentTabs.choosePreferredTerminal', () => chooseTerminal(ext)),
     vscode.commands.registerCommand('ideAgentTabs.chooseWindowsShell', () => chooseShell(ext)),
+    vscode.commands.registerCommand('ideAgentTabs.chooseRexHosts', () => chooseRexHosts(ext)),
     vscode.commands.registerCommand('ideAgentTabs.openSettings', () =>
       vscode.commands.executeCommand('workbench.action.openSettings', `@ext:${ext.context.extension.id}`),
     ),

@@ -651,7 +651,7 @@ def rex_host_name(label: str) -> str:
     return _NOT_HOST_CHARS.sub("-", label.lower()).strip("-")
 
 
-def _rex_label_problem(label: object) -> str | None:
+def rex_label_problem(label: object) -> str | None:
     if not isinstance(label, str):
         return "a Rex host label is a string"
     if _CONTROL.search(label):
@@ -673,7 +673,7 @@ def _rex_hosts(config: dict[str, Any], warnings: list[str]) -> tuple[str, ...]:
         return ()
     labels: dict[str, str] = {}
     for item in cast("list[object]", value):
-        problem = _rex_label_problem(item)
+        problem = rex_label_problem(item)
         if problem is not None or not isinstance(item, str):
             warnings.append(f"Ignoring {stringify(item)} in {REX_HOSTS_KEY} in {CONFIG_FILE}: {problem}")
             continue

@@ -6,13 +6,14 @@ import posixpath
 import re
 import sys
 from collections.abc import Mapping
-from typing import Any, Callable
+from typing import Any, Callable, NamedTuple
 
 from ..clock import now_ms
 from ..files import write_new_private_file
 from ..jsjson import parse
 from ..net.wsl import DISTRO_ENV, is_wsl
 from ..processes import RunResult, platform_name, run, terminal_environment
+from ..profiles import rex_host_name, rex_label_problem
 from ..spec import LaunchSpec, check_posix_env_names, posix_spec, power_shell_spec
 from .driver import OpenOptions, TerminalContext, TerminalDriver, TerminalTab, caps, discard_on_error, new_tab
 from .powershell import default_power_shell
@@ -121,6 +122,26 @@ def parse_new_window(stdout: str) -> tuple[str, str | None]:
     if not isinstance(block, str) or _BLOCK.fullmatch(block) is None:
         raise TypeError("rex window new returned no block id")
     return block, window if isinstance(window, str) and _WINDOW.fullmatch(window) else None
+
+
+class RexHost(NamedTuple):
+    label: str
+    host: str
+
+
+def parse_hosts(stdout: str) -> list[RexHost]:
+    listed = _object(stdout, "rex hosts").get("hosts")
+    found: dict[str, RexHost] = {}
+    for item in listed if isinstance(listed, list) else []:  # pyright: ignore[reportUnknownVariableType]
+        if not isinstance(item, dict):
+            continue
+        entry = item.get("host")  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
+        if not isinstance(entry, dict) or item.get("this_machine") is True or entry.get("this_machine") is True:  # pyright: ignore[reportUnknownMemberType]
+            continue
+        label = entry.get("label")  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
+        if isinstance(label, str) and rex_label_problem(label) is None:
+            found.setdefault(rex_host_name(label), RexHost(label, rex_host_name(label)))
+    return list(found.values())
 
 
 def parse_sessions(stdout: str) -> list[tuple[str, str]]:
@@ -255,6 +276,16 @@ class Rex(TerminalDriver):
         args = rex_new_args(title, session, cwd, focus, argv, direct=False)
         block, window = parse_new_window(self._checked(exe, args, env, "rex window new", 30_000, host))
         return block, window, session
+
+    def hosts(self, ctx: TerminalContext) -> list[RexHost] | None:
+        exe = _find_rex(ctx)
+        if exe is None:
+            return None
+        try:
+            result = self._call(exe, ["--timeout", LIST_TIMEOUT, "hosts", "--json"], terminal_environment(ctx.env), LIST_TIMEOUT_MS)
+            return parse_hosts(result.stdout) if result.code == 0 else []
+        except (OSError, RuntimeError, TimeoutError, TypeError, RecursionError):
+            return []
 
     def remote_blocks(self, ctx: TerminalContext, host: str, session: str) -> set[str] | None:
         if _SESSION.fullmatch(session) is None:

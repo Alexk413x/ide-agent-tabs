@@ -5,7 +5,7 @@ bundled IDE versions when they change. Tags are `ide-agent-tabs--v<version>`.
 
 ## 0.14.9
 
-Plugin and MCP server 0.14.9. The IDE versions don't change.
+Plugin and MCP server 0.14.9, with VS Code 0.1.41 and JetBrains 0.4.23.
 
 ### Added
 
@@ -17,6 +17,11 @@ Plugin and MCP server 0.14.9. The IDE versions don't change.
   prompt, and its message tools ask for permission. `list_tabs` shows these tabs with `remote` and
   `via: "rex"`, and marks a host that does not answer as `offline`. `agent-tabs setup` lists `rexHosts`.
   `send_message` reaches such a tab only when both machines also share an Agent Tabs hub.
+- Rex hosts in detection and the settings pages. `detected.json` has a `rexHosts` list of `{label, host}`,
+  one for each host that `rex hosts --json` reports, and `agent-tabs setup` shows a "Rex hosts" block with the
+  `host` value to pass to `open_tab` and whether `rexHosts` lists each host. The VS Code extension has the
+  `ideAgentTabs.rexHosts` setting and the command Choose Rex Hosts…, and the JetBrains settings page has a
+  Rex hosts row with a check box for each host. Listing a host in `rexHosts` stays the user's choice.
 - Registered agents connect through the stdio bridge. Antigravity CLI, OpenCode, Grok Build, Pi, Hermes,
   Qwen Code, Goose, and a Codex or Copilot CLI session registered outside a tab now run the bridge to the
   shared server in place of a standalone server. Each session costs one small process, about 20 MB

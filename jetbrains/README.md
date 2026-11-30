@@ -149,6 +149,7 @@ server writes. Without that file, only **Automatic** is listed, plus any value a
 | Preferred terminal | `terminal` | Terminal for agent tabs when no IDE is running or a terminal is asked for. **Automatic** or a detected terminal. |
 | Shell (Windows) | `shell` | PowerShell that runs agent tabs in a terminal. **Automatic**, a detected PowerShell, or **Custom path…**. Windows only. |
 | Terminal window | `terminalWindow` | Whether terminal tabs join your last window or a window kept for Agent Tabs. `last` (**Use my last window**, the default) or `dedicated` (**A dedicated Agent Tabs window**). |
+| Rex hosts | `rexHosts` | Machines where Agent Tabs may open, list and close agent tabs through Rex. One check box per host that Rex reports, labelled with its host value, which you pass to `open_tab`. Saved as a list of host labels, for example `["Office Pc"]`. Clearing every check box removes the key. A label in the list that Rex does not report shows as **not found by rex hosts** so you can clear it. |
 
 ### Open on startup
 

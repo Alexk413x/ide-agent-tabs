@@ -120,3 +120,36 @@ test('a changed user default agent is shared, and an unknown one leaves the shar
   assert.equal(unknown.saved().defaultAgent, 'copilot');
   assert.ok(config);
 });
+
+test('rexHosts sync both ways by value, without writes or loops for an equal list', async () => {
+  assert.equal(SHARED_SETTING_NAMES.rexHosts, 'rexHosts');
+
+  const share = fixture({ rexHosts: ['Office Pc', 'Lab Mac'] });
+  shareSettings(share.deps);
+  assert.deepEqual(share.saved(), { rexHosts: ['Office Pc', 'Lab Mac'] });
+
+  const same = fixture({ rexHosts: ['Office Pc'] });
+  fs.writeFileSync(same.config, '{"rexHosts": ["Office Pc"]}');
+  const before = fs.statSync(same.config).mtimeMs;
+  shareSettings(same.deps);
+  await followSharedSettings(same.deps);
+  assert.deepEqual(same.updates, []);
+  assert.equal(fs.statSync(same.config).mtimeMs, before);
+  assert.deepEqual(same.saved(), { rexHosts: ['Office Pc'] });
+
+  const cleared = fixture({ rexHosts: [], terminal: 'kitty' });
+  fs.writeFileSync(cleared.config, '{"rexHosts": ["Office Pc"], "terminal": "kitty"}');
+  shareSettings(cleared.deps);
+  assert.deepEqual(cleared.saved(), { terminal: 'kitty' });
+
+  const follow = fixture();
+  fs.writeFileSync(follow.config, '{"rexHosts": [" Office Pc", "Lab Mac", "Office Pc"]}');
+  await followSharedSettings(follow.deps);
+  assert.deepEqual(follow.updates, [['rexHosts', ['Office Pc', 'Lab Mac']]]);
+
+  const pushed = fixture({ rexHosts: ['Lab Mac'] });
+  fs.writeFileSync(pushed.config, '{"terminal": "kitty"}');
+  await followSharedSettings(pushed.deps);
+  assert.deepEqual(pushed.updates, [['preferredTerminal', 'kitty']]);
+  assert.deepEqual(pushed.saved(), { terminal: 'kitty', rexHosts: ['Lab Mac'] });
+});

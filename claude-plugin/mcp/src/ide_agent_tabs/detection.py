@@ -13,6 +13,7 @@ from .parallel import run_all
 from .processes import RunResult, run
 from .terminals.driver import TerminalContext, TerminalDriver
 from .terminals.powershell import ShellProbe, detect_power_shells, system_probe
+from .terminals.rex import REX, Rex, rex
 
 DETECTED_FILE = "detected.json"
 DRIVER_ERRORS = (OSError, TimeoutError, ValueError, RuntimeError, KeyError, TypeError)
@@ -135,6 +136,10 @@ def detect_ori(exe: str | None, runner: OriRunner | None = None) -> dict[str, An
         return {"path": exe, "version": "", "agents": []}
 
 
+def detect_rex_hosts(ctx: TerminalContext, driver: Rex = rex) -> list[dict[str, str]]:
+    return [{"label": h.label, "host": h.host} for h in driver.hosts(ctx) or []]
+
+
 def detect(
     home: str,
     platform: str,
@@ -142,14 +147,20 @@ def detect(
     terminals: list[dict[str, str]],
     probe: ShellProbe | None = None,
     ori_runner: OriRunner | None = None,
+    rex_driver: Rex = rex,
     now: int | None = None,
 ) -> Detection:
     previous = read_detection(home) if platform == "win32" else None
     probe_or_system = probe or system_probe(env, True)
-    shells, ori = run_all(
+    shells, ori, rex_hosts = run_all(
         [
             lambda: detect_power_shells(probe_or_system, previous) if platform == "win32" else [],
             lambda: detect_ori(find_ori(env, platform), ori_runner),
+            lambda: (
+                detect_rex_hosts(TerminalContext(home, "", path_var_of(env), env), rex_driver)
+                if any(t["id"] == REX for t in terminals)
+                else []
+            ),
         ]
     )
     return {
@@ -159,6 +170,7 @@ def detect(
         "terminals": terminals,
         "shells": shells,
         "ori": ori,
+        "rexHosts": rex_hosts,
     }
 
 

@@ -78,7 +78,7 @@ sender field, so the server sends the request once more without it, and the task
 
 With `"rexHosts": ["Office Pc"]` in `config.json`, `open_tab` with `host: "office-pc"` opens a tab on that Rex host
 with `rex -S "Office Pc" window new`, and needs no Agent Tabs network. A trusted network peer with the same label
-wins. The other machine needs Rex running and the agent CLI installed.
+wins. The other machine needs Rex running and the agent CLI installed. The server lists the hosts that Rex knows in `detected.json` and `agent-tabs setup`, and listing a host in `rexHosts` stays your choice.
 
 - `path` is an absolute folder path on that machine. `agent` is `claude` or `codex`. `prompt` is the CLI's first
   message and may be left out. `model` passes through. `args`, `env`, `ide`, `via` and `newWindow` are refused.
@@ -295,7 +295,7 @@ id from `list-ides` with `newWindow`.
 
 `agent-tabs setup` prints what Agent Tabs finds on this machine and which terminal and IDE an `open_tab`
 call without `ide` would use. It reads files and looks up programs on `PATH`. It starts no terminal,
-IDE, server, Rex or `wt.exe` process. With `--json`, it prints one JSON object with the same content.
+IDE, server or `wt.exe` process. When Rex is installed, it runs `rex hosts --json` once, with `--autostart=false` and a 5-second timeout. With `--json`, it prints one JSON object with the same content.
 
 | Section | Content |
 |---|---|
@@ -303,6 +303,7 @@ IDE, server, Rex or `wt.exe` process. With `--json`, it prints one JSON object w
 | Terminals | For each terminal driver: its name and label, whether it is available, whether it takes a typed wake line, why it isn't available or what limits it, and marks for the terminal that `config.json` names and the platform default. |
 | An `open_tab` with no `ide` | The terminal that the call would use when no running IDE has the project, and why. It names `startIde` and whether that IDE is installed. |
 | IDEs | Installed IDEs with their kind and launcher, and the running IDEs. Run `agent-tabs list-ides` for each running IDE's open folders. |
+| Rex hosts | The hosts that `rex hosts` lists, except this machine, each with its label, the `host` value to pass to `open_tab`, and `listed`, `not listed` or, for a `rexHosts` label that `rex hosts` doesn't list, `listed, not found by rex hosts`. One line says so when Rex isn't installed. |
 | Settings | `terminal`, `startIde`, `windowsTerminalProfile`, `tabHost`, `tabRouting`, `rexHosts` and `terminalWindow`, and the warnings from reading `config.json`. |
 | Network | The `network` mode. In WSL, whether the WSL link is on. Run `agent-tabs net wsl status` for the link itself. |
 
@@ -640,7 +641,7 @@ All files live in `~/.ide-agent-tabs/`. Set `IDE_AGENT_TABS_HOME` to use another
 | `endpoints/*.json` | One registry entry per running IDE. The server skips entries with an unknown `protocol` or a URL that isn't on the loopback address, and deletes entries whose process has ended or whose `beatMs` heartbeat (file modification time) stopped for more than 5 beats. |
 | `agents.json` | Your own agent profiles. The rules match the JetBrains plugin exactly. |
 | `config.json` | `defaultAgent`, `jev` (the Jev settings), `launchVia`, `showOriAgents`, `showLmStudioAgents`, `showOllamaAgents`, `closeAfterHandoff`, `allowResume`, `sharedTransport` and the tab settings below. The JetBrains plugin and the VS Code extension edit the same keys. |
-| `detected.json` | The terminals, on Windows the PowerShell installs, and `ori` (`path`, `version`, and the `agents` Ori lists as installed; `null` without Ori) that this machine has, for the IDE settings. The server writes it at start, `list-ides` when it is more than an hour old, and the Claude Code session start hook; don't edit it. |
+| `detected.json` | The terminals, on Windows the PowerShell installs, and `ori` (`path`, `version`, and the `agents` Ori lists as installed; `null` without Ori), and `rexHosts` (the hosts that `rex hosts --json` lists, except this machine, as `{label, host}`; empty without Rex) that this machine has, for the IDE settings. The server writes it at start, `list-ides` when it is more than an hour old, and the Claude Code session start hook; don't edit it. |
 | `handoffs/` | The brief (`<id>.md`) and the record (`<id>.json`) of each handoff. The server deletes both 30 days after the old tab was confirmed stopped, or 30 days after the handoff when its old tab stays open; a handoff whose old tab was never confirmed stopped stays. |
 | `history/` | One record per ended session, named by the agent's session id, kept 7 days. See [Resume](#resume). |
 | `terminal-windows.json` | The windows kept for Agent Tabs with `"terminalWindow": "dedicated"`. The server writes it; don't edit it. |
