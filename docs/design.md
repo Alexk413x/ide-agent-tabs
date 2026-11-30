@@ -18,7 +18,7 @@ This document is the contract every part builds against. Change it before you ch
 | VS Code extension (VS Code and editors built on it) | Built | `vscode/` |
 | Messaging between agent sessions: MCP tools, hooks and the `message` skill | Built | `claude-plugin/mcp/src/ide_agent_tabs/messaging/`, `claude-plugin/mcp/launch/agent_hook.py`, `claude-plugin/hooks/`, `claude-plugin/skills/message/` |
 | Handoff to a new tab: the `handoff` tool and skill | Built | `claude-plugin/mcp/src/ide_agent_tabs/handoff.py`, `claude-plugin/skills/handoff/` |
-| Shared HTTP server for Claude Code sessions, its headers helper and start hook | Built | `claude-plugin/mcp/src/ide_agent_tabs/shared/`, `claude-plugin/mcp/launch/` |
+| Shared HTTP server for Claude Code sessions, the stdio bridge that connects each session to it, and the start hook | Built | `claude-plugin/mcp/src/ide_agent_tabs/shared/`, `claude-plugin/mcp/launch/` |
 | Jev judgment tools in the MCP server, and the `jev` skill (optional) | Built | `claude-plugin/mcp/src/ide_agent_tabs/jev/`, `claude-plugin/skills/jev/`; later steps in [jev-integration.md](jev-integration.md) |
 | Network across one person's machines on a LAN: hubs, discovery, certificates, mutual TLS, the member role | Built; not yet tested between two machines. See [Network](#network) | `claude-plugin/mcp/src/ide_agent_tabs/net/`, `claude-plugin/mcp/launch/net_listener.py`, `claude-plugin/skills/network/` |
 
@@ -541,12 +541,21 @@ argument with `mcp_servers.ide-agent-tabs={ url = 'http://127.0.0.1:<port>/mcp',
 the helper once per connection and gives it a stripped environment, with no `IDE_AGENT_TABS_*` variable,
 and it expands no variable in the command, so each launch writes the tab id, agent, port and home into
 the command as literal arguments. The launcher therefore creates the tab id before it plans the launch.
-`headers.py` takes the same four values from its arguments that it takes from the environment under
-Claude Code, and adds `X-Agent-Tabs-Cwd`, which the front turns into the session's folder, because a
-classic client can't be asked for its roots. The tab then costs a short-lived helper process at connect
-instead of a resident Python server. With `"sharedTransport": "pipe"` in `config.json`, a Codex tab that the Python service opens in a terminal gets a stdio entry that runs `py/launch/bridge.py` in place of the HTTP entry (see [Local endpoint and stdio bridge](#local-endpoint-and-stdio-bridge)). A path with a space, a quote or `%`, a missing port or stub, or a tab
-id outside `[A-Za-z0-9._-]` leaves the tab on the stdio server. The hooks are unchanged: they call
-`agent_tabs_hook` over the same connection.
+`headers.py` takes the four values from its arguments and adds `X-Agent-Tabs-Cwd`, which the front turns
+into the session's folder, because a classic client can't be asked for its roots. The tab then costs a
+short-lived helper process at connect instead of a resident Python server.
+
+When `"sharedTransport"` in `config.json` isn't `"http"`, a Codex tab gets a stdio entry that runs
+`py/launch/bridge.py` in place of the HTTP entry (see [Local endpoint and stdio
+bridge](#local-endpoint-and-stdio-bridge)). This holds for a tab that the Python service opens in a
+terminal and for a tab that the VS Code extension or the JetBrains plugin opens. The extensions read the
+setting from `config.json`. The bridge entry needs everything the HTTP entry needs, and a
+`py/launch/bridge.py` stub with a path that passes the same checks. Without the stub, the tab gets the
+HTTP entry.
+
+A path with a space, a quote or `%`, a missing port or interpreter, or a tab id outside `[A-Za-z0-9._-]`
+leaves the tab on the stdio server. The hooks are unchanged: they call `agent_tabs_hook` over the same
+connection.
 
 Rules for these arguments:
 
@@ -566,9 +575,10 @@ Rules for these arguments:
 
 ### Copilot tabs
 
-A Copilot CLI tab connects to the shared server over HTTP and starts no server of its own, when the
-server answers. Otherwise it keeps the stdio server that `--register copilot` writes to
-`~/.copilot/mcp-config.json`.
+A Copilot CLI tab connects to the shared server and starts no server of its own, when the server
+answers. It connects through the stdio bridge when `sharedTransport` isn't `"http"` and the bridge
+config exists, and over HTTP otherwise. Without the shared server, it keeps the stdio server that
+`--register copilot` writes to `~/.copilot/mcp-config.json`.
 
 - **Config file.** When the shared server claims its port, it writes
   `~/.ide-agent-tabs/mcp/copilot-http.json` (mode 0600) next to `port.json`. The file holds one
@@ -579,26 +589,42 @@ server answers. Otherwise it keeps the stdio server that `--register copilot` wr
   environment, which the tab sets. It has no headers helper, and a token in an environment variable would
   reach every child process, so the token sits in the private file. A server that starts with a new token
   rewrites the file.
+- **Bridge config file.** When the shared server claims its port, it also writes
+  `~/.ide-agent-tabs/mcp/copilot-bridge.json` beside `copilot-http.json`, when a recorded interpreter
+  (`python.json`) and a `py/launch/bridge.py` stub exist and their paths pass the safe-path check. It
+  removes a stale file otherwise. The file holds one `mcpServers` entry named `ide-agent-tabs`:
+  `"type": "local"`, `"command"` the recorded interpreter, `"tools": ["*"]`, and `"args"` of `-I -S
+  <bridge.py> --port <port> --home <home> --cwd-from IDE_AGENT_TABS_CWD`. Its `env` passes
+  `IDE_AGENT_TABS_ID`, `IDE_AGENT_TABS_AGENT` and `IDE_AGENT_TABS_CWD` through as `${NAME}`. The file holds
+  no token: the bridge reads the token from the server's private folder, as it does for any session.
 - **Launch option.** The `copilot` profile has no `args`. At launch, the Python service, the VS Code
-  extension and the JetBrains plugin add `--additional-mcp-config @<copilot-http.json>` after the
+  extension and the JetBrains plugin add `--additional-mcp-config @<config>` after the
   profile's `args` for a command named `copilot` (or `copilot.exe`, `.cmd`, `.bat` or `.ps1`). Copilot
   CLI adds those servers to its own for that run, and an entry named `ide-agent-tabs` replaces the
-  registered stdio entry, so the stdio server doesn't start. The launch also sets `IDE_AGENT_TABS_CWD` to
-  the tab's folder, percent-encoded as `headers.py` encodes `X-Agent-Tabs-Cwd`.
-- **When.** The option needs `port.json`, a `copilot-http.json` whose URL names the same port, a config
-  path without a space, a quote or `%`, the registered hooks file
+  registered stdio entry, so the stdio server doesn't start. `<config>` is `copilot-bridge.json` or
+  `copilot-http.json`. The launch also sets `IDE_AGENT_TABS_CWD` to the tab's folder, percent-encoded as
+  `headers.py` encodes `X-Agent-Tabs-Cwd`.
+- **When.** The option needs `port.json`, the registered hooks file
   (`$COPILOT_HOME/hooks/ide-agent-tabs.json`, else `~/.copilot/hooks/ide-agent-tabs.json`), and a server
-  that answers `GET /health` on that port within 500 ms. Otherwise the tab stays on the stdio server. No
-  launcher starts the server: Claude Code's headers helper and start hook do. The VS Code extension
-  checks the server before it plans the launch, and the JetBrains plugin checks it off the UI thread.
+  that answers `GET /health` on that port within 500 ms. The config is `copilot-bridge.json` when
+  `sharedTransport` isn't `"http"` and that file's `--port` equals the recorded port. Otherwise it is
+  `copilot-http.json` when its URL names the recorded port. A config path with a space, a quote or `%`
+  doesn't qualify. When neither file qualifies, the tab stays on the stdio server. No launcher starts the
+  server: the Claude Code bridge and start hook do. The VS Code extension checks the server before it
+  plans the launch, and the JetBrains plugin checks it off the UI thread.
 - **Folder.** Copilot CLI declares no roots capability, so the front takes the session's folder from
   `X-Agent-Tabs-Cwd`, or the home folder when the variable is unset and the header holds the literal
-  `${IDE_AGENT_TABS_CWD}`.
-- **Session key and end.** Copilot CLI sends no pid, so the server keys the session on its tab id (see
-  [Session identity](#session-identity)). The Copilot `sessionStart` hook finds the Copilot process with
+  `${IDE_AGENT_TABS_CWD}`. The HTTP entry sends the header from the environment variable. The bridge sends
+  it only when `--cwd-from` names `IDE_AGENT_TABS_CWD` and the value is 1 to 3072 printable ASCII
+  characters and isn't an unexpanded `${…}` placeholder. Otherwise it sends its own working directory.
+- **Session key and end.** The HTTP entry sends no pid, so the server keys the session on its tab id (see
+  [Session identity](#session-identity)). The bridge sends the pid headers of the Copilot process, so the
+  server keys that session on the process, as it does for a Claude Code session. The Copilot
+  `sessionStart` hook finds the Copilot process with
   the same ancestry lookup as `headers.py` and records its pid and start time in the tab's presence file,
-  as `agentPid` and `agentPidStart`. When the server binds the tab's session, it takes that process as the
-  session's owner, so the session ends within 15 s of Copilot exiting, as a Claude Code session does. A
+  as `agentPid` and `agentPidStart`. When the server binds a session that the tab id keys, it takes that
+  process as the session's owner. A session that the bridge keys has the pid it sends as its owner. Either
+  way, the session ends within 15 s of Copilot exiting, as a Claude Code session does. A
   child Copilot started inside a busy turn of the tab doesn't replace the record. A tab without the
   registered hooks stays on the stdio server, which ends with the Copilot process, so no session outlives
   its tab.
@@ -619,8 +645,9 @@ The default lives in `~/.ide-agent-tabs/config.json`, so all IDEs and the MCP se
 ## MCP server
 
 An MCP server, written in Python for Python 3.9 or later, that imports only the standard library. It
-reads the registry and calls the HTTP API. Claude Code sessions reach it through the shared HTTP server
-(see [Shared server](#shared-server)); every other agent CLI starts it over stdio. See
+reads the registry and calls the HTTP API. Claude Code sessions reach it through a stdio bridge to the
+shared HTTP server (see [Shared server](#shared-server)), as do Codex and Copilot CLI tabs; every other
+agent CLI starts it over stdio. See
 [Python implementation](#python-implementation) for the layout, the process model and the launch rules.
 
 | Tool | Does |
@@ -740,11 +767,13 @@ none) starts that IDE when no running IDE has the project, as rule 6 says, and `
 the Windows Terminal profile for tabs that a server in WSL opens. The server ignores an unknown IDE name or an
 unsafe profile, uses the default and reports a warning in `list_agents`.
 
-A third key has no IDE setting either: `sharedTransport`, `http` (default) or `pipe`. With `pipe`, the shared
-server opens its local endpoint, and a Codex tab that the Python service opens in a terminal runs the stdio
-bridge in place of the shared server's HTTP entry (see [Local endpoint and stdio
-bridge](#local-endpoint-and-stdio-bridge)). The server reads the key when it starts. The IDEs keep the key
-and their tabs ignore it.
+A third key has no IDE setting either: `sharedTransport`, `pipe` (default) or `http`. An absent key or an
+unknown value means `pipe`; an unknown value also reports a warning in `list_agents`. With `pipe`, the
+shared server opens its local endpoint, and Claude Code sessions, Codex tabs and Copilot CLI tabs use the
+stdio bridge (see [Local endpoint and stdio bridge](#local-endpoint-and-stdio-bridge)). With `http`, the
+server opens no endpoint and the tabs get their HTTP entries. The server reads the key when it starts. The
+VS Code extension and the JetBrains plugin read the key from `config.json` and use it for the tabs they
+open, but they have no control for it.
 
 An explicit name always wins. An `open_tab` call that names `ide` or an agent, or a user who names an IDE
 or a terminal, overrides these settings. They apply only when nothing is named. The server ignores a value
@@ -831,9 +860,11 @@ then the Jev rules when Jev is on. Claude Code cuts each server's instructions a
 
 ## Shared server
 
-Claude Code sessions share one Python server per machine over Streamable HTTP. The other agent CLIs keep
-their stdio servers. This section records what Claude Code does over HTTP, measured against the 0.8.0
-Node server, and the numbers the shared server was built against.
+Claude Code sessions share one Python server per machine. Each session reaches it through a stdio bridge
+that relays over the local endpoint or Streamable HTTP on loopback (see [Local endpoint and stdio
+bridge](#local-endpoint-and-stdio-bridge)). The other agent CLIs keep their stdio servers. This section
+records what Claude Code does over HTTP, measured against the 0.8.0 Node server, and the numbers the
+shared server was built against.
 
 ### What Claude Code does over HTTP
 
@@ -849,18 +880,19 @@ reaches an SDK server, but each connect costs a failed request, and a stateless 
 to ask the client for its roots. The shared server therefore speaks 2026-07-28 itself. The Python
 server uses no MCP SDK: it implements both transports and the tool layer with the standard library.
 
-**The headers helper and the session start hook find the same Claude Code process.** Claude Code runs
-the `headersHelper` through `cmd.exe /d /s /c` and a hook command string through Git Bash (this trace is from a
-machine with Git Bash). The helper's
+**The bridge and the session start hook find the same Claude Code process.** On Windows, Claude Code
+runs a stdio server command through `cmd.exe` and a hook command string through Git Bash (this trace is
+from a machine with Git Bash, and it measured a headers helper that Claude Code also ran through
+`cmd.exe /d /s /c`; the bridge sits in the same place, behind `cmd.exe` and `py.exe`). The helper's
 ancestors were `node`, `cmd.exe`, then `claude.exe`; the hook's were `node`, `bash`, `bash`, then the same
-`claude.exe`. The hook's `CLAUDE_PID` named that process too. The helper gets no `CLAUDE_PID` or
+`claude.exe`. The hook's `CLAUDE_PID` named that process too. The bridge gets no `CLAUDE_PID` or
 `CLAUDE_CODE_SESSION_ID` of its own: in a nested session it inherits the outer session's values, so the
-helper must not trust them. One CIM query for the whole process table takes 515-560 ms through
+bridge must not trust them. One CIM query for the whole process table takes 515-560 ms through
 `powershell.exe` (0.8-1.2 s with command lines, 1.1-1.3 s when it walks one pid at a time). The rule is
 the nearest ancestor that isn't a shell: a check for the name `claude` picked the outer session when the
 inner one ran as `node`. `mcp/tests/test_shared_ancestry.py` runs the lookup against a real chain of
 processes and a shell, so CI checks it on Windows, macOS and Linux; the check against a real Claude Code
-connect is manual and was done only on Windows.
+connect is manual and was done only on Windows, with the headers helper.
 
 **A 600 s tool call completes over HTTP when the server entry sets `timeout`.** The server's own read
 timeout covers receiving a request, not a response that takes long. Claude Code is what cuts long calls. On this machine,
@@ -894,16 +926,30 @@ One Python process, `claude-plugin/mcp/launch/shared_server.py`, serves every Cl
 machine at `http://127.0.0.1:<port>/mcp`. The port is the plugin option `server_port`, 47828 by default,
 in the 47821-47829 block where each of the author's plugins takes one slot. Codex and Copilot CLI tabs
 connect to it when they can (see [Codex tabs](#codex-tabs) and [Copilot tabs](#copilot-tabs)).
-Antigravity CLI and the other agent CLIs keep their stdio server, because a shim per session would cost
-almost as much memory as the server it forwards to.
+Antigravity CLI, OpenCode, Grok Build, Pi, Hermes, Qwen Code and Goose keep their own stdio server
+(`mcp_server.py`) and never connect to the shared server. So do a Codex or Copilot CLI session that is
+registered outside a tab. A shim per session would cost almost as much memory as the server it forwards to.
+Claude Code accepts that cost (see [Local endpoint and stdio bridge](#local-endpoint-and-stdio-bridge)).
 
-`claude-plugin/mcp/claude.mcp.json`, named by `mcpServers` in the Claude manifest, declares the server as `"type": "http"` with that URL, a `headersHelper`, and
-`"timeout": 300000`. The helper is
-`py -3 -I -S "${CLAUDE_PLUGIN_ROOT}/mcp/launch/headers.py" || python3 -I -S … || python -I -S …`.
-Claude Code runs it through `cmd.exe` on Windows, where `py -3` answers, and through `sh` elsewhere,
-where `py` fails and `python3` runs. The chain has no `command -v`, which `cmd.exe` lacks. The URL's
-port comes only from `${user_config.server_port}`. sentinel-swarm copies this entry into its role
-sessions and refuses an entry whose helper uses anything else, or whose URL host differs.
+`claude-plugin/mcp/claude.mcp.json`, named by `mcpServers` in the Claude manifest, declares the server as
+a stdio entry: `"command": "${CLAUDE_PLUGIN_ROOT}/mcp/launch/agent-bridge"`, `"args": ["--port",
+"${user_config.server_port}"]` and `"timeout": 300000`. It has no `"type": "http"`, URL or
+`headersHelper`. The port comes only from `${user_config.server_port}`.
+
+Claude Code starts a stdio command directly, with no shell, on Linux and macOS, so the entry can't hold a
+`py || python3 || python` chain. `agent-bridge` is an executable `sh` script. It finds `python3` or
+`python` on `PATH`, skipping the Microsoft Store stubs, and runs `bridge.py` with `-I -S`. On Windows,
+Claude Code runs the command through `cmd.exe`, which resolves the same path to `agent-bridge.cmd`. That
+file tries `py -3`, then `python`, then `python3`. Without Python, both print one line to standard error
+and exit 127.
+
+Each Claude Code session runs one bridge process. The bridge inherits the session's environment and
+working directory. It relays the session's MCP stream to the shared server (see [Local endpoint and stdio
+bridge](#local-endpoint-and-stdio-bridge)). `headers.py` stays: a Codex tab's HTTP entry uses it.
+
+Known limit: sentinel-swarm copies the plugin's server entry into its role sessions, and it accepts only
+an entry with `"type": "http"`. It can't copy the stdio entry. Until sentinel-swarm accepts a stdio
+entry, its role sessions can't use this server.
 
 The process has two parts:
 
@@ -917,7 +963,7 @@ The process has two parts:
   plain JSON without `resultType` or `_meta`, and the tool list and instructions follow the client's
   agent (`X-Agent-Tabs-Agent`, else the `User-Agent` product), so Codex sees `agent_tabs_hook` and no
   `agent_tabs_mod`. A request with any other version gets error -32022. A classic client can't be asked
-  for its roots, so its folder comes from `X-Agent-Tabs-Cwd`, which the headers helper sends, or the home
+  for its roots, so its folder comes from `X-Agent-Tabs-Cwd`, which the headers helper or the bridge sends, or the home
   folder when the header is absent.
   A 2026-07-28 client whose `io.modelcontextprotocol/clientCapabilities` hold no `roots`, such as Copilot
   CLI, isn't asked for its roots either: its folder comes from `X-Agent-Tabs-Cwd` the same way. On this
@@ -938,9 +984,9 @@ A tool call that the client drops is cancelled. The front sends no progress noti
   `~/.ide-agent-tabs/server/token` (mode 0600); `/shutdown` takes the token in that server's own state
   file, `server/state-<port>.json`. A missing or wrong token gets 403, never 401: a 401 starts Claude
   Code's OAuth flow.
-- The token is one per user and outlives each server, because Claude Code sends the headers it got at
+- The token is one per user and outlives each server, because a session sends the token it got at
   connect to a server that restarted since.
-- The helper and the hook send the token only to a server that proves it can read it. Each `GET /health`
+- The bridge, the helper and the hook send the token only to a server that proves it can read it. Each `GET /health`
   carries a fresh random challenge, 32 bytes in hexadecimal, in the `x-agent-tabs-challenge` header. The
   server adds `proof` to its reply: HMAC-SHA256 keyed by the per-user token over the domain string
   `agent-tabs health proof 1`, a zero byte, the port, a zero byte, the pid, a zero byte and the challenge.
@@ -957,7 +1003,7 @@ A tool call that the client drops is cancelled. The front sends no progress noti
 
 ### Local endpoint and stdio bridge
 
-With `"sharedTransport": "pipe"` in `config.json`, the shared server opens a second listener beside its loopback port. The operating system names the process on the other end of a connection to that listener. A stdio bridge relays an agent's MCP stream to the server over it, and the same setting makes Codex terminal tabs use the bridge. With `"http"` or no setting, the server opens no socket, no pipe and no endpoint file. The server reads the setting when it claims its port, so a change takes effect when the server restarts.
+Unless `"sharedTransport"` in `config.json` is `"http"`, the shared server opens a second listener beside its loopback port. The operating system names the process on the other end of a connection to that listener. A stdio bridge relays an agent's MCP stream to the server over it. Claude Code sessions, Codex tabs and Copilot CLI tabs use the bridge. With `"http"`, the server opens no socket, no pipe and no endpoint file, and the bridge of a Claude Code session relays over loopback. The server reads the setting when it claims its port, so a change takes effect when the server restarts.
 
 **Endpoint.** The listener opens after the server claims its TCP port, and it speaks the same HTTP/1.1 as the loopback listener, with the same bearer token and `X-Agent-Tabs-*` headers. One request uses one connection.
 
@@ -980,7 +1026,13 @@ The server reads the peer at accept, before it reads a byte, and closes the conn
 
 **Fail closed.** A failure to open or use the endpoint is logged and leaves the loopback listener serving. It never stops the server. An accept loop that raises logs each distinct message once and keeps running.
 
-**Bridge.** `claude-plugin/mcp/launch/bridge.py` runs as `<python> -I -S <bridge.py> --tab <id> --agent <agent> --port <port> --home <home>`. It reads the agent's JSON-RPC lines from standard input and writes one reply line to standard output for each request.
+**Bridge.** `claude-plugin/mcp/launch/bridge.py` reads the agent's JSON-RPC lines from standard input and writes one reply line to standard output for each request. Each client starts it with its own arguments:
+
+- A Claude Code session starts it through `agent-bridge` with `--port <port>`. The bridge reads `IDE_AGENT_TABS_ID` and `IDE_AGENT_TABS_AGENT` from the session's environment, and sends the session's working directory as `X-Agent-Tabs-Cwd`. It finds the Claude Code process as its nearest ancestor that isn't a shell or `py`. The client id is one per bridge process, so one per session.
+- A Codex tab starts it as `<python> -I -S <bridge.py> --tab <id> --agent <agent> --port <port> --home <home>`.
+- A Copilot CLI tab starts it as `<python> -I -S <bridge.py> --port <port> --home <home> --cwd-from IDE_AGENT_TABS_CWD`, with the tab's variables in its environment. The bridge takes `X-Agent-Tabs-Cwd` from `IDE_AGENT_TABS_CWD` only when `--cwd-from` names it and the value is 1 to 3072 printable ASCII characters and isn't an unexpanded `${…}` placeholder. Otherwise it sends its own working directory.
+
+The bridge gets the token and starts the server through the same `ensure_server` path that the headers helper uses.
 
 - Each message goes to the server as one `POST /mcp` on its own connection, with the headers that `headers.py` sends and the bearer token.
 - A `notifications/cancelled` for a request in flight closes that request's connection. A notification, or a 202 reply, writes nothing.
@@ -992,50 +1044,63 @@ The server reads the peer at accept, before it reads a byte, and closes the conn
 - A request that never reached the server, or a 403 that isn't a JSON-RPC error, makes the bridge ask `ensure_server` for a running server and a token, then retry once. This starts the server when none runs.
 - Requests run on separate threads, so a long `wait_for_message` doesn't block another call. At most 32 run at once, and a line that arrives while 32 run waits. A request with no reply after 300 s, longer than the server's 240 s maximum wait, becomes a `-32603` error.
 
-**Setting.** `"sharedTransport"` in `config.json` is `"http"` (default) or `"pipe"`. With `"pipe"`, the server opens the endpoint, and a Codex tab that the Python service opens in a terminal, and that would get the shared server's HTTP entry, gets a stdio entry that runs the bridge instead:
+**Setting.** `"sharedTransport"` in `config.json` is `"pipe"` (default) or `"http"`. An absent key or an unknown value means `"pipe"`, and an unknown value reports a warning in `list_agents`. Only `"http"` turns the endpoint off: the server opens none, tabs get their HTTP entries, and a Claude Code session's bridge relays over loopback. The setting has no IDE control. The VS Code extension and the JetBrains plugin read it from `config.json`.
+
+A Codex tab, in a terminal or in a VS Code or JetBrains editor, gets a stdio entry that runs the bridge in place of the shared server's HTTP entry:
 `mcp_servers.ide-agent-tabs={ command = '<python>', args = ['-I', '-S', '<bridge.py>', '--tab', '<id>', '--agent', '<agent>', '--port', '<port>', '--home', '<home>'], startup_timeout_sec = 30, tool_timeout_sec = 660 }`.
-The entry follows the rules of the HTTP entry: a recorded interpreter and port, a `py/launch/bridge.py` stub, no space, quote or `%` in a path, and a tab id and agent in `[A-Za-z0-9._-]`. When any rule fails, the tab gets the HTTP entry, or the stdio server when the HTTP entry fails too. The setting has no IDE control. The server reads an unknown value as `http` and reports a warning in `list_agents`.
+The entry needs the setting to be other than `"http"`, and everything the HTTP entry needs: a recorded interpreter and port, no space, quote or `%` in a path, and a tab id and agent in `[A-Za-z0-9._-]`. It also needs a `py/launch/bridge.py` stub with a safe path. When any rule fails, the tab gets the HTTP entry, or the stdio server when the HTTP entry fails too.
+
+A Copilot CLI tab gets `--additional-mcp-config @<home>/mcp/copilot-bridge.json` under the rules in [Copilot tabs](#copilot-tabs).
+
+**When the server is down.** At start, the bridge looks for the server, starts it when none runs, and waits up to 7 s for a server whose proof it can verify. A request that arrives before the bridge is ready waits for it. A request that finds no token or no reachable server makes the bridge ask `ensure_server` again, once. When that fails, the request gets a `-32603` error ("the Agent Tabs server is not available" or "cannot reach the Agent Tabs server"). The `SessionStart` hook also starts the server.
 
 **Limits.**
 
 - The loopback HTTP port stays open. The endpoint gives clients that use it a faster and more certain owner lookup. It closes no path that exists on loopback.
-- Claude Code tabs stay on HTTP. Their server entry is the plugin manifest's fixed HTTP entry, and a bridge adds one Python process per session.
-- Copilot CLI tabs stay on HTTP. Tabs that the VS Code and JetBrains extensions open build their own commands and stay on HTTP.
-- The macOS peer calls (`LOCAL_PEERPID`, `LOCAL_PEERCRED`) are untested on a real machine.
+- Every Claude Code session runs one bridge process. Measured per bridge process: about 21 MB resident and 9 MB private on Linux; about 21 MB working set and 12 MB private on Windows. On Windows, a Claude Code session also has `cmd.exe` and `py.exe` in front of the bridge, and `py.exe` takes about 9 MB working set and 2 MB private.
+- Antigravity CLI, OpenCode, Grok Build, Pi, Hermes, Qwen Code, Goose, and Codex or Copilot CLI sessions registered outside a tab keep their own stdio server (`mcp_server.py`) and never connect to the shared server.
+- sentinel-swarm copies only an HTTP entry, so it can't give its role sessions this server until it accepts a stdio entry (see [Process and transport](#process-and-transport)).
+- The macOS peer calls (`LOCAL_PEERPID`, `LOCAL_PEERCRED`) ran in CI only, not on a real machine.
 - On Windows, the pid is a strong hint, not proof. The DACL and the server-created instance pool limit who can connect.
-- No Codex tab has run with the bridge entry on a real machine. Tests cover the argument, the launch plan and the bridge against a real server.
+- No Codex tab and no Copilot CLI tab has run with the bridge entry on a real machine. Tests cover the arguments, the launch plans and the bridge against a real server.
+- A Claude Code connection through the launcher, the bridge and the endpoint was checked with `claude mcp list` on Linux and Windows.
 
 ### Server start
 
-Claude Code runs the helper on each connect, then retries the connect until about 7-8 s after launch,
-and never again for that session. So two things start the server, and both wait up to 3 s for it:
+Two things start the server for a Claude Code session:
 
-- **The headers helper**, which runs first. When nothing answers `GET /health`, or an older build does,
-  it starts `mcp/launch/shared_server.py` detached, without the session's environment variables. A request
-  without the token gets 403, which Claude Code caches in `~/.claude/mcp-needs-auth-cache.json` as
-  "needs auth" and stops connecting, for later sessions too. So the helper waits for a server it can
-  verify before it prints any headers.
-- **The `SessionStart` hook**, `mcp/launch/server_hook.py SessionStart`, first in the hook list. It reads
-  the port from `CLAUDE_PLUGIN_OPTION_SERVER_PORT`. It exits 0, and prints one line only when the port
-  belongs to another program or the server doesn't come up.
+- **The bridge**, which Claude Code starts with the session. When nothing answers `GET /health`, or an
+  older build does, it starts `mcp/launch/shared_server.py` detached, without the session's environment
+  variables, and waits up to 7 s for a server it can verify. It holds each request until it has a token.
+  The bridge answers over stdio, so a missing token gives the request an error, not the 403 that an HTTP
+  entry gets. Claude Code caches such a 403 in `~/.claude/mcp-needs-auth-cache.json` as "needs auth" and
+  stops connecting, for later sessions too. If the server isn't ready, a request also asks `ensure_server`
+  once more before it fails (see [Local endpoint and stdio bridge](#local-endpoint-and-stdio-bridge)).
+- **The `SessionStart` hook**, `mcp/launch/server_hook.py SessionStart`, first in the hook list. It waits
+  up to 3 s. It reads the port from `CLAUDE_PLUGIN_OPTION_SERVER_PORT`. It exits 0, and prints one line
+  only when the port belongs to another program or the server doesn't come up.
+
+A Codex tab's HTTP entry still runs `headers.py`, which starts the server in the same way.
 
 ### Session identity
 
-MCP 2026-07-28 has no sessions, and Claude Code runs the helper in the plugin folder, without the
-session id or the cwd. So the helper sends:
+MCP 2026-07-28 has no sessions, and Claude Code gives a stdio server no session id. So the bridge sends:
 
 | Header | Value |
 |---|---|
-| `X-Agent-Tabs-Client` | A random id per connect |
+| `X-Agent-Tabs-Client` | A random id per bridge process, so one per session |
 | `X-Agent-Tabs-Pid`, `X-Agent-Tabs-Pid-Start` | The pid and start time of the nearest ancestor process that isn't a shell: the Claude Code process |
 | `X-Agent-Tabs-Tab` | `IDE_AGENT_TABS_ID`, when it has the tab id format |
 | `X-Agent-Tabs-Agent` | `IDE_AGENT_TABS_AGENT`, when it is a plain name |
+| `X-Agent-Tabs-Cwd` | The bridge's working directory, which is the session's folder, or the `IDE_AGENT_TABS_CWD` value that `--cwd-from` names (see [Local endpoint and stdio bridge](#local-endpoint-and-stdio-bridge)) |
 | `Authorization` | `Bearer <token>` |
+
+`headers.py` sends the same headers, with a random client id per connect.
 
 The server keys a session on the pid and start time, so a reconnect, a restarted server and the mod's
 own `$.mcp.call` all reach the same session, and a reused pid never inherits a mailbox. A session
 without a pid header, when the lookup failed, is keyed on its client id, and its presence starts over
-on the next connect. A session with neither header, such as a Copilot CLI tab, is keyed on its tab id
+on the next connect. A session with neither header, such as a Copilot CLI tab with the HTTP entry, is keyed on its tab id
 (`tab:<id>`). The server owns it by the Copilot process that the tab's `sessionStart` hook recorded, or by
 its own pid when no live process is recorded (see [Copilot tabs](#copilot-tabs)).
 
@@ -1049,7 +1114,7 @@ answers with the session's folder, which becomes the session's `path`, and the m
 it the same way. The folder is cached per client id.
 
 The process lookup takes one `CreateToolhelp32Snapshot` with `GetProcessTimes` on Windows, one `ps`
-call on macOS, and reads `/proc` on Linux. It skips shells and `py.exe`. It runs while the helper waits
+call on macOS, and reads `/proc` on Linux. It skips shells and `py.exe`. It runs while the bridge waits
 for the server.
 
 ### Presence, timers and session end
@@ -1084,7 +1149,7 @@ Calls that list sessions and overlap share one read of the presence files.
   challenge the request carries (see [Server security](#server-security)).
 - A newer build that finds an older one on the port asks it to stop with `POST /shutdown` and the token
   from the older one's state file, after the older one proves itself or, for a build older than 0.14.7,
-  after it checks that the state file names that pid and port, and then takes the port. An older build leaves a newer one running. Claude Code sends the next call to the
+  after it checks that the state file names that pid and port, and then takes the port. An older build leaves a newer one running. A session's bridge sends the next call to the
   newer server, with its old headers.
 - A server whose state file is gone or names another pid exits within 5 s.
 - A server exits after 8 hours with no request and no live session. A stopped server isn't restarted
@@ -1094,7 +1159,7 @@ Calls that list sessions and overlap share one read of the presence files.
 - The server logs to `~/.ide-agent-tabs/server/server-<port>.log`, cut at 1 MB.
 
 One `IDE_AGENT_TABS_HOME` per port: a session whose home differs from the server's on that port finds no
-state file it can verify, gets no token, and Claude Code marks the server "needs auth". Give each home its
+state file it can verify, gets no token, and the bridge answers each call with an error. Give each home its
 own `server_port`.
 
 ### Numbers of the 0.8.0 Node server
@@ -1154,7 +1219,7 @@ scripts in `scripts/` use it.
 - On Windows, child processes start with `CREATE_NO_WINDOW`, and the detached shared server also with
   `CREATE_NEW_PROCESS_GROUP` and `CREATE_BREAKAWAY_FROM_JOB`. The process tree comes from
   `CreateToolhelp32Snapshot` and `GetProcessTimes` through `ctypes`.
-- Claude Code runs the headers helper as `py -3 -I -S … || python3 -I -S … || python -I -S …` (see
+- Claude Code runs the bridge through `agent-bridge` or `agent-bridge.cmd` (see
   [Process and transport](#process-and-transport)), and the hooks as described in
   [Claude Code's hooks](#claude-codes-hooks).
 - Skills and users run `claude-plugin/mcp/launch/agent-tabs`, a POSIX `sh` launcher, or on Windows
@@ -1330,7 +1395,8 @@ earlier builds, so a newer server takes the port from an older one.
 - `handover.py` takes the port from an older build after the proof or state-file check. It then waits until the
   old server has removed its state file, because that server reads and removes the file in two steps and
   would otherwise delete the new server's file.
-- `shared/headers.py` and `mcp/launch/headers.py` are the headers helper. `ancestry.py` finds the Claude
+- `shared/headers.py` and `mcp/launch/headers.py` are the headers helper, which a Codex tab's HTTP entry
+  runs. The bridge calls the same code for its headers and server start. `ancestry.py` finds the Claude
   Code process (see [Session identity](#session-identity)). The helper's HTTP requests use a raw socket,
   because `http.client` would load the `email` package.
 - `shared/socket_owner.py` finds the process that holds the client end of a connection, for the
@@ -3538,9 +3604,9 @@ LAN mode stays the minimal option for one home or office network, with nothing e
   that bound, the command says the listener has not finished starting, not that it did not start. The restart changes no setting, and
   `net discoverable on`, `net hub join` and `net hub create` still refuse a session that another machine opened.
 - The listener hands peers' requests to the shared server on `127.0.0.1`, and a plugin update leaves that server on the
-  old code until a session on the new plugin runs the headers helper. So every command that starts the listener, the
+  old code until a session on the new plugin runs the bridge or the start hook. So every command that starts the listener, the
   same list plus `net tailscale on`, first reads the shared server's `/health`. When that server's state file is in this
-  home and its version is older than the installed one, the command replaces it the way the headers helper does: it
+  home and its version is older than the installed one, the command replaces it the way the bridge does: it
   starts the installed server, which asks the old one to hand over the port. It leaves a server of the same or a newer
   version running. A server that is not replaced gets a warning, and the listener still starts. `/health` reports the
   server's `build`, the same id the listener records, and `net status` prints it next to the listener's build, with a
@@ -3725,9 +3791,10 @@ launch plan, and the request can't name a permission mode.
   end. A session counts as remote when either the claimed pid or the connection's owner descends
   from a tab a peer opened. The owner is looked up only when a tool call asks for the caller's origin,
   once per connection, within 0.5 s, and any failure leaves it unknown. Unknown, and every platform
-  without a lookup, leaves the decision to the headers as before. Claude Code, Codex
-  and Copilot CLI open the connection from the agent process itself, not from the headers helper, so a
-  local client's owner descends from no peer-opened tab and keeps its verdict.
+  without a lookup, leaves the decision to the headers as before. A Codex or Copilot CLI session with
+  an HTTP entry opens the connection from the agent process itself, not from a headers helper. A bridge
+  opens it from a child of the agent. So a local client's owner descends from no peer-opened tab and keeps
+  its verdict.
 - These are guardrails, not containment. A remote-origin agent can execute code without a new prompt
   wherever its effective unattended permissions allow it, or after separate approval elsewhere. Code
   running as this OS user may read local tokens and call the server directly, subject to any

@@ -5,25 +5,36 @@ runs an interactive agent CLI session, such as Claude Code, Codex, Antigravity C
 Pi, Hermes, OpenCode, Qwen Code or Goose. The tab opens in a running IDE that has the Agent Tabs extension, or in a terminal app when no IDE is running.
 
 The server reads the registry and calls each IDE's HTTP API, as described in
-[docs/design.md](../docs/design.md). Claude Code sessions share one server per machine over HTTP; see
-[Shared server](#shared-server). Other agent CLIs start it over stdio; see [Other agents](#other-agents).
+[docs/design.md](../docs/design.md). Claude Code sessions share one server per machine, each through a
+stdio bridge; see [Shared server](#shared-server). Other agent CLIs start it over stdio; see
+[Other agents](#other-agents).
 
 ## Shared server
 
 The Claude Code plugin registers `ide-agent-tabs` in [claude-plugin/mcp/claude.mcp.json](../claude-plugin/mcp/claude.mcp.json)
-as an HTTP server at `http://127.0.0.1:47828/mcp`. One Python process,
-`claude-plugin/mcp/launch/shared_server.py`, serves every Claude Code session on the machine, in place
-of one process per session. The server, its hooks and the command line need Python 3.9 or later and
-import only the standard library.
+as a stdio command, `claude-plugin/mcp/launch/agent-bridge --port <server_port>`. Each Claude Code session
+runs one bridge process, which relays the session to a shared HTTP server at `http://127.0.0.1:47828/mcp`.
+One Python process, `claude-plugin/mcp/launch/shared_server.py`, serves every Claude Code session on the
+machine, in place of one full server per session. The server, its hooks and the command line need Python
+3.9 or later and import only the standard library.
 
 - The `server_port` plugin option sets the port. Change it only when another program uses 47828, then
   restart Claude Code.
-- A headers helper, `claude-plugin/mcp/launch/headers.py`, and the plugin's `SessionStart` hook start
-  the server when nothing listens. Claude Code runs the helper as
-  `py -3 -I -S … || python3 -I -S … || python -I -S …`, through `cmd.exe` on Windows. The server exits
-  after 8 hours with no request and no live session.
+- The bridge, `claude-plugin/mcp/launch/bridge.py`, and the plugin's `SessionStart` hook start the server
+  when nothing listens. Claude Code starts a stdio command without a shell on Linux and macOS, so
+  `claude-plugin/mcp/launch/agent-bridge`, an `sh` script, finds `python3` or `python` on `PATH` and runs
+  the bridge. On Windows, Claude Code runs the command through `cmd.exe`, which runs
+  `agent-bridge.cmd`; that file tries `py -3`, then `python`, then `python3`. The server exits after 8
+  hours with no request and no live session.
+- A bridge process uses about 21 MB resident and 9 MB private on Linux, and about 21 MB working set and
+  12 MB private on Windows. On Windows, `cmd.exe` and `py.exe` also run in front of it, and `py.exe` uses
+  about 9 MB working set and 2 MB private.
+- The bridge relays over a Unix socket or a named pipe when the server opens one, and over `127.0.0.1`
+  otherwise. See [`sharedTransport`](#config-files) for the setting that turns the endpoint off.
 - It accepts requests only from `127.0.0.1` with this user's token from
   `~/.ide-agent-tabs/server/token`.
+- sentinel-swarm copies only an HTTP server entry into its role sessions, so it can't copy this stdio
+  entry. Update sentinel-swarm before it gives its role sessions this server.
 - `claude-plugin/mcp/launch/agent-tabs server status` shows the running server; `server stop` stops it.
   Both take `--port <port>`. In PowerShell, run `claude-plugin/mcp/launch/agent-tabs.ps1` instead; it takes the same
   arguments, and needs no Git Bash.
@@ -514,21 +525,22 @@ Codex tab runs in its own process instead. The tab needs Codex 0.158 or later, a
   hooks, so Codex runs them without a `/hooks` review.
 
 When the shared server has run on this machine, a Codex tab connects to it instead and starts no server of
-its own. The tab's server option is then `url = 'http://127.0.0.1:<port>/mcp'` with an
+its own. Unless `sharedTransport` in `config.json` is `"http"`, the tab's server option is a stdio entry
+that runs `py/launch/bridge.py` from the server copy, with the tab id, agent, port and home as arguments.
+The bridge relays the tab's MCP stream to the shared server over a Unix socket or a named pipe, and over
+`127.0.0.1` when the endpoint is missing, fails its health proof or is busy. A Windows pipe has a fixed
+pool of 64 instances, and the bridge checks that the pipe's server process is the one the endpoint file
+names. The server reads `sharedTransport` when it starts, so a change takes effect when the server
+restarts. Tabs that the VS Code extension and the JetBrains plugin open use the same entry, under the same
+rules. The extensions read `sharedTransport` from `config.json` and have no setting for it. See [Local
+endpoint and stdio bridge](../docs/design.md#local-endpoint-and-stdio-bridge).
+
+When the setting is `"http"`, or the bridge entry's conditions fail (no `py/launch/bridge.py` stub, or an
+unsafe path), the tab's server option is `url = 'http://127.0.0.1:<port>/mcp'` with an
 `http_headers_helper` that runs `headers.py` from the server copy and passes the tab id, agent, port and
 home as arguments, because Codex gives the helper no environment. The port comes from
 `~/.ide-agent-tabs/mcp/port.json`, which the server writes. A path with a space, a quote or `%`, or a
 missing port, interpreter or `headers.py`, keeps the tab on the stdio server above.
-
-With `"sharedTransport": "pipe"` in `config.json`, the shared server opens a Unix socket or a named pipe, and a
-Codex terminal tab that would get that HTTP entry gets a stdio entry that runs `py/launch/bridge.py` from the
-server copy instead, with the same tab id, agent, port and home as arguments. The server reads the setting when
-it starts, so a change takes effect when the server restarts. The bridge relays the tab's MCP stream to the
-shared server over the endpoint, and over `127.0.0.1` when the endpoint is missing, fails its health proof or
-is busy. A Windows pipe has a fixed pool of 64 instances, and the bridge checks that the pipe's server process
-is the one the endpoint file names. The same conditions as for the HTTP entry apply, and a tab that can't get
-the bridge entry gets the HTTP entry. The default is `"http"`, which opens no endpoint. Claude Code tabs,
-Copilot CLI tabs and tabs that an IDE extension opens don't use the bridge. See [Local endpoint and stdio bridge](../docs/design.md#local-endpoint-and-stdio-bridge).
 
 For the exact options, see `CODEX_TAB_ARGS`, `codex_python` and `codex_http` in
 `claude-plugin/mcp/src/ide_agent_tabs/profiles.py`, and [Codex tabs](../docs/design.md#codex-tabs) in
@@ -539,18 +551,28 @@ A Codex session outside a tab, such as one in the Codex desktop app, has no hook
 
 ### Copilot tabs
 
-A Copilot CLI tab connects to the shared server over HTTP when the server answers, and starts no server
-of its own. The tab starts `copilot --additional-mcp-config @~/.ide-agent-tabs/mcp/copilot-http.json`.
+A Copilot CLI tab connects to the shared server when the server answers, and starts no server of its
+own. The tab starts `copilot --additional-mcp-config @~/.ide-agent-tabs/mcp/copilot-bridge.json`, or
+`@~/.ide-agent-tabs/mcp/copilot-http.json` when the bridge file doesn't qualify.
 
-- The shared server writes `copilot-http.json` (mode 0600) when it claims its port. It holds an
+- The shared server writes `copilot-bridge.json` when it claims its port, if a recorded interpreter and
+  the `py/launch/bridge.py` stub exist with safe paths. It removes a stale file otherwise. The file holds
+  an `ide-agent-tabs` entry of `"type": "local"` that runs the bridge with `--port`, `--home` and
+  `--cwd-from IDE_AGENT_TABS_CWD`, and passes `IDE_AGENT_TABS_ID`, `IDE_AGENT_TABS_AGENT` and
+  `IDE_AGENT_TABS_CWD` through `env`. It holds no token.
+- The shared server also writes `copilot-http.json` (mode 0600). It holds an
   `ide-agent-tabs` entry with the server's URL, the bearer token, and headers that Copilot CLI fills from
-  the tab's `IDE_AGENT_TABS_ID`, `IDE_AGENT_TABS_AGENT` and `IDE_AGENT_TABS_CWD` variables. The entry
+  the tab's `IDE_AGENT_TABS_ID`, `IDE_AGENT_TABS_AGENT` and `IDE_AGENT_TABS_CWD` variables. Either entry
   replaces the stdio entry that `--register copilot` writes, for that session only.
 - The launcher sets `IDE_AGENT_TABS_CWD` to the tab's folder, percent-encoded, and the server uses it
   as the session's folder.
-- The launcher adds the option only when `port.json` and `copilot-http.json` name the same port, the
-  hooks file that `--register copilot` writes exists, and the server answers `GET /health` on the port.
-  Otherwise the tab uses the registered stdio server, which ends with the Copilot process.
+- The launcher adds the option only when `port.json` names a port, the hooks file that
+  `--register copilot` writes exists, and the server answers `GET /health` on the port. It names
+  `copilot-bridge.json` when `sharedTransport` isn't `"http"` and that file's `--port` equals the
+  recorded port. Otherwise it names `copilot-http.json` when that file's URL names the recorded port.
+  When neither qualifies, the tab uses the registered stdio server, which ends with the Copilot process.
+- With the bridge, the server sees the pid of the Copilot process. With the HTTP entry, it sees none and
+  keys the session on the tab id.
 - The session ends when Copilot exits. The `sessionStart` hook in that hooks file records the Copilot
   process, and the server checks it every 15 s.
 
@@ -619,7 +641,7 @@ All files live in `~/.ide-agent-tabs/`. Set `IDE_AGENT_TABS_HOME` to use another
 | `terminalWindow` | `"last"`: your last window. `"dedicated"`: a window kept for Agent Tabs. | `"last"` |
 | `windowsTerminalProfile` | A server in WSL only. The Windows Terminal profile (`-p`) for its tabs: a name or GUID with no space, `;` or `"`. See [From WSL](#from-wsl). | Absent: Windows Terminal's default profile |
 | `launchVia` | `"direct"`: start each agent with its own command. `"ori"`: start supported agents with `ori <agent>`, which bills model usage through OpenRouter. See [Model and Ori](#model-and-ori). | `"direct"` |
-| `sharedTransport` | `"http"`: a Codex terminal tab reaches the shared server over `127.0.0.1`, and the server opens no local endpoint. `"pipe"`: the server opens a Unix socket or a named pipe, and a Codex tab runs a stdio bridge that reaches the server over it and falls back to `127.0.0.1`. The server reads it when it starts. Applies only to Codex tabs that this server opens in a terminal. See [Codex tabs](#codex-tabs). | `"http"` |
+| `sharedTransport` | `"pipe"`: the server opens a Unix socket or a named pipe, and Claude Code sessions, Codex tabs and Copilot CLI tabs run a stdio bridge that reaches the server over it and falls back to `127.0.0.1`. `"http"`: the server opens no local endpoint, tabs get their HTTP entries, and a Claude Code session's bridge relays over `127.0.0.1`. An absent key or an unknown value means `"pipe"`; an unknown value reports a warning in `list_agents`. The server reads it when it starts. The VS Code extension and the JetBrains plugin read it for the Codex and Copilot CLI tabs they open, and have no setting for it. See [Codex tabs](#codex-tabs) and [Copilot tabs](#copilot-tabs). | `"pipe"` |
 | `showOriAgents` | `true`: list an `ori:<name>` entry (`<label> - Ori`) after each agent Ori can launch, in `list_agents` and the IDE menus. `false`: list each agent once. See [Ori entries](#ori-entries). | `false` |
 | `showLmStudioAgents` | `true`: list `codex-lmstudio` (`Codex - LM Studio`) under Codex, in `list_agents` and the IDE menus. `false`: don't list it. See [Local Codex entries](#local-codex-entries). | `false` |
 | `showOllamaAgents` | `true`: list `codex-ollama` (`Codex - Ollama`) under Codex, in `list_agents` and the IDE menus. `false`: don't list it. See [Local Codex entries](#local-codex-entries). | `false` |
@@ -660,6 +682,9 @@ Each agent runs `<python> -I -S <path>`, with the server name `ide-agent-tabs`. 
 absolute interpreter that `~/.ide-agent-tabs/mcp/python.json` records, and `<path>` is
 `~/.ide-agent-tabs/mcp/py/launch/mcp_server.py`. Antigravity CLI refuses a command path with spaces, so
 it runs `py -3` on Windows, and `python3` elsewhere when the interpreter path has spaces.
+
+These agents, and a Codex or Copilot CLI session that you registered outside a tab, run their own stdio
+server (`mcp_server.py`) and never connect to the shared server.
 
 | Agent | Where the entry goes | How |
 |---|---|---|

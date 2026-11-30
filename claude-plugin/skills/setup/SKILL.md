@@ -377,7 +377,7 @@ handoff. An explicit request always wins: an `open_tab` call that names `ide`, a
 | Close the old tab after a handoff | `closeAfterHandoff` | `true`, `false` | `true` |
 | Allow resuming closed sessions | `allowResume` | `true`, `false` | `true` |
 | Use the Claude Code mod (in-process messaging) | `claudeMod` | `on`, `off` | `on` |
-| Shared transport for Codex terminal tabs | `sharedTransport` | `http`, `pipe` | `http` |
+| Shared transport (Claude Code, Codex tabs and Copilot CLI tabs) | `sharedTransport` | `pipe`, `http` | `pipe` |
 
 - Show Ori agents: With `true`, the agent menus and `list_agents` list an entry such as
   **Claude Code - Ori** (`ori:claude`) under each agent Ori can launch, so the user picks per tab.
