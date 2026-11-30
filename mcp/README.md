@@ -46,10 +46,10 @@ handover.
 | Tool | Input | Returns |
 |---|---|---|
 | `list_agents` | none | Profiles (`name`, `label`, `command`, `installed`, `model`: `true` when the profile takes a model, and `ori: true` when Ori can launch it), the `default` agent, `launchVia`, and any warnings about your config files. With `showOriAgents` on, an `ori:<name>` row follows each profile Ori can launch, and `showOriAgents: true` follows `launchVia`. `codex-lmstudio` and `codex-ollama` appear under Codex only with `showLmStudioAgents` or `showOllamaAgents` on. See [Ori entries](#ori-entries). |
-| `list_tabs` | `ide` (optional) | Open tabs across all IDEs and terminals, or in one |
-| `open_tab` | `path`, and optional `agent`, `prompt`, `args`, `env`, `ide` (an id from `list-ides` or an IDE name), `model`, `via`, `focus`, `newWindow` (`true` opens a new IDE window at `path`; see [New windows](#new-windows)), `host` (a paired machine's label; `path` is then a folder alias that machine granted) | The tab `id`, where it opened (`ide`), the `agent`, the `reason` for the route, `via: "ori"` when the tab started through Ori, and a `note` when you need to act, such as attaching to tmux, or when the tab opened somewhere other than the named IDE. While a named IDE is still starting: `pending: true`, the `product` and a `note`, with no `id`. See [IDE names](#ide-names). |
+| `list_tabs` | `ide` (optional) | Open tabs across all IDEs and terminals, or in one. With `rexHosts` set, it also lists the tabs this machine opened on those Rex hosts, each with `remote` and `via: "rex"`, and `offline: true` when the host doesn't answer. |
+| `open_tab` | `path`, and optional `agent`, `prompt`, `args`, `env`, `ide` (an id from `list-ides` or an IDE name), `model`, `via`, `focus`, `newWindow` (`true` opens a new IDE window at `path`; see [New windows](#new-windows)), `host` (a paired machine's label, where `path` is a folder alias that machine granted; or a Rex host from `rexHosts`, where `path` is an absolute folder path on that machine) | The tab `id`, where it opened (`ide`), the `agent`, the `reason` for the route, `via: "ori"` when the tab started through Ori, and a `note` when you need to act, such as attaching to tmux, or when the tab opened somewhere other than the named IDE. While a named IDE is still starting: `pending: true`, the `product` and a `note`, with no `id`. See [IDE names](#ide-names). |
 | `start_lan_listener` | none | Starts the listener when LAN mode (`agent-tabs net lan on`) or Tailscale mode (`agent-tabs net tailscale on`) is already on; it refuses otherwise. See [Network](../docs/design.md#network). |
-| `close_tab` | `id` (optional), `closeWindow` (optional), `host` (optional) | The closed tab. With `host`, a peer label, it closes a tab that this machine opened on that trusted machine; `id` is then required. With no `id`, it closes the caller's own tab through `IDE_AGENT_TABS_ID`. With `closeWindow: true`, an IDE also closes the tab's window when no agent tab is left in it: `windowClosing` says whether it does, with a `note` when it doesn't. A terminal closes its own window with its last tab. |
+| `close_tab` | `id` (optional), `closeWindow` (optional), `host` (optional) | The closed tab. With `host`, a peer label, it closes a tab that this machine opened on that trusted machine; `id` is then required. A tab opened on a Rex host closes by its `id`, with or without `host`. With no `id`, it closes the caller's own tab through `IDE_AGENT_TABS_ID`. With `closeWindow: true`, an IDE also closes the tab's window when no agent tab is left in it: `windowClosing` says whether it does, with a `note` when it doesn't. A terminal closes its own window with its last tab. |
 | `close_window` | `path`, and optional `ide` | Closes the IDE window whose open folder or project is `path`, only when it holds no agent tab. `ide` picks the IDE when more than one has `path` open. It doesn't close terminal windows. |
 | `list_sessions` | none | Live agent sessions in a fixed agent order: `name` and `shortName` (what Claude Code's `SendMessage` takes, in its native style: a Claude session's native name, else `<folder>-<id hex>`, such as `the-index-34`), `legacyName` (the older form, such as `codex-f99f`, which `send_message` still takes), `id`, `session` (the first 8 characters of `id`), `agent`, `harness` (the agent CLI, with ` via OpenRouter` for an Ori launch), `model` and `effort` (`null` when unknown), `route` (`native` or `agent-tabs`), `state`, `tab`, `where` (the IDE product or terminal app, from the live endpoint or the label stored when the tab opened; `null` when neither is known, never a raw host id), `host` (IDE and project, or terminal), `ide` (the host's id), `path` and `folder`, `nativeName` for a Claude session that has one, `via` when known and `startedAt`, with `handedOffTo` for a session that handed its work to another, and `self` for the caller |
 | `send_message` | `to` (an `id`, `name` or `legacyName`, or `<session>@<label>` for a session on a paired machine), `text`, and optional `replyTo` | The message `id`, and `delivery`: `woken` or `queued`, with a `note` when the recipient's Claude Code mod delivers it |
@@ -73,6 +73,34 @@ no other machine. `list_sessions` shows it that machine's sessions only. `open_t
 `start_lan_listener` and the other network tools stay refused to it. A peer on 0.14.6 or earlier refuses the
 sender field, so the server sends the request once more without it, and the task then arrives from
 `<label>-remote`, which the tab can't answer. See [Network](../docs/design.md#network).
+
+### Remote tabs through Rex
+
+With `"rexHosts": ["Office Pc"]` in `config.json`, `open_tab` with `host: "office-pc"` opens a tab on that Rex host
+with `rex -S "Office Pc" window new`, and needs no Agent Tabs network. A trusted network peer with the same label
+wins. The other machine needs Rex running and the agent CLI installed. The server lists the hosts that Rex knows in `detected.json` and `agent-tabs setup`, and listing a host in `rexHosts` stays your choice.
+
+- `path` is an absolute folder path on that machine. `agent` is `claude` or `codex`. `prompt` is the CLI's first
+  message and may be left out. `model` passes through. `args`, `env`, `ide`, `via` and `newWindow` are refused.
+- The tab runs with a pinned permission mode, as a tab that a hub member opens does: Claude Code with
+  `--permission-mode manual` (or `default`) and no allowed tools, so the message tools ask for permission, Codex with
+  `--sandbox workspace-write --ask-for-approval on-request` and `-C <path>`. This machine can't read the other
+  machine's Claude Code, so it picks `manual` or `default` from its own Claude Code. Without Claude Code here, only
+  Codex opens.
+- The result is `remote`, `tab` (an Agent Tabs tab id), `via: "rex"` and `agent`. `list_tabs` lists the tab, and
+  `close_tab` with that id closes it. A session that another machine opened can't open or close these tabs, and they
+  share the per-session rate limit with network opens.
+- `send_message` reaches the tab only when both machines also share an Agent Tabs hub, or the other machine turned
+  on `rexInbox` (next bullet). The task goes in as the prompt.
+- When the other machine has `"rexInbox": true`, the Rex link carries requests and messages as files that Rex
+  copies. `open_tab` with a prompt then goes through it first and returns `via: "rex-link"` with that machine's tab
+  id, `close_tab` closes such a tab by its id, `send_message` takes `<session id>@office-pc` or the name a row shows,
+  and `list_sessions` adds that machine's sessions after you opened a tab there or sent it a request in the last 30
+  minutes. A message from the other machine arrives within about 3 to 15 seconds. The machine's own folder rules
+  apply, and a refusal from it is final. With no inbox, `open_tab` uses the direct route above. The other machine's
+  Agent Tabs home must be the default folder. See [Rex link](../docs/design.md#rex-link).
+
+See [Remote tabs through Rex](../docs/design.md#remote-tabs-through-rex).
 
 ### Model and Ori
 
@@ -274,7 +302,7 @@ id from `list-ides` with `newWindow`.
 
 `agent-tabs setup` prints what Agent Tabs finds on this machine and which terminal and IDE an `open_tab`
 call without `ide` would use. It reads files and looks up programs on `PATH`. It starts no terminal,
-IDE, server, Rex or `wt.exe` process. With `--json`, it prints one JSON object with the same content.
+IDE, server or `wt.exe` process. When Rex is installed, it runs `rex hosts --json` once, with `--autostart=false` and a 5-second timeout. With `--json`, it prints one JSON object with the same content.
 
 | Section | Content |
 |---|---|
@@ -282,7 +310,8 @@ IDE, server, Rex or `wt.exe` process. With `--json`, it prints one JSON object w
 | Terminals | For each terminal driver: its name and label, whether it is available, whether it takes a typed wake line, why it isn't available or what limits it, and marks for the terminal that `config.json` names and the platform default. |
 | An `open_tab` with no `ide` | The terminal that the call would use when no running IDE has the project, and why. It names `startIde` and whether that IDE is installed. |
 | IDEs | Installed IDEs with their kind and launcher, and the running IDEs. Run `agent-tabs list-ides` for each running IDE's open folders. |
-| Settings | `terminal`, `startIde`, `windowsTerminalProfile`, `tabHost`, `tabRouting` and `terminalWindow`, and the warnings from reading `config.json`. |
+| Rex hosts | The hosts that `rex hosts` lists, except this machine, each with its label, the `host` value to pass to `open_tab`, and `listed`, `not listed` or, for a `rexHosts` label that `rex hosts` doesn't list, `listed, not found by rex hosts`. One line says so when Rex isn't installed. |
+| Settings | `terminal`, `startIde`, `windowsTerminalProfile`, `tabHost`, `tabRouting`, `rexHosts`, `rexInbox` and `terminalWindow`, and the warnings from reading `config.json`. |
 | Network | The `network` mode. In WSL, whether the WSL link is on. Run `agent-tabs net wsl status` for the link itself. |
 
 In WSL, the IDE search runs `cmd.exe` once to read the Windows profile folder. Nothing else starts.
@@ -619,7 +648,7 @@ All files live in `~/.ide-agent-tabs/`. Set `IDE_AGENT_TABS_HOME` to use another
 | `endpoints/*.json` | One registry entry per running IDE. The server skips entries with an unknown `protocol` or a URL that isn't on the loopback address, and deletes entries whose process has ended or whose `beatMs` heartbeat (file modification time) stopped for more than 5 beats. |
 | `agents.json` | Your own agent profiles. The rules match the JetBrains plugin exactly. |
 | `config.json` | `defaultAgent`, `jev` (the Jev settings), `launchVia`, `showOriAgents`, `showLmStudioAgents`, `showOllamaAgents`, `closeAfterHandoff`, `allowResume`, `sharedTransport` and the tab settings below. The JetBrains plugin and the VS Code extension edit the same keys. |
-| `detected.json` | The terminals, on Windows the PowerShell installs, and `ori` (`path`, `version`, and the `agents` Ori lists as installed; `null` without Ori) that this machine has, for the IDE settings. The server writes it at start, `list-ides` when it is more than an hour old, and the Claude Code session start hook; don't edit it. |
+| `detected.json` | The terminals, on Windows the PowerShell installs, and `ori` (`path`, `version`, and the `agents` Ori lists as installed; `null` without Ori), and `rexHosts` (the hosts that `rex hosts --json` lists, except this machine, as `{label, host}`; empty without Rex) that this machine has, for the IDE settings. The server writes it at start, `list-ides` when it is more than an hour old, and the Claude Code session start hook; don't edit it. |
 | `handoffs/` | The brief (`<id>.md`) and the record (`<id>.json`) of each handoff. The server deletes both 30 days after the old tab was confirmed stopped, or 30 days after the handoff when its old tab stays open; a handoff whose old tab was never confirmed stopped stays. |
 | `history/` | One record per ended session, named by the agent's session id, kept 7 days. See [Resume](#resume). |
 | `terminal-windows.json` | The windows kept for Agent Tabs with `"terminalWindow": "dedicated"`. The server writes it; don't edit it. |
@@ -634,6 +663,8 @@ All files live in `~/.ide-agent-tabs/`. Set `IDE_AGENT_TABS_HOME` to use another
 |---|---|---|
 | `tabHost` | `"auto"`, or the place that `"tabRouting": "fixed"` opens tabs in: a terminal id such as `rex`, `ghostty` or `windows-terminal`, or an IDE name such as `vscode`, `antigravity` or `idea` | `"auto"`: not set |
 | `tabRouting` | `"project"`: the IDE that has the project open. `"caller"`: the IDE or terminal window the request came from. `"fixed"`: always the terminal or IDE that `tabHost` names; when it can't take the tab, the `"project"` order applies and the reply's `note` says so. | `"project"` |
+| `rexHosts` | A list of Rex host labels from `rex hosts`, such as `["Office Pc"]`. `open_tab` and `close_tab` accept the label as `host`, in lowercase with each run of other characters as `-` (`office-pc`), and run the tab on that machine through Rex. Absent or empty: off. See [Remote tabs through Rex](#remote-tabs-through-rex). | `[]`: off |
+| `rexInbox` | `true` or `false`. `true`: the shared server answers requests that another machine copies into this machine's `rex/` folder through Rex, and queues messages for that machine, with the rights of a hub member. The other machine lists this one in its `rexHosts`. See [Rex link](../docs/design.md#rex-link). | `false`: off |
 | `terminal` | `"auto"`, or a terminal id such as `windows-terminal`, `wezterm`, `kitty`, `tmux`, `ghostty`, `iterm2` or `rex` | `"auto"`: the platform's order |
 | `startIde` | `"auto"`, or an IDE name such as `vscode`, `antigravity` or `idea` (see [IDE names](#ide-names)). When no running IDE has the project, an `open_tab` call without `ide` starts this IDE before it falls back to a terminal. | `"auto"`: no IDE starts |
 | `shell` | Windows only. `"auto"`, or the absolute path of a PowerShell executable | `"auto"`: the newest PowerShell 7 or later, else Windows PowerShell 5.1 |
@@ -673,21 +704,36 @@ claude-plugin/mcp/launch/agent-tabs sync-ides --unregister codex
 ```
 
 `--agents` reports, for each agent, whether it's installed, whether it's registered, the server path it
-runs, `stable`: whether it runs the server copy with the interpreter in `python.json`, and `hooks`:
+runs, `stable`: whether it runs the current command from the server copy with the interpreter in `python.json`, and `hooks`:
 whether its messaging hooks are in place (`null` for Codex, Pi and OpenCode, which get none).
 `--register` and `--unregister` print the same fields for each agent, with `ok` or an `error`.
 
-Each agent runs `<python> -I -S <path>`, with the server name `ide-agent-tabs`. `<python>` is the
-absolute interpreter that `~/.ide-agent-tabs/mcp/python.json` records, and `<path>` is
-`~/.ide-agent-tabs/mcp/py/launch/mcp_server.py`. Antigravity CLI refuses a command path with spaces, so
+Each agent runs a command with the server name `ide-agent-tabs`. `<python>` is the absolute interpreter
+that `~/.ide-agent-tabs/mcp/python.json` records. Antigravity CLI refuses a command path with spaces, so
 it runs `py -3` on Windows, and `python3` elsewhere when the interpreter path has spaces.
 
-These agents, and a Codex or Copilot CLI session that you registered outside a tab, run their own stdio
-server (`mcp_server.py`) and never connect to the shared server.
+- Unless `"sharedTransport"` in `config.json` is `"http"`, the command is the stdio bridge:
+  `<python> -I -S <home>/mcp/py/launch/bridge.py --port <port> --home <home> --agent <name> --fallback stdio`.
+  The bridge relays the agent's MCP stream to the shared server (see [Shared server](../docs/design.md#shared-server)),
+  so the session costs one small process instead of a full server. `<port>` comes from `mcp/port.json`,
+  then from the `server_port` option, then 47828. The server identifies the session by the process that
+  started the bridge, so the session shows in `list_sessions` with the agent `<name>`, its working
+  folder and a `s-` id, or its tab id inside an Agent Tabs tab. Copilot CLI also gets
+  `--cwd-from IDE_AGENT_TABS_CWD`.
+- When no shared server can be reached, for example because another program holds the port, the bridge
+  logs one line to standard error and runs the standalone server (`mcp_server.py`) inside its own
+  process, so the agent keeps its tools. That session does not use the shared server.
+- With `"sharedTransport": "http"`, the command is `<python> -I -S <home>/mcp/py/launch/mcp_server.py`,
+  a standalone server for each session that never connects to the shared server.
+
+`--register` rewrites an entry that has the other form, so run it again after you change the setting.
+The session start hook also rewrites the entries of agents that run this copy when the plugin updates,
+and when the setting or the port changes, so an entry from an earlier version moves to the bridge
+without any action.
 
 | Agent | Where the entry goes | How |
 |---|---|---|
-| Codex, not on Windows | `~/.codex/config.toml`, or `$CODEX_HOME/config.toml` | `codex mcp add ide-agent-tabs -- <python> -I -S <path>` |
+| Codex, not on Windows | `~/.codex/config.toml`, or `$CODEX_HOME/config.toml` | `codex mcp add ide-agent-tabs -- <command>` |
 | Antigravity CLI | `mcpServers` in `~/.gemini/config/mcp_config.json` | The script edits the file. |
 | Copilot CLI | `mcpServers` in `~/.copilot/mcp-config.json`, or `$COPILOT_HOME/mcp-config.json` | The script edits the file. |
 | Grok Build | The `[mcp_servers.ide-agent-tabs]` table in `~/.grok/config.toml`, or `$GROK_HOME/config.toml` | The script edits the file. |
@@ -705,7 +751,7 @@ server (`mcp_server.py`) and never connect to the shared server.
   | `python.json` | `{"python": "<absolute path>"}`: the base interpreter (outside any virtual environment) that registrations and Codex tabs run. |
   | `py/<version>-<hash>/` | One build: `src/ide_agent_tabs/`, `launch/*.py`, the terminal scripts `launch/agent-launch.*`, and `version.json`. |
   | `py/current.json` | The name and version of the current build. |
-  | `py/launch/mcp_server.py`, `py/launch/agent_hook.py` | Stubs that registrations and hooks point at. Each runs the script of the same name in the current build, so a registration outlives every update, and an update never changes a file a running server may still import. |
+  | `py/launch/mcp_server.py`, `py/launch/bridge.py`, `py/launch/agent_hook.py` | Stubs that registrations and hooks point at. Each runs the script of the same name in the current build, so a registration outlives every update, and an update never changes a file a running server may still import. |
 
   `--register` writes the copy. When a Claude Code session starts after a plugin update, the session
   start hook refreshes the copy if `~/.ide-agent-tabs/mcp/` exists. It keeps the previous build and
@@ -956,6 +1002,8 @@ from WSL.
   caller runs in (`REX_BLOCK`), and when there is none, in the first session that `rex ls` lists.
 - The server can type the wake line into a Rex tab, with `rex send` and then `rex send-key enter`.
 - `focus: false` passes `--focus=false`.
+- With `rexHosts`, `open_tab`, `list_tabs` and `close_tab` also reach tabs on another machine, with `rex -S <label>`. See
+  [Remote tabs through Rex](#remote-tabs-through-rex).
 - The server finds `rex` on `PATH`. On Windows, it also looks for `rex.com` in
   `%LOCALAPPDATA%\Superlogical\Rex`. On macOS, Linux and WSL, it also looks in `~/.local/bin`,
   `/usr/local/bin` and `/opt/homebrew/bin`.

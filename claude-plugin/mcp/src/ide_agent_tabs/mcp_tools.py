@@ -19,6 +19,7 @@ MOD_TOOL = "agent_tabs_mod"
 CATALOG_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "catalog.json")
 INVALID_PARAMS = -32602
 JEV_PREFIX = "jev_"
+REX_HINT = "A Rex host must be listed in rexHosts in config.json."
 
 
 class Call(NamedTuple):
@@ -127,8 +128,25 @@ class ToolDeps(NamedTuple):
 
 def _host_net(deps: ToolDeps) -> Any:
     if deps.net is None:
-        raise ValueError("host needs the network, which this server does not offer")
+        raise ValueError(f"host needs the network, which this server does not offer. {REX_HINT}")
     return deps.net
+
+
+def _rex_hint(run: Callable[[], Any]) -> Any:
+    from .net.outbound import NoRoute, OutboundError
+
+    try:
+        return run()
+    except NoRoute as e:
+        raise OutboundError(f"{e}. {REX_HINT}") from e
+
+
+def _peer_host(deps: ToolDeps, host: str) -> bool:
+    return deps.net is not None and deps.net.has_peer(host)
+
+
+def _admit_rex(deps: ToolDeps) -> Callable[[], Mapping[str, str] | None]:
+    return deps.net.admit_rex if deps.net is not None else (lambda: None)
 
 
 class Tools:
@@ -223,15 +241,22 @@ class Tools:
         return run()
 
     def _open_tab(self, deps: ToolDeps, args: dict[str, Any], call: Call) -> Any:
-        if args.get("host") is not None:
-            return _host_net(deps).open(args)
+        host = args.get("host")
+        if host is not None:
+            label = None if _peer_host(deps, host) else deps.service.rex_host(host)
+            if label is not None:
+                return deps.service.open_rex_tab(label, args, _admit_rex(deps))
+            return _rex_hint(lambda: _host_net(deps).open(args))
         return self._local_only(deps, lambda: deps.service.open_tab(args, wait="background", on_progress=self._progress(call)))
 
     def _send(self, deps: ToolDeps, given: Mapping[str, Any]) -> Any:
         to = given.get("to")
         if deps.net is not None and isinstance(to, str) and "@" in to:
-            from .net.outbound import parse_remote_target
+            from .net.outbound import parse_remote_name, parse_remote_target
 
+            target = parse_remote_target(to) or parse_remote_name(to)
+            if target is not None and not deps.net.has_peer(target[1]) and deps.service.rex_host(target[1]) is not None:
+                return deps.net.send_rex(given)
             if parse_remote_target(to) is not None or deps.net.names_peer(to):
                 return deps.net.send(given)
         # A session that a peer machine started runs these tools without a prompt, so it reaches the machine that
@@ -242,10 +267,22 @@ class Tools:
 
     def _sessions(self, deps: ToolDeps) -> Any:
         listed = deps.messaging.list_sessions()
-        if deps.net is None or not deps.net.is_remote_origin():
+        if deps.net is None:
             return listed
+        if not deps.net.is_remote_origin():
+            return self._with_rex_rows(deps, listed)
         rows = [row for row in listed.get("sessions", []) if row.get("self") is True or row.get("route") == "remote"]
         return {**listed, "sessions": rows}
+
+    def _with_rex_rows(self, deps: ToolDeps, listed: dict[str, Any]) -> dict[str, Any]:
+        try:
+            rows = deps.net.rex_rows()
+        except Exception as e:  # noqa: BLE001 - a failing Rex host must not hide the local sessions
+            return {
+                **listed,
+                "warnings": [*listed.get("warnings", []), f"the sessions on the Rex hosts could not be listed: {error_text(e)}"],
+            }
+        return {**listed, "sessions": [*listed.get("sessions", []), *rows]} if rows else listed
 
     def _start_lan_listener(self, deps: ToolDeps) -> Any:
         if deps.net is None:
@@ -253,9 +290,16 @@ class Tools:
         return deps.net.start_listener()
 
     def _close_tab(self, deps: ToolDeps, args: dict[str, Any]) -> Any:
-        if args.get("host") is not None:
-            return _host_net(deps).close_tab(args)
-        tab_id = args.get("id")
+        host, tab_id = args.get("host"), args.get("id")
+        if host is not None and _peer_host(deps, host):
+            return deps.net.close_tab(args)
+        record = deps.service.rex_tab(tab_id) if isinstance(tab_id, str) else None
+        if record is not None:
+            return deps.service.close_rex_tab(record, host, args.get("closeWindow") is True, _admit_rex(deps))
+        if host is not None:
+            if deps.service.rex_host(host) is not None:
+                raise ValueError(f"id must be a tab that this machine opened on {host} through Rex; list_tabs shows them")
+            return _rex_hint(lambda: _host_net(deps).close_tab(args))
         deps.handoffs.check_close(tab_id, deps.messaging.id)
         return deps.service.close_tab(tab_id, args.get("closeWindow") is True)
 

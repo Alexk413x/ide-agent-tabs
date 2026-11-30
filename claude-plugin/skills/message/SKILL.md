@@ -34,6 +34,11 @@ that can't take typed input, such as Windows Terminal, stays `queued` until then
 A Pi or OpenCode session reports no state and has no hooks, so a message to it stays `queued` until that
 session calls `read_messages` or `wait_for_message`. Ask it to do so in the first prompt.
 
+A session on a Rex host that the user's `rexHosts` lists and that turned on `rexInbox` takes `<session id>@<host name>`
+(such as `office-pc`) or the name its `list_sessions` row shows. No Agent Tabs network is needed, and the message
+arrives within about 3 to 15 seconds. `list_sessions` shows that host's sessions after you opened a tab there or
+sent it a request in the last 30 minutes.
+
 ## Answer a message
 
 A notice such as `Agent Tabs: 1 unread message from codex 1a2b3c4d` means `read_messages` returns

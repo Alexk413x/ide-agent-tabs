@@ -30,6 +30,7 @@ class BridgeProcess:
         command: str | list[str] | None = None,
         env: dict[str, str] | None = None,
         extra: list[str] | None = None,
+        cwd: str | None = None,
     ) -> None:
         argv = [sys.executable, "-I", "-S", LAUNCHER, "--tab", "tab-e2e", "--agent", "codex", "--port", str(port), "--home", home]
         self.child = subprocess.Popen(
@@ -38,7 +39,7 @@ class BridgeProcess:
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
-            cwd=os.path.expanduser("~"),
+            cwd=cwd or os.path.expanduser("~"),
         )
         self.lines: queue.Queue[bytes] = queue.Queue()
         self.stderr = b""

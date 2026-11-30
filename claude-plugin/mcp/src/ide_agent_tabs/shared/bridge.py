@@ -16,9 +16,9 @@ from ..jsjson import parse, stringify
 from ..version import PACKAGE_VERSION
 from .ancestry import kernel32
 from .client import Probe, connect_loopback, ensure_server, server_command, verified_state
-from .headers import HELPER_START_WAIT_MS, helper_headers, launcher_path, option_env
+from .headers import HELPER_START_WAIT_MS, helper_headers, option_env
 from .peer import PIPE_ENDED_ERRORS, LocalEndpoint, find_endpoint
-from .state import DEFAULT_PORT, HEADER_CHALLENGE, PORT_OPTION_ENV, SERVICE, new_token, parse_port, port_from_url
+from .state import DEFAULT_PORT, HEADER_CHALLENGE, PORT_OPTION_ENV, SERVER_LAUNCHER, SERVICE, new_token, parse_port, port_from_url
 
 PARSE_ERROR = -32700
 INTERNAL_ERROR = -32603
@@ -38,6 +38,10 @@ _HEADER_VALUE = re.compile(r"[\x21-\x7e]{1,1024}")
 _CWD_HEADER = re.compile(r"[\x20-\x7e]{1,3072}")
 CWD_ENV = "IDE_AGENT_TABS_CWD"
 CWD_FROM_FLAG = "--cwd-from"
+FALLBACK_FLAG = "--fallback"
+FALLBACK_STDIO = "stdio"
+OWNER_FLAG = "--owner"
+OWNER_SELF = "self"
 _MAX_HEAD_BYTES = 65536
 _MAX_REPLY_BYTES = 32 * 1024 * 1024
 _READ_CHUNK = 65536
@@ -364,6 +368,14 @@ def _safe_header(value: str) -> str | None:
     return value if _HEADER_VALUE.fullmatch(value) else None
 
 
+class Standalone(Protocol):
+    def start(self, replay: Sequence[bytes]) -> None: ...
+
+    def feed(self, line: bytes) -> None: ...
+
+    def stop(self) -> None: ...
+
+
 class _NotSent(Exception):
     def __init__(self, cause: BaseException) -> None:
         super().__init__(str(cause))
@@ -378,6 +390,7 @@ class Relay:
         renew: Callable[[], str | None],
         write: Callable[[bytes], None],
         log: Callable[[str], None] = _log,
+        standalone: Standalone | None = None,
     ) -> None:
         self._port = port
         self._open_wire = open_wire
@@ -392,15 +405,28 @@ class Relay:
         self._version: str | None = None
         self._pending: dict[str, Pending] = {}
         self._slots = threading.BoundedSemaphore(MAX_CONCURRENT_REQUESTS)
+        self._standalone = standalone
+        self._gave_up = False
+        self._diverted = False
+        self._divert_lock = threading.Lock()
+        self._greeting: dict[str, bytes] = {}
 
     def begin(self, headers: Mapping[str, str], token: str | None) -> None:
         self._headers = dict(headers)
         self._token = token
+        self._gave_up = token is None and self._standalone is not None
         self._ready.set()
+
+    def finish(self) -> None:
+        if self._diverted and self._standalone is not None:
+            self._standalone.stop()
 
     def receive(self, line: bytes) -> None:
         body = line.rstrip(b"\r\n")
         if not body.strip():
+            return
+        if self._diverted and self._standalone is not None:
+            self._standalone.feed(body)
             return
         try:
             message = parse(body.decode("utf-8"))
@@ -414,6 +440,8 @@ class Relay:
         if not isinstance(method, str):
             self._log("ignored a message that has no method")
             return
+        if method in ("initialize", "notifications/initialized"):
+            self._greeting[method] = body
         if "id" not in message:
             if method == "notifications/cancelled":
                 self._cancel(message.get("params"))
@@ -457,6 +485,18 @@ class Relay:
     def _fail(self, job: Job, message: str) -> None:
         if job.is_request and not job.pending.cancelled:
             self._write(error_line(job.request_id, INTERNAL_ERROR, message))
+
+    def _unavailable(self, job: Job, message: str) -> None:
+        standalone = self._standalone
+        if standalone is None:
+            self._fail(job, message)
+            return
+        with self._divert_lock:
+            if not self._diverted:
+                self._log(f"{message}; running the standalone server in this process")
+                standalone.start([self._greeting[m] for m in ("initialize", "notifications/initialized") if m in self._greeting])
+                self._diverted = True
+        standalone.feed(job.body)
 
     def _renewed(self, stale: str | None) -> str | None:
         with self._renew_lock:
@@ -525,18 +565,18 @@ class Relay:
 
     def _relay(self, job: Job) -> None:
         self._ready.wait()
-        token = self._token or self._renewed(None)
+        token = self._token or (None if self._gave_up else self._renewed(None))
         retried = False
         while True:
             if token is None:
-                self._fail(job, "the Agent Tabs server is not available")
+                self._unavailable(job, "the Agent Tabs server is not available")
                 return
             try:
                 answer = self._exchange(job, token)
             except _NotSent as e:
                 fresh = None if retried else self._renewed(token)
                 if fresh is None:
-                    self._fail(job, f"cannot reach the Agent Tabs server: {e.cause}")
+                    self._unavailable(job, f"cannot reach the Agent Tabs server: {e.cause}")
                     return
                 retried, token = True, fresh
                 continue
@@ -622,9 +662,13 @@ def _port_from(env: Mapping[str, str]) -> int:
     return port_from_url(env.get("CLAUDE_CODE_MCP_SERVER_URL")) or parse_port(env.get(PORT_OPTION_ENV)) or DEFAULT_PORT
 
 
+def _flag(argv: Sequence[str], name: str) -> str | None:
+    named = [value for flag, value in zip(argv[::2], argv[1::2]) if flag == name]
+    return named[-1] if named else None
+
+
 def cwd_header_from(argv: Sequence[str], env: Mapping[str, str]) -> str | None:
-    named = [value for flag, value in zip(argv[::2], argv[1::2]) if flag == CWD_FROM_FLAG]
-    if not named or named[-1] != CWD_ENV:
+    if _flag(argv, CWD_FROM_FLAG) != CWD_ENV:
         return None
     value = env.get(CWD_ENV)
     if value is None or _CWD_HEADER.fullmatch(value) is None or value.startswith("${"):
@@ -632,9 +676,55 @@ def cwd_header_from(argv: Sequence[str], env: Mapping[str, str]) -> str | None:
     return value
 
 
-def _plugin_root() -> str:
+def fallback_from(argv: Sequence[str]) -> bool:
+    return _flag(argv, FALLBACK_FLAG) == FALLBACK_STDIO
+
+
+def owner_is_self(argv: Sequence[str]) -> bool:
+    return _flag(argv, OWNER_FLAG) == OWNER_SELF
+
+
+class StdioFallback:
+    def __init__(self, argv: Sequence[str], write: Callable[[bytes], None]) -> None:
+        self._argv = list(argv)
+        self._write = write
+        self._muted = False
+        self._standalone: Any = None
+
+    def write(self, data: bytes, /) -> None:
+        if not self._muted:
+            self._write(data)
+
+    def flush(self) -> None:
+        return None
+
+    # The server module imports the whole tool layer, so only a bridge that takes the fallback loads it.
+    def start(self, replay: Sequence[bytes]) -> None:
+        from ..processes import utf8_stdio
+        from ..stdio_server import Standalone as StdioStandalone
+
+        os.environ.update(option_env(self._argv))
+        utf8_stdio()
+        standalone = StdioStandalone(agent_tabs_home(), self)
+        self._muted = True
+        try:
+            for line in replay:
+                standalone.server.receive_line(line)
+        finally:
+            self._muted = False
+        standalone.arm()
+        self._standalone = standalone
+
+    def feed(self, line: bytes) -> None:
+        self._standalone.server.receive_line(line)
+
+    def stop(self) -> None:
+        self._standalone.stopper.stop()
+
+
+def _package_root() -> str:
     root = os.path.abspath(__file__)
-    for _ in range(5):
+    for _ in range(4):
         root = os.path.dirname(root)
     return root
 
@@ -644,8 +734,10 @@ def main(argv: Sequence[str], stdin: BinaryIO, stdout: BinaryIO) -> int:
     cwd_header = cwd_header_from(argv, env)
     port = _port_from(env)
     home = agent_tabs_home(env)
-    launcher = launcher_path(_plugin_root())
+    root = _package_root()
+    launcher = os.path.join(root, "launch", SERVER_LAUNCHER)
     transport = Transport(home, port)
+    output = Output(stdout)
 
     def renew() -> str | None:
         transport.forget()
@@ -654,12 +746,12 @@ def main(argv: Sequence[str], stdin: BinaryIO, stdout: BinaryIO) -> int:
             _log(ensured.problem)
         return ensured.token
 
-    relay = Relay(port, transport.open, renew, Output(stdout).write)
+    relay = Relay(port, transport.open, renew, output.write, standalone=StdioFallback(argv, output.write) if fallback_from(argv) else None)
 
     def start() -> None:
         headers: dict[str, str] = {}
         try:
-            headers = helper_headers(env, _plugin_root(), launcher=launcher, cwd_header=cwd_header)
+            headers = helper_headers(env, root, launcher=launcher, cwd_header=cwd_header, owner_self=owner_is_self(argv))
         except Exception as e:  # noqa: BLE001 - the relay then asks for the token on the first request
             _log(f"start-up failed: {e!r}")
         authorization = headers.pop("Authorization", "")
@@ -669,4 +761,5 @@ def main(argv: Sequence[str], stdin: BinaryIO, stdout: BinaryIO) -> int:
     threading.Thread(target=start, name="bridge-start", daemon=True).start()
     for line in iter(stdin.readline, b""):
         relay.receive(line)
+    relay.finish()
     return 0

@@ -17,7 +17,7 @@ from ..liveness import pid_alive
 from ..messaging.db import MailError
 from ..messaging.sessions import Presence, is_session_id, live_session
 from ..messaging.store import send_message
-from . import link, wire
+from . import link, rex_inbox, wire
 from .audit import ADMITTED, REFUSED, Audit, AuditError, AuditRecord
 from .hubsync import HubRefusal, HubSync
 from .link_host import LinkError, guest_peer_id, is_link_peer
@@ -33,6 +33,7 @@ from .policy import (
     model_ok,
 )
 from .remote_launch import RemoteLaunchError, claude_help_text, plan_remote_open
+from .rexlink import is_rex_peer
 from .store import COMPLETED, ConflictError, NetStore, NetStoreError, Reservation, db_path
 from .transport import network_enabled
 
@@ -240,10 +241,10 @@ class NetDispatcher:
 
     def _process(self, trace: _Trace, request: object) -> dict[str, Any]:
         config = link.load_config(self.home)
-        if not network_enabled(config):
+        if not network_enabled(config) and not is_rex_peer(trace.peer):
             raise _Refusal("network-off")
         try:
-            policy = link.effective_policy(self.home)
+            policy = self._policy(trace.peer)
         except PolicyError:
             raise _Refusal("policy-invalid") from None
         trace.generation = policy.generation
@@ -258,7 +259,7 @@ class NetDispatcher:
         body = parsed.body
         if isinstance(body, (wire.IntroduceBody, wire.RemoveBody, wire.RekeyBody)):
             # Hub membership lives on the Windows host: a WSL guest holds no hub key, and a link peer is no member device.
-            if is_link_peer(trace.peer) or link.is_guest(self.home):
+            if is_link_peer(trace.peer) or is_rex_peer(trace.peer) or link.is_guest(self.home):
                 raise _Refusal("not-a-hub-device")
             return self._hub(trace, grant, body)
         if isinstance(body, wire.OpenBody):
@@ -268,6 +269,10 @@ class NetDispatcher:
         if isinstance(body, wire.SendBody):
             return self._send(trace, grant, parsed.id, request, body)
         return self._inventory(trace, grant, config.member_folders)
+
+    def _policy(self, peer: str) -> Policy:
+        rex = rex_inbox.rex_grant_for(self.home, peer)
+        return link.effective_policy(self.home) if rex is None else Policy(peers=(rex,))
 
     def _guests(self, trace: _Trace, grant: PeerGrant) -> list[str]:
         if not grant.member or is_link_peer(trace.peer) or link.hub_for(self.home) is None:
@@ -496,7 +501,7 @@ class NetDispatcher:
 
         def still_granted() -> bool:
             try:
-                current = link.effective_policy(self.home)
+                current = self._policy(peer)
             except PolicyError:
                 return False
             now = grant_for(current, peer)
@@ -597,7 +602,7 @@ class NetDispatcher:
 
         def still_granted() -> bool:
             try:
-                current = link.effective_policy(self.home)
+                current = self._policy(peer)
             except PolicyError:
                 return False
             return grant_for(current, peer) is not None and current.generation == policy.generation

@@ -227,7 +227,7 @@ class ListIdesTest(unittest.TestCase):
             refreshed = json.load(f)
         self.assertNotEqual(refreshed["detectedAt"], "2020-01-01T00:00:00.000Z")
         self.assertEqual(refreshed["terminals"], [{"id": "fake-term", "name": "Fake Terminal"}])
-        self.assertEqual(list(refreshed), ["version", "detectedAt", "platform", "terminals", "shells", "ori"])
+        self.assertEqual(list(refreshed), ["version", "detectedAt", "platform", "terminals", "shells", "ori", "rexHosts"])
         fresh_detection(s.home)
         before = os.path.getmtime(os.path.join(s.home, "detected.json"))
         s.service.list_ides(60_000)

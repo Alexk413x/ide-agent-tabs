@@ -1,5 +1,5 @@
 import { AgentSettings, DEFAULT_AGENT } from './agentSettings';
-import { SHARED_DEFAULTS, SharedSettings, SyncedSetting } from './sharedSettings';
+import { sameSetting, SHARED_DEFAULTS, SharedSettings, SyncedSetting } from './sharedSettings';
 
 export const SHARED_SETTING_NAMES: Record<SyncedSetting, string> = {
   tabRouting: 'openNewTabsIn',
@@ -14,6 +14,7 @@ export const SHARED_SETTING_NAMES: Record<SyncedSetting, string> = {
   showOllamaAgents: 'showOllamaAgents',
   focusNewTabs: 'focusNewTabs',
   claudeMod: 'claudeMod',
+  rexHosts: 'rexHosts',
 };
 
 export const SHARED_KEYS = Object.keys(SHARED_SETTING_NAMES) as SyncedSetting[];
@@ -55,7 +56,7 @@ export function shareSettings({ settings, ide }: SyncDeps): void {
   if (found === undefined) return;
   for (const key of SHARED_KEYS) {
     const value = ide.value(key);
-    if ((found[key] ?? SHARED_DEFAULTS[key]) !== value) settings.setShared(key, value);
+    if (!sameSetting(found[key] ?? SHARED_DEFAULTS[key], value)) settings.setShared(key, value);
   }
 }
 
@@ -66,8 +67,8 @@ export async function followSharedSettings(deps: SyncDeps): Promise<void> {
   for (const key of SHARED_KEYS) {
     const shared = found[key];
     if (shared === undefined) {
-      if (ide.value(key) !== SHARED_DEFAULTS[key]) settings.setShared(key, ide.value(key));
-    } else if (ide.value(key) !== shared) {
+      if (!sameSetting(ide.value(key), SHARED_DEFAULTS[key])) settings.setShared(key, ide.value(key));
+    } else if (!sameSetting(ide.value(key), shared)) {
       await updateIde(deps, SHARED_SETTING_NAMES[key], shared);
     }
   }

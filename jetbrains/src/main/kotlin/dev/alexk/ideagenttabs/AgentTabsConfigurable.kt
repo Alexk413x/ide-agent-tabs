@@ -183,6 +183,36 @@ class AgentTabsConfigurable : BoundConfigurable("Agent Tabs") {
             choiceCombo(TerminalWindow.entries, TerminalWindow::label, { settings.shared().terminalWindow }, settings::setTerminalWindow)
                 .comment("Whether terminal tabs join your last window or a window kept for Agent Tabs.")
         }
+        rexHostRows(detected)
+    }
+
+    private fun setRexHost(label: String, selected: Boolean) {
+        val current = settings.shared().rexHosts
+        val next = if (selected) (current + label).distinct() else current - label
+        change(next, current, settings::setRexHosts)
+    }
+
+    private fun Panel.rexHostRows(detected: Detected) {
+        val known = detected.rexHosts.distinctBy { it.label }.map { it.label to "${it.label} (host: ${it.host})" }
+        val unknown = settings.shared().rexHosts
+            .filter { label -> known.none { it.first == label } }
+            .map { it to "$it (not found by rex hosts)" }
+        val choices = known + unknown
+        if (choices.isEmpty()) {
+            row("Rex hosts:") {
+                comment("Rex reports no other hosts. Add host labels to rexHosts in config.json.")
+            }
+            return
+        }
+        choices.forEachIndexed { index, (label, text) ->
+            row(if (index == 0) "Rex hosts:" else "") {
+                val box = checkBox(text)
+                    .bindSelected({ label in settings.shared().rexHosts }, { selected -> setRexHost(label, selected) })
+                if (index == choices.lastIndex) {
+                    box.comment("Machines where Agent Tabs may open, list and close agent tabs through Rex. Pass the host value to open_tab.")
+                }
+            }
+        }
     }
 
     private fun Panel.shellRow(detected: Detected) {

@@ -258,6 +258,19 @@ them.
 
 #### Registration and state for the added agents
 
+Unless `sharedTransport` in `config.json` is `"http"`, each entry below runs the stdio bridge, `<python> -I -S <bridge.py> --port <port> --home <home> --agent <name> --fallback stdio`, where a bullet shows `<server>` or `-I -S <server>`. With `"http"`, it runs the standalone server, `mcp_server.py`, as before. The bridge starts the way the standalone server did, so it has the same environment and working folder. Each CLI's own behavior:
+
+| Agent | Environment the bridge gets | Working folder | Checked |
+|---|---|---|---|
+| Codex | `IDE_AGENT_TABS_ID`, `IDE_AGENT_TABS_AGENT`, `IDE_AGENT_TABS_HOME` (`env_vars`). `--agent`, `--home` and `--owner self` carry the rest. | The session's folder | Run: Codex 0.172.0 `app-server` on Linux. The bridge was a direct child of Codex, and the session showed the thread's folder. |
+| Copilot CLI | The `env` table: the tab variables and `IDE_AGENT_TABS_CWD`, unexpanded outside a tab | The bridge's own folder, or `IDE_AGENT_TABS_CWD` when `--cwd-from` names it and Copilot expands it | Listed only: `copilot mcp list`. Copilot starts no MCP server before sign-in. |
+| Antigravity CLI | Its own environment | `agy`'s working folder | Run as far as possible: `agy acp` started the bridge as a child of `agy` in its folder, then stopped at "Authentication required". |
+| Grok Build | Its own environment (no `env` table) | Not checked; assumed to be the session's folder | Format only, not run |
+| Pi, Hermes, Qwen Code | The `env` table, which names `IDE_AGENT_TABS_ID` and `IDE_AGENT_TABS_AGENT` | Not checked; assumed to be the session's folder | Format only, not run |
+| OpenCode, Goose | Not checked. The Goose entry lists no `env_keys`, and whether Goose passes the tab's `IDE_AGENT_TABS_ID` is untested. | Not checked; assumed to be the session's folder | Format only, not run |
+
+The session's folder is the bridge's working folder, so it matches the CLI's folder only where the CLI starts the bridge in it. The session's agent is `--agent`.
+
 - **Grok Build** (`grok`).
   - `--register grok` writes `[mcp_servers.ide-agent-tabs]` (`command = "<python>"`, `args = ["-I", "-S", <server>]`) to
     `$GROK_HOME/config.toml`, by default `~/.grok/config.toml`, with no `env` table: Grok passes its own
@@ -795,7 +808,7 @@ its own, such as a peer test or delegated work, passes no `focus`. With `auto`, 
 `never` decide alone and ignore it. The New Agent Tab button and the open-on-startup tab don't use the setting; they always take focus. What
 `focus: false` does depends on the host; see [Focus](#focus).
 
-Six more settings in `config.json` don't depend on where a tab opens:
+Seven more settings in `config.json` don't depend on where a tab opens:
 
 | Setting | Key | Values | Default |
 |---|---|---|---|
@@ -805,6 +818,8 @@ Six more settings in `config.json` don't depend on where a tab opens:
 | Close the old tab after a handoff | `closeAfterHandoff` | `true`: the new session closes the old tab. `false`: the old tab stays open, marked `handedOffTo`. See [Handoff](#handoff). | `true` |
 | Allow resuming closed sessions | `allowResume` | `true`: `resume_tab` reopens closed sessions. `false`: it refuses every call. See [Resume](#resume). | `true` |
 | Wait for a started IDE | `ideStartTimeoutSec` | Seconds to wait for an IDE that `open_tab`, `handoff` or `resume_tab` started by name to register, above 0 and at most 3600. After that the tab opens in the fallback. Only `config.json` sets it. | `180` |
+| Rex hosts | `rexHosts` | A list of Rex host labels, such as `["Office Pc"]`, that `open_tab` and `close_tab` may use as `host`. See [Remote tabs through Rex](#remote-tabs-through-rex). Only `config.json` sets it. | none: off |
+| Rex inbox | `rexInbox` | `true`: the shared server serves requests and messages that another machine copies into this machine's `rex/` folder through Rex. `false`: it serves none. See [Rex link](#rex-link). Only `config.json` sets it. | `false` |
 
 VS Code shows the first five in the **Agent Tabs** section, as `ideAgentTabs.showOriAgents`, `ideAgentTabs.showLmStudioAgents`, `ideAgentTabs.showOllamaAgents`,
 `ideAgentTabs.closeAfterHandoff` and `ideAgentTabs.allowResume`. JetBrains shows them on the Agent Tabs
@@ -844,13 +859,21 @@ session start hook.
   "shells": [
     { "path": "C:\\Program Files\\PowerShell\\7\\pwsh.exe", "label": "PowerShell 7.5.2 (MSI)", "version": "7.5.2", "source": "msi" }
   ],
-  "ori": { "path": "C:\\Users\\me\\.local\\bin\\ori.exe", "version": "0.14.3", "agents": ["claude", "codex"] }
+  "ori": { "path": "C:\\Users\\me\\.local\\bin\\ori.exe", "version": "0.14.3", "agents": ["claude", "codex"] },
+  "rexHosts": [{ "label": "Office Pc", "host": "office-pc" }]
 }
 ```
 
 `ori` is `null` when `ori` isn't on `PATH` or in `~/.local/bin`. Otherwise `agents` holds the launchable
 agents that `ori harness list --json` reports as installed. Detection runs `ori` only here, never when a
 tab opens.
+
+`rexHosts` lists the hosts that `rex hosts --json` reports, except this machine, each with its Rex `label` and the
+`host` value that `open_tab` takes (the label in the normalization of [Remote tabs through Rex](#remote-tabs-through-rex)).
+It is empty when Rex isn't installed, doesn't answer within 5 seconds or lists no host. A label that gives no valid
+host name is left out, and of two labels that give the same host name the first stays. A file from an older server has
+no `rexHosts` key. Detection runs `rex hosts --json --autostart=false` only here, never when a tab opens, and only when
+the Rex driver is available.
 
 `source` is `path`, `msi`, `store`, `preview` or `windows`. `shells` is empty off Windows. `list-ides`
 prints `shells` next to `terminals`. An IDE whose detection file is missing lists only **Automatic**
@@ -870,7 +893,7 @@ then the Jev rules when Jev is on. Claude Code cuts each server's instructions a
 
 Claude Code sessions share one Python server per machine. Each session reaches it through a stdio bridge
 that relays over the local endpoint or Streamable HTTP on loopback (see [Local endpoint and stdio
-bridge](#local-endpoint-and-stdio-bridge)). The other agent CLIs keep their stdio servers. This section
+bridge](#local-endpoint-and-stdio-bridge)). The other agent CLIs that `sync-ides --register` registers reach it through the same bridge, and keep their own stdio server as the fallback. This section
 records what Claude Code does over HTTP, measured against the 0.8.0 Node server, and the numbers the
 shared server was built against.
 
@@ -934,10 +957,10 @@ One Python process, `claude-plugin/mcp/launch/shared_server.py`, serves every Cl
 machine at `http://127.0.0.1:<port>/mcp`. The port is the plugin option `server_port`, 47828 by default,
 in the 47821-47829 block where each of the author's plugins takes one slot. Codex and Copilot CLI tabs
 connect to it when they can (see [Codex tabs](#codex-tabs) and [Copilot tabs](#copilot-tabs)).
-Antigravity CLI, OpenCode, Grok Build, Pi, Hermes, Qwen Code and Goose keep their own stdio server
-(`mcp_server.py`) and never connect to the shared server. So do a Codex or Copilot CLI session that is
-registered outside a tab. A shim per session would cost almost as much memory as the server it forwards to.
-Claude Code accepts that cost (see [Local endpoint and stdio bridge](#local-endpoint-and-stdio-bridge)).
+Antigravity CLI, OpenCode, Grok Build, Pi, Hermes, Qwen Code and Goose, and a Codex or Copilot CLI session
+that is registered outside a tab, connect through the stdio bridge too. Their registration runs the bridge
+unless `sharedTransport` is `"http"`, and the bridge runs the standalone stdio server (`mcp_server.py`) when
+no shared server answers (see [Local endpoint and stdio bridge](#local-endpoint-and-stdio-bridge)).
 
 `claude-plugin/mcp/claude.mcp.json`, named by `mcpServers` in the Claude manifest, declares the server as
 a stdio entry: `"command": "${CLAUDE_PLUGIN_ROOT}/mcp/launch/agent-bridge"`, `"args": ["--port",
@@ -1007,7 +1030,7 @@ A tool call that the client drops is cancelled. The front sends no progress noti
 
 ### Local endpoint and stdio bridge
 
-Unless `"sharedTransport"` in `config.json` is `"http"`, the shared server opens a second listener beside its loopback port. The operating system names the process on the other end of a connection to that listener. A stdio bridge relays an agent's MCP stream to the server over it. Claude Code sessions, Codex tabs and Copilot CLI tabs use the bridge. With `"http"`, the server opens no socket, no pipe and no endpoint file, and the bridge of a Claude Code session relays over loopback. The server reads the setting when it claims its port, so a change takes effect when the server restarts.
+Unless `"sharedTransport"` in `config.json` is `"http"`, the shared server opens a second listener beside its loopback port. The operating system names the process on the other end of a connection to that listener. A stdio bridge relays an agent's MCP stream to the server over it. Claude Code sessions, Codex tabs, Copilot CLI tabs and the agents that `sync-ides --register` registers use the bridge. With `"http"`, the server opens no socket, no pipe and no endpoint file, and the bridge of a Claude Code session relays over loopback. The server reads the setting when it claims its port, so a change takes effect when the server restarts.
 
 **Endpoint.** The listener opens after the server claims its TCP port, and it speaks the same HTTP/1.1 as the loopback listener, with the same bearer token and `X-Agent-Tabs-*` headers. One request uses one connection.
 
@@ -1035,8 +1058,9 @@ The server reads the peer at accept, before it reads a byte, and closes the conn
 - A Claude Code session starts it through `agent-bridge` with `--port <port>`. The bridge reads `IDE_AGENT_TABS_ID` and `IDE_AGENT_TABS_AGENT` from the session's environment, and sends the session's working directory as `X-Agent-Tabs-Cwd`. It finds the Claude Code process as its nearest ancestor that isn't a shell or `py`. The client id is one per bridge process, so one per session.
 - A Codex tab starts it as `<python> -I -S <bridge.py> --tab <id> --agent <agent> --port <port> --home <home>`.
 - A Copilot CLI tab starts it as `<python> -I -S <bridge.py> --port <port> --home <home> --cwd-from IDE_AGENT_TABS_CWD`, with the tab's variables in its environment. The bridge takes `X-Agent-Tabs-Cwd` from `IDE_AGENT_TABS_CWD` only when `--cwd-from` names it and the value is 1 to 3072 printable ASCII characters and isn't an unexpanded `${…}` placeholder. Otherwise it sends its own working directory.
+- A registered agent starts it as `<python> -I -S <home>/mcp/py/launch/bridge.py --port <port> --home <home> --agent <name> --fallback stdio`, Copilot CLI adds `--cwd-from IDE_AGENT_TABS_CWD`, and Codex adds `--owner self`. There is no `--tab`: the tab id comes from `IDE_AGENT_TABS_ID` when the CLI passes it on, and the server keys the session on the process above the bridge, as for Claude Code. `<port>` is the port in `mcp/port.json`, else the `server_port` option, else 47828. `--agent` replaces `IDE_AGENT_TABS_AGENT`, because a CLI that expands `${VAR}` in its `env` table passes an unset variable on as literal text.
 
-The bridge gets the token and starts the server through the same `ensure_server` path that the headers helper uses.
+The bridge gets the token and starts the server through the same `ensure_server` path that the headers helper uses. It finds the server launcher in the `launch/` folder next to its own `src/` folder, so a bridge that runs from the server copy under `<home>/mcp/py/<build>/` starts the server too.
 
 - Each message goes to the server as one `POST /mcp` on its own connection, with the headers that `headers.py` sends and the bearer token.
 - A `notifications/cancelled` for a request in flight closes that request's connection. A notification, or a 202 reply, writes nothing.
@@ -1058,14 +1082,19 @@ A Copilot CLI tab gets `--additional-mcp-config @<home>/mcp/copilot-bridge.json`
 
 **When the server is down.** At start, the bridge looks for the server, starts it when none runs, and waits up to 7 s for a server whose proof it can verify. A request that arrives before the bridge is ready waits for it. A request that finds no token or no reachable server makes the bridge ask `ensure_server` again, once. When that fails, the request gets a `-32603` error ("the Agent Tabs server is not available" or "cannot reach the Agent Tabs server"). The `SessionStart` hook also starts the server.
 
+**Fallback to the standalone server.** A bridge started with `--fallback stdio`, as a registered agent's entry does, does not fail a request when no server is available. It logs one line to standard error ("…; running the standalone server in this process"), loads the stdio server (`stdio_server.py`, not imported before) inside its own process, and replays the client's `initialize` and `notifications/initialized` to it without sending a reply. From then on it hands every line on standard input to that server, which answers on standard output, so the agent keeps its tools. The session then does what a standalone session does: it takes its agent from `IDE_AGENT_TABS_AGENT` (set from `--agent`), its id from the tab id or a random `s-` id, and its folder from the working directory, its presence names the bridge process as owner, and it ends when standard input closes. The bridge switches in two cases: the start-up finds no verifiable server (a foreign program holds the port, or no server comes up within 7 s), or a later request finds none after its one `ensure_server` retry. It never switches back. A bridge without the flag, which includes the Claude Code bridge and the Codex and Copilot tab bridges, keeps the errors above.
+
 **Limits.**
 
 - The loopback HTTP port stays open. The endpoint gives clients that use it a faster and more certain owner lookup. It closes no path that exists on loopback.
 - Every Claude Code session runs one bridge process. Measured per bridge process: about 21 MB resident and 9 MB private on Linux; about 21 MB working set and 12 MB private on Windows. On Windows, a Claude Code session also has `cmd.exe` and `py.exe` in front of the bridge, and `py.exe` takes about 9 MB working set and 2 MB private.
-- Antigravity CLI, OpenCode, Grok Build, Pi, Hermes, Qwen Code, Goose, and Codex or Copilot CLI sessions registered outside a tab keep their own stdio server (`mcp_server.py`) and never connect to the shared server.
+- A registered agent's session runs one bridge process in place of a standalone server process. Measured on Linux with Python 3.14 and Codex 0.172.0 (`codex app-server`) as the client, after one `list_sessions` call: the bridge takes 19.9 to 20.5 MB resident (10.1 to 10.7 MB proportional, 8.1 to 8.6 MB private), and `mcp_server.py` takes 35.2 to 41.3 MB resident (24.1 to 30.3 MB proportional, 20.7 to 26.4 MB private). The shared server grew from 33.7 MB to 36.0 MB with its first session and by 0.04 MB with its second. The shared server is one process for the machine, so with no Claude Code session running it is an extra cost: one bridge session takes about 54 MB in total against about 35 to 41 MB for a standalone server, and two or more sessions cost less than the standalone servers.
+- A bridged session ends within 15 s of its agent process exiting, as a Claude Code session does. A standalone session ends when its server's standard input closes.
+- A CLI that runs several sessions in one process starts every session's bridge as a child of that process, so the ancestor lookup would name one process for all of them and the server would key them as one session. Codex does this: its interactive client attaches to a shared app-server daemon unless it runs with `--no-daemon`, and a daemon was running on the Linux machine where this was measured. A bridge started with `--owner self` therefore sends its own pid and start time as the owner, which is what a standalone server's presence holds. The Codex registration passes it. The other registered agents keep the ancestor lookup; none of them is known to host several sessions in one process, which no test or live run covered.
 - The macOS peer calls (`LOCAL_PEERPID`, `LOCAL_PEERCRED`) ran in CI only, not on a real machine.
 - On Windows, the pid is a strong hint, not proof. The DACL and the server-created instance pool limit who can connect.
 - No Codex tab and no Copilot CLI tab has run with the bridge entry on a real machine. Tests cover the arguments, the launch plans and the bridge against a real server.
+- On Linux, Codex 0.172.0 started the registered bridge entry (`codex app-server`, a temporary `CODEX_HOME`, no sign-in, no model turn). The bridge started the shared server, `mcpServerStatus/list` listed the tools through it, and an `mcpServer/tool/call` of `list_sessions` showed the session with the agent `codex`, the id `codex-<thread id>`, the thread's folder and the Codex pid. Antigravity CLI listed the entry (`agy mcp list`), and `agy acp` started the bridge as its child in its working folder before it stopped at "Authentication required". Copilot CLI listed the entry (`copilot mcp list`) and starts no MCP server without a sign-in. The other six agents were checked only against the entry formats in the tests.
 - A Claude Code connection through the launcher, the bridge and the endpoint was checked with `claude mcp list` on Linux and Windows.
 
 ### Server start
@@ -1094,7 +1123,7 @@ MCP 2026-07-28 has no sessions, and Claude Code gives a stdio server no session 
 | `X-Agent-Tabs-Client` | A random id per bridge process, so one per session |
 | `X-Agent-Tabs-Pid`, `X-Agent-Tabs-Pid-Start` | The pid and start time of the nearest ancestor process that isn't a shell: the Claude Code process |
 | `X-Agent-Tabs-Tab` | `IDE_AGENT_TABS_ID`, when it has the tab id format |
-| `X-Agent-Tabs-Agent` | `IDE_AGENT_TABS_AGENT`, when it is a plain name |
+| `X-Agent-Tabs-Agent` | `--agent`, else `IDE_AGENT_TABS_AGENT`, when it is a plain name |
 | `X-Agent-Tabs-Cwd` | The bridge's working directory, which is the session's folder, or the `IDE_AGENT_TABS_CWD` value that `--cwd-from` names (see [Local endpoint and stdio bridge](#local-endpoint-and-stdio-bridge)) |
 | `Authorization` | `Bearer <token>` |
 
@@ -1436,7 +1465,7 @@ note for a terminal tab.
 | Windows Terminal | Windows | Tab | Tracked | Best effort | `wt.exe -w 0 new-tab` with the configured PowerShell and `agent-launch.ps1`. No outside API to query tabs, so `list_tabs` shows only the tabs this server opened, while their launcher's shell runs. `close_tab` ends that shell, which may leave the tab open with an exit message. |
 | Windows Terminal from WSL | WSL 2 | Tab | Tracked | Best effort | `wt.exe -w 0 new-tab wsl.exe -d <distribution> --cd ~ -e /bin/sh agent-launch.wsl <shell> <launcher> <spec>`, started through Windows interop. The wrapper runs the same steps as the Linux login shell command. The server finds `wt.exe` on `PATH`, then in the Windows profile's `WindowsApps` folder. The launcher writes its shell's pid; `list_tabs` checks that the shell runs, and `close_tab` sends it `SIGHUP`, as for Ghostty on Linux. No wake line can be typed into the tab. |
 | Ghostty 1.3+ | macOS | Tab | Yes | Yes | AppleScript: `new tab` with a surface configuration (command and environment variables); query `terminals` by id; `close`. |
-| Rex | Windows, WSL 2, macOS, Linux | Tab | Yes | Yes | The `rex` command with `--autostart=false`, so it never starts a Rex server that no Rex window shows: `window new <title> --shell none --json [-s <session>] [-c <dir>] -- <command>` returns the pane's `block_ids`; `block ls --json`; `block close`; `send -b <block> -- <line>` then `send-key -b <block> enter` for the wake line. The session is the caller's tab's (with `tabRouting` `caller`), the one named `agent-tabs` (with `terminalWindow` `dedicated`, created when missing), the one of the caller's own Rex pane (`REX_BLOCK`), else the first one `rex ls` lists. On Windows the pane runs PowerShell with `agent-launch.ps1`. In WSL the pane runs `wsl.exe -d <distribution> --cd ~ -e /bin/sh agent-launch.wsl …`, and the server runs the Windows `rex` in its own folder, because a Windows program started in a Linux folder warns about it. |
+| Rex | Windows, WSL 2, macOS, Linux | Tab | Yes | Yes | The `rex` command with `--autostart=false`, so it never starts a Rex server that no Rex window shows: `window new <title> --shell none --json [-s <session>] [-c <dir>] -- <command>` returns the pane's `block_ids`; `block ls --json`; `block close`; `send -b <block> -- <line>` then `send-key -b <block> enter` for the wake line. The session is the caller's tab's (with `tabRouting` `caller`), the one named `agent-tabs` (with `terminalWindow` `dedicated`, created when missing), the one of the caller's own Rex pane (`REX_BLOCK`), else the first one `rex ls` lists. On Windows the pane runs PowerShell with `agent-launch.ps1`. In WSL the pane runs `wsl.exe -d <distribution> --cd ~ -e /bin/sh agent-launch.wsl …`, and the server runs the Windows `rex` in its own folder, because a Windows program started in a Linux folder warns about it. With `rexHosts`, `open_tab` with `host` runs the same commands on another machine with `-S <label>` (see [Remote tabs through Rex](#remote-tabs-through-rex)). |
 | Ghostty | Linux | Window | Tracked | Best effort | A new process per agent: `ghostty --gtk-single-instance=false --working-directory=<dir> --confirm-close-surface=false --wait-after-command=false -e <shell> -l -i -c …`. Ghostty can't open a tab in a running instance from outside ([ghostty#12136](https://github.com/ghostty-org/ghostty/issues/12136)). The launcher writes its shell's pid; `list_tabs` checks that the shell runs, and `close_tab` sends it `SIGHUP`. In WSL, the server starts Ghostty with `MESA_D3D12_DEFAULT_ADAPTER_NAME=NVIDIA` when the distribution has an NVIDIA adapter (`/usr/lib/wsl/lib/libnvwgf2umx.so`) and the variable isn't set, because WSL's default adapter is often an integrated GPU that offers OpenGL 4.1, and Ghostty needs 4.3. |
 | iTerm2 | macOS | Tab | Yes | Yes | AppleScript through `/usr/bin/osascript -` with fixed `on run argv` scripts: `create tab with default profile command <cmd>` in the current window, or `create window` when none is open, returns the session's `unique ID`; list every session's `unique ID`; `close` the session with that id. |
 | WezTerm | Windows, macOS, Linux | Tab | Yes | Yes | `wezterm cli --no-auto-start spawn --cwd <dir> -- …` prints the pane id; `cli list --format json`; `cli kill-pane --pane-id`. `WEZTERM_UNIX_SOCKET` names the newest running GUI's `gui-sock-<pid>` ([wezterm#4456](https://github.com/wezterm/wezterm/issues/4456)). With no GUI running, `wezterm start` opens one. |
@@ -3757,6 +3786,211 @@ launch plan, and the request can't name a permission mode.
   before anything destructive. To answer, call send_message with to set to that message's sender." The task
   arrives in that session's mailbox, queued against its assigned session id, from the opening session when
   the request names it (see Requests). This lowers the authority of the text; it doesn't make the text safe.
+
+### Remote tabs through Rex
+
+Two machines that both run Rex need no Agent Tabs network to open, list and close tabs on each other. The
+server uses the connection that `rex hosts` lists and runs `rex -S "<host label>" <command>`, with
+`--autostart=false`, as the Rex driver does. The other machine needs Rex running, and the agent CLI installed
+and logged in.
+
+- **Consent.** `rexHosts` in `config.json` is a list of Rex host labels, such as `["Office Pc"]`. Absent or
+  empty turns the feature off. A label in the list lets agent sessions on this machine open agent tabs on that
+  host, in any absolute folder there, with the permissions below. Detection lists the hosts that Rex knows in
+  `detected.json` and in `agent-tabs setup`, and listing a host in `rexHosts` stays the user's choice. Network folders and grants don't apply: the
+  user's choice to list the host is the consent, and the network can stay off. The tab runs as the account that
+  runs the Rex server on the host. An invalid value gives a warning and is ignored. Two labels that give the same
+  host name give a warning, and the second is ignored.
+- **Naming a host.** `open_tab` and `close_tab` take the label as `host`. The host name is the label in lowercase,
+  with each run of characters outside `a-z` and `0-9` replaced by one `-`, trimmed of `-`: `Office Pc` is
+  `office-pc`. The server resolves `host` in this order: a trusted network peer with that label, which needs the
+  network on, then a `rexHosts` entry. With neither, the error is the unknown-peer error, followed by "A Rex
+  host must be listed in rexHosts in config.json."
+- **Link first.** When the other machine has an Agent Tabs inbox, `open_tab` with a prompt and `close_tab` for a
+  tab opened that way go through the Rex link instead (see [Rex link](#rex-link)). The rest of this section
+  describes the direct route that applies without an inbox.
+- **Open.** `open_tab` with a Rex host runs `rex -S "<label>" window new <title> --json -s <session> -c <path>
+  [--focus=false] -- <command> <arguments>`, and reads the block id from the JSON. `path` is an absolute POSIX
+  or Windows drive path on the host. The server doesn't check that it exists. The session is the first one that
+  `rex ls` lists on the host, or with `terminalWindow` `dedicated` the one named `agent-tabs`. The server
+  creates `agent-tabs` when the host has no usable session. `focus` follows the same rules as a local tab.
+  `agent` must be `claude` or `codex`. `args`, `env`, `ide`, `via` and `newWindow` are refused, with the texts
+  the network route uses. `prompt` is optional: when present, it is the CLI's last argument. The server refuses
+  a prompt over 30,000 characters, one with a control character other than a line break or tab, and one that
+  starts with `-`, which the CLI would read as an option. These refusals apply to the Rex route only: the command
+  line runs on another machine, and a local tab or a network open has no such rule. The command line is a list of separate arguments,
+  never a shell string.
+- **Pinned permissions.** The command has the flags a hub member's open gets on the receiving side
+  (see Remote tabs): for Claude Code `--permission-mode manual` or `default`; for Codex
+  `--sandbox workspace-write --ask-for-approval on-request -c approvals_reviewer='user'` and the folder with `-C`.
+  The Claude Code command has no `--allowedTools`: the task arrives as the prompt, so the tab needs no message
+  tool to start, and every message tool asks for permission in a Rex-opened tab. A request can't name a
+  permission mode, a tool or an argument. The server can't read
+  the other machine's Claude Code version, so it picks `manual` or `default` from the Claude Code that runs on
+  this machine, the choice a local probe gives. When this machine has no Claude Code, a Claude open is refused
+  and Codex still opens. `model` goes with the agent's model flag.
+- **Shell mode.** The server leaves out `--shell none`, so the host starts the program in its login environment
+  and finds a CLI that only the user's `PATH` holds. Rex passes each word after `--` as one argument, and the
+  server never builds a shell string. On a Windows host, quoting of a prompt that holds quotes, `%` or line
+  breaks depends on how Rex starts `claude` or the `codex.cmd` shim there; check a prompt with those characters
+  on the host before relying on it.
+- **Record.** The server stores the tab in `terminal-tabs.json`, with `terminal` `rex`, the host label as
+  `rexHost`, and the block, window and session ids. The tab id is an Agent Tabs tab id that this machine makes,
+  not the block id. The result is `remote` (the host name), `tab`, `via: "rex"` and `agent`, with a `note`.
+- **List.** `list_tabs` runs `rex -S "<label>" --timeout 5s block ls --json -s <session>` once per host and
+  session that has stored tabs. A row adds `remote` (the host name) and `via: "rex"`. A tab whose block is gone
+  leaves the list and the store. A host that doesn't answer keeps its rows, marked `offline: true`. A host that
+  is no longer in `rexHosts` is not asked, and its records stay in the store.
+- **Close.** `close_tab` with the tab id runs `rex -S "<label>" block close <block>`, with or without `host`. A
+  given `host` must name the record's host. `closeWindow` is refused. An id with no Rex record goes down the
+  existing paths.
+- **Callers.** A session that another machine opened can't open or close tabs through Rex, as for the network
+  route. Opens and closes take a slot of the same per-session rate limit as network opens and sends. The route
+  works with the network off.
+- **Limits.** A Rex tab gets its task as the CLI's prompt. `send_message` reaches it only when both machines also
+  share an Agent Tabs hub or the other machine turned on `rexInbox` (see [Rex link](#rex-link)), which carries
+  messages as files. This direct route types no message into a pane. The other machine's Agent Tabs didn't start
+  the tab, so it keeps no launch record and treats the session as local. For that reason the command passes no
+  `--allowedTools`, and a task injected through the prompt can't message that machine's sessions without a
+  permission prompt. Other agents are refused until their effective permissions are confirmed, as for the network route.
+
+### Rex link
+
+Rex has no message feature for agents. It runs a command on another machine, types into a pane, forwards a TCP
+port and copies files. The Rex link carries the Agent Tabs peer requests `inventory`, `open`, `close` and `send`
+as files that Rex copies, so two machines that share only Rex can list sessions, open and close tabs and message
+each other. The link uses the same wire requests, dispatcher, mailbox and wake rules as the network. Only the
+transport differs, and nothing is typed into a pane.
+
+**Receiving side.** Machine B is the machine that Rex reaches. Its user lists B's Rex host label in `rexHosts` on
+machine A. B has no host entry for A, so B can't start a connection to A. A does all the copying: it writes
+request files into B's Agent Tabs folder and reads replies and messages from there. B only reads and writes
+files in its own home.
+
+- **Consent.** `"rexInbox": true` in `config.json` turns the inbox on. Absent or `false` turns it off, and then
+  B creates no `rex/` folder, reads no request file and refuses every request from a `rex:` peer. A value that
+  isn't `true` or `false` gives a warning and is ignored. The shared server reads the file once a second, so
+  changing the value takes effect without a restart. `agent-tabs setup` shows it after `rexHosts`. The setting
+  is off by default because it lets another machine start agents on this one. It needs no network setting, no
+  certificate and no entry in `policy.json`.
+- **Trust basis.** A machine that can copy files into this user's home through Rex can already run commands as
+  this user through Rex. The inbox adds no power over that, and the setting only decides whether this machine
+  starts agents on request. A custom `IDE_AGENT_TABS_HOME` on B is not supported by this link, because A
+  addresses the folder as `.ide-agent-tabs/rex/` relative to B's home folder.
+- **Where it runs.** The service runs in the shared server only, as a thread that wakes once a second. It never
+  starts in the standalone stdio server. It doesn't start in a server that a peer machine started (a server whose
+  process descends from a tab that a peer opened, found with the launch records of Remote tabs), because such a
+  process would give that machine standing access. Restart the server from a local session to turn it on. While
+  the setting is off, the thread reads the file's modification time and nothing else.
+- **Files.** Everything lives under `rex/` in the home folder, in folders private to the user. Every file is
+  UTF-8 JSON, at most 65,536 bytes, with `"v": 1`, and A writes it by copying a complete file. B ignores a name
+  that doesn't match the patterns below, and never follows a symbolic link: it deletes a link that has a
+  matching name, and a folder that is a link stops the service for that pass.
+
+  | Path under `rex/` | Writer | Content |
+  |---|---|---|
+  | `in/<request id>.json` | A | `{"v":1,"from":{"id":<A id>,"name":<A name>},"request":<wire request>}` |
+  | `out/<A id>/<request id>.json` | B | `{"v":1,"reply":<wire reply>}` |
+  | `to/<A id>/<time>-<request id>.json` | B | `{"v":1,"request":<wire send request>}`: a message for a session on A. `<time>` is 13 digits of milliseconds, so names sort by time. |
+  | `ack/<A id>.json` | A | `{"v":1,"got":[<file name>, …]}`: the files of `to/<A id>/` that A has processed |
+  | `peers.json` | B | `{<A id>: <label>}` |
+  | `id` | A | A's own id, which A creates once. B doesn't read it. |
+
+  The request id is the wire request id. `<A id>` is 32 lowercase hex characters, random and created once on A.
+  `<A name>` is 1 to 32 characters of `a-z`, `0-9` and `-`. B refuses a file with another version, an unknown key,
+  a request that `net/wire.py` rejects, an operation other than `open`, `close`, `send` or `inventory`, or a
+  request id that differs from the file name.
+- **Claims, not proofs.** The id and the name in an envelope are claims. B uses the id, which it validates as
+  32 hex characters, in file paths and as the peer's identity. B never uses the name in a path or an access
+  decision. It becomes the peer's label, which B shows with the same display escaping as any peer label.
+- **Handling a request.** About once a second B lists `in/` with one directory scan and spawns no process. For
+  each file that matches `<request id>.json`, B reads it, deletes it, validates the envelope and the request, and
+  hands the request to the dispatcher as peer `rex:<A id>`. It writes the dispatcher's reply to
+  `out/<A id>/<request id>.json`. An invalid envelope gets no reply, and B deletes the file. A file that is
+  invalid and younger than 5 seconds stays, because a copy in progress can look invalid. The dispatcher's request
+  store drops a request id it has seen, so a copy that A repeats gives the first reply. B works on at most 8
+  requests at once and takes at most 32 files per pass.
+- **Peer label.** The first request from an id records its label in `peers.json`: the name, or `<name>-<first 4
+  characters of the id>` when another id or a trusted network peer already holds the name (the name is cut so
+  the label stays within 32 characters). A label never changes after that. Sessions on B address sessions on A as
+  `<session id>@<label>`. The table holds at most 64 peers, and B ignores a request from a new id beyond that.
+- **Rights.** A `rex:<A id>` peer has the rights of a hub member, through the member code path of the
+  dispatcher. It reads the inventory, sends to any session, opens tabs only inside `network.memberFolders`
+  (refusal reason `folder-not-allowed`), and closes only tabs it opened. It has the limits of a member: 4 open
+  tabs, 30 opens an hour and 60 messages a minute. A tab it opens gets the remote-origin launch record, the pinned
+  launch plan of Remote tabs and its task in the mailbox, with the sender `<A session id>@<label>`. The session
+  can answer that address. A rex peer can't send hub operations. The audit log records each request with the peer
+  `rex:<A id>`.
+- **Messages to A.** When a session on B sends to `<session id>@<label of a rex peer>`, B can't connect to A, so
+  it writes the wire `send` request into `to/<A id>/` and returns `delivery` `queued`. The body's `from` names the
+  B session by id and name, so A can show who sent it and route the reply. The same rules as for a network peer
+  apply: the session's folder must be in `network.outboundFolders`, and a session that a rex peer opened may
+  message only that peer. A trusted network peer with the same label wins over a rex peer. B refuses a send when
+  `to/<A id>/` holds 200 files, with the error that names the full queue. When `ack/<A id>.json` appears, B deletes
+  the files it lists from `to/<A id>/`, then the ack file. B reads `ack/` every 5 seconds.
+- **Housekeeping.** Once a minute B deletes files in `out/` older than 10 minutes, files in `to/` older than 24
+  hours, and files in `in/` and `ack/` older than 10 minutes. The work is bounded: a folder has at most one
+  reply per request and at most 200 queued messages per peer.
+
+**Calling side.** Machine A is the machine whose `rexHosts` lists B. It copies a request to B, polls for the
+reply, and polls B for messages. A needs no `rexInbox`, no network setting and no certificate.
+
+- **Routing order.** For `open_tab`, `close_tab` and `send_message` targets, A takes the first route that
+  applies: a trusted network peer with the host name, while the network is on; then the Rex link to a `rexHosts`
+  entry; then, for `open_tab` and `close_tab` only, the direct Rex route of Remote tabs. The link needs no
+  network and no network setting on A. A session that another machine opened can't use it, and each request
+  takes a slot of the per-session rate limit, the same as the network route.
+- **Round trip.** `net/rex_transport.py` writes the envelope to `rex/tmp/<request id>.json` in A's home and runs
+  `rex -S "<label>" cp` to put it in `.ide-agent-tabs/rex/in/<request id>.json` on B. Then it runs `rex cp` of
+  `out/<A id>/<request id>.json` every 0.5 seconds until the reply arrives or the time runs out: 30 seconds for
+  `open`, 8 seconds for `inventory`, `send` and `close`. Each copy has a Rex timeout of 5 seconds. The reply
+  must name the request id, or A rejects it. A deletes its temporary files. The result has the shape that a
+  network request returns, so callers handle errors as they do for the network. In WSL the Windows `rex` reads
+  and writes Windows paths, so the folder of the local file goes through `wslpath -w` and the file name joins
+  the result. The home folder is the one that Agent Tabs already uses, so the translation is cached per folder.
+- **No inbox.** A copy that fails, or no reply in time, raises the error "no inbox" and says what Rex reported.
+  After a timeout, A fails fast for that host for 5 minutes and doesn't copy again. A failed copy isn't
+  remembered, because a host that is away may be back at once. A reply clears the memory. For `open_tab`, "no
+  inbox" falls back to the direct route of Remote tabs, unchanged. For `send_message`, `list_sessions` and a
+  tab opened through the link, there is no direct route, so the error stands.
+- **A refusal is final.** When B answers a request with a refusal, such as `folder-not-allowed` for a folder
+  outside `network.memberFolders`, A reports it and tries nothing else. The direct route would start the same
+  agent without B's folder rules, so it never runs after B has answered. A request that times out can still run
+  on B later, because B may have been slow, and a direct open after it can start a second tab.
+- **Open and close.** `open_tab` with a `host` that is a `rexHosts` label sends an `open` request with the agent,
+  path, task (the prompt), model and the sender. The result is `{"remote", "tab", "via": "rex-link"}`, where
+  `tab` is B's tab id. A stores a record in `terminal-tabs.json` with `terminal` `rex`, the host label as
+  `rexHost` and `rexLink` `true`, so `close_tab` by id alone works. The link request needs a task and has no
+  focus field, so an open with no prompt or with `focus` set takes the direct route. `close_tab` sends a `close`
+  request with B's tab id, then drops the record. `closeWindow` is refused. A tab opened by the direct route
+  closes by the direct route.
+- **Send.** `send_message` to `<session id>@<host name>`, or to the name a remote row shows, sends a `send`
+  request with the sender (`from`: id and name) as the network route does. The same checks apply as for a network
+  send: the remote-origin guard, the limit of 10 requests a minute per session, and the text limits. A name
+  resolves through B's inventory. The outbound folder list doesn't apply, because the user's choice to list the
+  host is the consent. A reply grant lets B's session answer the message.
+- **Sessions and tabs.** `list_sessions` adds rows for B's sessions from an `inventory` request, cached for 30
+  seconds: `route` `remote`, `remote.via` `rex-link`, `remote.offline` `true` when the request fails and an older
+  inventory is shown. A host is asked only while it is active: while A holds an open link tab on it, or has
+  sent it a request that B answered in the last 30 minutes. A host nobody uses is never polled. `list_tabs` lists
+  a link tab with `via` `rex-link`. The tab counts as open while B's inventory lists a session with its tab id;
+  a tab younger than 2 minutes stays listed, because its session registers after the agent starts. When the
+  inventory can't be fetched, the tab stays listed as `offline: true` for 24 hours, then leaves the store.
+- **Pull loop.** The shared server runs a loop for each `rexHosts` entry while the host is active, started with
+  the server when `rexHosts` isn't empty and never in the stdio server or a server that a peer machine started.
+  Every 3 seconds, or every 15 seconds after 2 minutes with no news (no message, no request), it runs `rex cp -r`
+  of `to/<A id>/` on B into `rex/pull/<host name>/` and hands each `send` request, oldest first, to A's own
+  dispatcher as peer `rex:<host name>`. The mailbox, wake rules and the framing of a peer's request apply, and the
+  sender shows as `<B session name>@<host name>`. Then it writes `ack/<A id>.json` on B with the files it has
+  processed. A keeps the last 500 processed names for each host in `rex/seen/<host name>.json` and handles each
+  name once, even when an ack is lost, in which case it writes the ack again. A folder that doesn't exist, a host
+  that is away and a failed copy are not errors: the loop tries again later, after 30 seconds for a copy that
+  failed. A message that is no valid `send` request is dropped and acknowledged. A dispatch that raises is
+  retried up to 5 times.
+- **Limits.** A message from B arrives within about 3 to 15 seconds. B's Agent Tabs home must be the default
+  folder, because A addresses it as `.ide-agent-tabs/` in B's home folder. A starts the loop with the server, so
+  a `rexHosts` entry added later takes effect after a restart. A host with no inbox supports `open_tab`,
+  `list_tabs` and `close_tab` through the direct route only.
 
 ### Trust boundary
 

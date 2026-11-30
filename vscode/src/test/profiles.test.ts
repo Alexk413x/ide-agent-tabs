@@ -39,7 +39,9 @@ import {
   DETECTED_FILE,
   DetectedOri,
   parseDetected,
+  pickedRexHosts,
   readSharedSettings,
+  rexHostChoices,
   SHARED_DEFAULTS,
   SharedSettings,
   SharedTransport,
@@ -307,14 +309,14 @@ test('shared settings default when config.json is missing or lacks the keys', ()
   assert.deepEqual(settings.shared(), SHARED_DEFAULTS);
   assert.deepEqual(settings.sharedFound(), {});
   write(CONFIG_FILE, '{"defaultAgent": "codex"}');
-  assert.deepEqual(settings.shared(), { tabRouting: 'project', tabHost: 'auto', terminal: 'auto', shell: 'auto', terminalWindow: 'last', launchVia: 'direct', closeAfterHandoff: true, allowResume: true, showOriAgents: false, showLmStudioAgents: false, showOllamaAgents: false, focusNewTabs: 'auto', claudeMod: 'on', sharedTransport: 'pipe' });
+  assert.deepEqual(settings.shared(), { tabRouting: 'project', tabHost: 'auto', terminal: 'auto', shell: 'auto', terminalWindow: 'last', launchVia: 'direct', closeAfterHandoff: true, allowResume: true, showOriAgents: false, showLmStudioAgents: false, showOllamaAgents: false, focusNewTabs: 'auto', claudeMod: 'on', sharedTransport: 'pipe', rexHosts: [] });
   assert.deepEqual(warnings, []);
 });
 
 test('shared settings read the seven keys and drop invalid values', () => {
   const { settings, write, warnings } = fixture();
   write(CONFIG_FILE, '{"tabRouting": "caller", "terminal": "wezterm", "shell": "/opt/pwsh", "terminalWindow": "dedicated", "launchVia": "ori"}');
-  assert.deepEqual(settings.shared(), { tabRouting: 'caller', tabHost: 'auto', terminal: 'wezterm', shell: '/opt/pwsh', terminalWindow: 'dedicated', launchVia: 'ori', closeAfterHandoff: true, allowResume: true, showOriAgents: false, showLmStudioAgents: false, showOllamaAgents: false, focusNewTabs: 'auto', claudeMod: 'on', sharedTransport: 'pipe' });
+  assert.deepEqual(settings.shared(), { tabRouting: 'caller', tabHost: 'auto', terminal: 'wezterm', shell: '/opt/pwsh', terminalWindow: 'dedicated', launchVia: 'ori', closeAfterHandoff: true, allowResume: true, showOriAgents: false, showLmStudioAgents: false, showOllamaAgents: false, focusNewTabs: 'auto', claudeMod: 'on', sharedTransport: 'pipe', rexHosts: [] });
   write(CONFIG_FILE, '{"tabRouting": "nowhere", "terminal": 3, "shell": " ", "terminalWindow": "", "launchVia": "both"}');
   assert.deepEqual(settings.sharedFound(), { shell: 'auto' });
   assert.deepEqual(settings.shared(), SHARED_DEFAULTS);
@@ -383,7 +385,7 @@ test('saving a shared setting leaves a broken config alone', () => {
 
 test('detection lists terminals and shells, and is empty when the file is missing or broken', () => {
   const { settings, write } = fixture();
-  assert.deepEqual(settings.detected(), { terminals: [], shells: [], ori: null });
+  assert.deepEqual(settings.detected(), { terminals: [], shells: [], ori: null, rexHosts: [] });
   write(
     DETECTED_FILE,
     JSON.stringify({
@@ -396,12 +398,13 @@ test('detection lists terminals and shells, and is empty when the file is missin
     terminals: [{ id: 'wezterm', name: 'WezTerm' }, { id: 'kitty', name: 'kitty' }],
     shells: [{ path: '/opt/pwsh', label: 'PowerShell 7.5.2 (MSI)' }, { path: '/opt/ps', label: '/opt/ps' }],
     ori: null,
+    rexHosts: [],
   });
   write(DETECTED_FILE, '{"terminals": "none", "shells": {}}');
-  assert.deepEqual(settings.detected(), { terminals: [], shells: [], ori: null });
+  assert.deepEqual(settings.detected(), { terminals: [], shells: [], ori: null, rexHosts: [] });
   write(DETECTED_FILE, 'broken');
-  assert.deepEqual(settings.detected(), { terminals: [], shells: [], ori: null });
-  assert.deepEqual(parseDetected('{}'), { terminals: [], shells: [], ori: null });
+  assert.deepEqual(settings.detected(), { terminals: [], shells: [], ori: null, rexHosts: [] });
+  assert.deepEqual(parseDetected('{}'), { terminals: [], shells: [], ori: null, rexHosts: [] });
 });
 
 test('only the user-level value of a shared setting is shared; workspace values are ignored', () => {
@@ -1177,4 +1180,63 @@ test('the folder header percent-encodes as the Python server copy does', () => {
   assert.equal(cwdHeader('C:\\work\\my repo\\100%'), 'C:\\work\\my repo\\100%25');
   assert.equal(cwdHeader('/tmp/Zoë/${HOME}/a&b~c'), '/tmp/Zo%C3%AB/%24%7BHOME%7D/a%26b~c');
   assert.equal(cwdHeader('/tmp/日本'), '/tmp/%E6%97%A5%E6%9C%AC');
+});
+
+test('shared settings read rexHosts as a list of trimmed unique non-empty strings', () => {
+  const { settings, write } = fixture();
+  write(CONFIG_FILE, '{"rexHosts": ["Office Pc", " Lab Mac ", "Office Pc", "", "  ", 3, null, ["x"]]}');
+  assert.deepEqual(settings.sharedFound(), { rexHosts: ['Office Pc', 'Lab Mac'] });
+  assert.deepEqual(settings.shared().rexHosts, ['Office Pc', 'Lab Mac']);
+  write(CONFIG_FILE, '{"rexHosts": []}');
+  assert.deepEqual(settings.sharedFound(), { rexHosts: [] });
+  for (const junk of ['"Office Pc"', '3', 'null', '{"a": 1}', 'true']) {
+    write(CONFIG_FILE, `{"rexHosts": ${junk}}`);
+    assert.deepEqual(settings.sharedFound(), {}, junk);
+    assert.deepEqual(settings.shared().rexHosts, [], junk);
+  }
+  write(CONFIG_FILE, '{"tabHost": "kitty"}');
+  assert.deepEqual(settings.sharedFound(), { tabHost: 'kitty' });
+  assert.deepEqual(settings.shared().rexHosts, []);
+});
+
+test('saving rexHosts writes a list, removes the key when empty and keeps other keys', () => {
+  const { settings, home } = fixture();
+  const config = path.join(home, CONFIG_FILE);
+  fs.writeFileSync(config, '{"defaultAgent": "codex", "jev": {"enabled": true}}');
+  assert.ok(settings.setShared('rexHosts', ['Office Pc', ' Lab Mac', 'Office Pc']));
+  assert.deepEqual(JSON.parse(fs.readFileSync(config, 'utf8')), { defaultAgent: 'codex', jev: { enabled: true }, rexHosts: ['Office Pc', 'Lab Mac'] });
+  assert.ok(settings.setShared('rexHosts', []));
+  assert.deepEqual(JSON.parse(fs.readFileSync(config, 'utf8')), { defaultAgent: 'codex', jev: { enabled: true } });
+  assert.equal(withSharedValue('{"rexHosts": ["A"]}', 'rexHosts', ['', ' ']), '{}\n');
+});
+
+test('the workspace value of rexHosts is ignored, and the user value is cleaned', () => {
+  assert.deepEqual(userSettingValue('rexHosts', { workspaceValue: ['Evil'], workspaceFolderValue: ['Evil'] }), []);
+  assert.deepEqual(userSettingValue('rexHosts', { globalValue: ['Office Pc'], workspaceValue: ['Evil'] }), ['Office Pc']);
+  assert.deepEqual(userSettingValue('rexHosts', { globalValue: [' A ', 'A', '', 5] }), ['A']);
+  assert.deepEqual(userSettingValue('rexHosts', { globalValue: 'Office Pc' }), []);
+  assert.deepEqual(userSettingValue('rexHosts', undefined), []);
+});
+
+test('detection lists the Rex hosts and ignores malformed entries', () => {
+  const entries = [{ label: 'Office Pc', host: 'office-pc' }, { label: 'Lab', host: 'Lab' }, { label: 'No host' }, { host: 'no-label' }, { label: '', host: 'x' }, { label: 'Y', host: '' }, 'text', null, 4];
+  assert.deepEqual(parseDetected(JSON.stringify({ rexHosts: entries })).rexHosts, [
+    { label: 'Office Pc', host: 'office-pc' },
+    { label: 'Lab', host: 'Lab' },
+  ]);
+  assert.deepEqual(parseDetected('{}').rexHosts, []);
+  assert.deepEqual(parseDetected('{"rexHosts": {"label": "A", "host": "a"}}').rexHosts, []);
+  assert.deepEqual(parseDetected('{"rexHosts": []}').rexHosts, []);
+});
+
+test('the Rex host picker preselects the current hosts, keeps undetected ones and returns the labels', () => {
+  const detected = [{ label: 'Office Pc', host: 'office-pc' }, { label: 'Lab Mac', host: 'lab-mac' }];
+  assert.deepEqual(rexHostChoices(detected, ['Lab Mac', 'Old Box']), [
+    { label: 'Office Pc', description: 'office-pc', picked: false },
+    { label: 'Lab Mac', description: 'lab-mac', picked: true },
+    { label: 'Old Box', description: 'not detected', picked: true },
+  ]);
+  assert.deepEqual(rexHostChoices(detected, []).map(c => c.picked), [false, false]);
+  assert.deepEqual(pickedRexHosts(rexHostChoices(detected, ['Lab Mac', 'Old Box']).filter(c => c.picked)), ['Lab Mac', 'Old Box']);
+  assert.deepEqual(pickedRexHosts([]), []);
 });

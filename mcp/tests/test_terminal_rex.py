@@ -250,6 +250,16 @@ class ParseTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             rex.rex_new_args("t", "session:../../x", None, None, ["a"])
 
+    def test_a_server_label_goes_after_the_autostart_flag_as_one_argument(self) -> None:
+        self.assertEqual(rex.rex_args(["ls"]), ["--autostart=false", "ls"])
+        self.assertEqual(rex.rex_args(["ls"], "Office Pc"), ["--autostart=false", "-S", "Office Pc", "ls"])
+
+    def test_a_tab_on_another_machine_runs_without_the_shell_none_option(self) -> None:
+        local = rex.rex_new_args("t", SESSION, "/w", None, ["a", "b c"])
+        remote = rex.rex_new_args("t", SESSION, "/w", None, ["a", "b c"], direct=False)
+        self.assertEqual(local[:6], ["window", "new", "t", "--shell", "none", "--json"])
+        self.assertEqual(remote, ["window", "new", "t", "--json", "-s", SESSION, "-c", "/w", "--", "a", "b c"])
+
     def test_the_program_is_looked_for_in_the_windows_install_folder_and_the_posix_bin_folders(self) -> None:
         self.assertEqual(rex.rex_locations("win32", {"LOCALAPPDATA": "C:\\L"}, "C:\\U"), ["C:\\L\\Superlogical\\Rex\\rex.com"])
         self.assertEqual(rex.rex_locations("win32", {}, "C:\\U"), [])

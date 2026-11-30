@@ -79,6 +79,76 @@ class SharedSettingsTest : SettingsFixture("cst-shared") {
     }
 
     @Test
+    fun `rexHosts is empty when absent, not an array or broken, and reads trimmed unique strings`() {
+        assertEquals(emptyList<String>(), settings.shared().rexHosts)
+        write(CONFIG_FILE, """{"defaultAgent": "codex"}""")
+        assertEquals(emptyList<String>(), settings.shared().rexHosts)
+        write(CONFIG_FILE, """{"rexHosts": ["Office Pc"]}""")
+        assertEquals(listOf("Office Pc"), settings.shared().rexHosts)
+        write(CONFIG_FILE, """{"rexHosts": ["Office Pc", " Lab Pc ", "", "  ", 3, null, true, ["x"], {"a": 1}, "Office Pc"]}""")
+        assertEquals(listOf("Office Pc", "Lab Pc"), settings.shared().rexHosts)
+        write(CONFIG_FILE, """{"rexHosts": []}""")
+        assertEquals(emptyList<String>(), settings.shared().rexHosts)
+        for (junk in listOf("\"Office Pc\"", "\"\"", "3", "true", "null", "{\"Office Pc\": true}")) {
+            write(CONFIG_FILE, """{"rexHosts": $junk}""")
+            assertEquals(junk, emptyList<String>(), settings.shared().rexHosts)
+        }
+        write(CONFIG_FILE, "broken")
+        assertEquals(emptyList<String>(), settings.shared().rexHosts)
+    }
+
+    @Test
+    fun `saving rexHosts writes an array, keeps other keys and an empty list removes the key`() {
+        Files.writeString(config, """{"defaultAgent": "codex", "tabRouting": "fixed"}""")
+        assertTrue(settings.setRexHosts(listOf("Office Pc", " Lab Pc ", "Office Pc", "")))
+        assertEquals(
+            JsonParser.parseString("""{"defaultAgent": "codex", "tabRouting": "fixed", "rexHosts": ["Office Pc", "Lab Pc"]}"""),
+            saved(),
+        )
+        assertEquals(listOf("Office Pc", "Lab Pc"), settings.shared().rexHosts)
+        assertTrue(settings.setRexHosts(listOf("Lab Pc")))
+        assertEquals(JsonParser.parseString("""{"defaultAgent": "codex", "tabRouting": "fixed", "rexHosts": ["Lab Pc"]}"""), saved())
+        assertTrue(settings.setRexHosts(emptyList()))
+        assertEquals(JsonParser.parseString("""{"defaultAgent": "codex", "tabRouting": "fixed"}"""), saved())
+        assertEquals(emptyList<String>(), settings.shared().rexHosts)
+    }
+
+    @Test
+    fun `saving rexHosts creates the config when it is missing`() {
+        assertTrue(settings.setRexHosts(listOf("Office Pc")))
+        assertEquals(JsonParser.parseString("""{"rexHosts": ["Office Pc"]}"""), saved())
+    }
+
+    @Test
+    fun `saving rexHosts leaves a broken config alone`() {
+        Files.writeString(config, "{broken")
+        assertFalse(settings.setRexHosts(listOf("Office Pc")))
+        assertEquals("{broken", Files.readString(config))
+        assertEquals(1, warnings.size)
+    }
+
+    @Test
+    fun `detection lists the Rex hosts and skips malformed entries`() {
+        assertEquals(emptyList<DetectedRexHost>(), settings.detected().rexHosts)
+        write(DETECTED_FILE, """{"terminals": [{"id": "kitty"}]}""")
+        assertEquals(emptyList<DetectedRexHost>(), settings.detected().rexHosts)
+        write(
+            DETECTED_FILE,
+            """{"rexHosts": [{"label": "Office Pc", "host": "office-pc"}, {"label": " Lab Pc ", "host": " lab-pc "},
+              {"label": "No host"}, {"host": "no-label"}, {"label": " ", "host": "blank-label"}, {"label": "Blank host", "host": ""},
+              {"label": 3, "host": "number-label"}, "office-pc", 7]}""",
+        )
+        assertEquals(
+            listOf(DetectedRexHost("Office Pc", "office-pc"), DetectedRexHost("Lab Pc", "lab-pc")),
+            settings.detected().rexHosts,
+        )
+        write(DETECTED_FILE, """{"rexHosts": "none"}""")
+        assertEquals(emptyList<DetectedRexHost>(), settings.detected().rexHosts)
+        write(DETECTED_FILE, """{"rexHosts": []}""")
+        assertEquals(Detected(), settings.detected())
+    }
+
+    @Test
     fun `saving a shared setting keeps unknown keys`() {
         assertTrue(settings.setTabRouting(TabRouting.CALLER))
         assertEquals("caller", saved().get("tabRouting").asString)

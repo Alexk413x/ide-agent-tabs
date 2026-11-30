@@ -3,7 +3,7 @@ from __future__ import annotations
 import os
 import sys
 from collections.abc import Mapping, Sequence
-from typing import Any, Callable, NamedTuple
+from typing import Any, Callable, NamedTuple, cast
 
 from .detection import DRIVER_ERRORS, unavailable_reason
 from .editor_clis import path_var_of
@@ -16,11 +16,12 @@ from .liveness import pid_alive
 from .net.policy import load_network_config
 from .net.wsl import DISTRO_ENV, interop_enabled, is_wsl
 from .processes import platform_name
-from .profiles import CONFIG_FILE, resolve_settings
+from .profiles import CONFIG_FILE, resolve_settings, rex_host_name
 from .registry import ENDPOINTS_DIR, Skip, parse_endpoint
 from .routing import ChoiceError, choose_terminal
 from .terminals import default_terminal_name, terminal_platform
 from .terminals.driver import TerminalContext, TerminalDriver
+from .terminals.rex import RexHost, rex
 from .wsl_editors import REMOTE_KIND
 
 USAGE = "setup [--json]"
@@ -29,11 +30,17 @@ WINDOWS_SIDE_NOTE = (
     "network and hub commands belong on the Windows side; run them there, or from WSL with powershell.exe and the Windows launcher"
 )
 WSL_LINK_NOTE = "run `agent-tabs net wsl status` for the link"
+NO_REX = "Rex is not installed"
+NOT_FOUND = "listed, not found by rex hosts"
 REMOTE_NOTE = "starts as a Remote-WSL window"
 PLAIN_VSCODE_WSL_NOTE = "opens a Remote-WSL window only when its Remote-WSL extension is installed"
 PROJECTS_NOTE = "run `agent-tabs list-ides` for each IDE's open folders"
 
 Report = dict[str, Any]
+
+
+def _rex_not_installed(_ctx: TerminalContext) -> list[RexHost] | None:
+    return None
 
 
 class SetupDeps(NamedTuple):
@@ -46,6 +53,7 @@ class SetupDeps(NamedTuple):
     wsl: bool
     interop: Callable[[], bool] = interop_enabled
     is_alive: Callable[[int], bool] = pid_alive
+    rex_hosts: Callable[[TerminalContext], list[RexHost] | None] = _rex_not_installed
 
 
 def system_deps(env: Mapping[str, str]) -> SetupDeps:
@@ -62,6 +70,7 @@ def system_deps(env: Mapping[str, str]) -> SetupDeps:
         drivers=TERMINAL_DRIVERS,
         discover=SystemIdes(platform, env).discover,
         wsl=is_wsl(env, platform),
+        rex_hosts=rex.hosts,
     )
 
 
@@ -156,6 +165,24 @@ def _ides(deps: SetupDeps) -> tuple[Report, set[str]]:
     return found, {install.key for install in installs}
 
 
+def _rex_hosts(deps: SetupDeps, ctx: TerminalContext, listed: Sequence[str]) -> Report:
+    try:
+        detected = deps.rex_hosts(ctx)
+    except DRIVER_ERRORS:
+        detected = []
+    if detected is None:
+        return {"installed": False, "hosts": []}
+    names = {rex_host_name(label) for label in listed}
+    hosts = [{"label": h.label, "host": h.host, "listed": h.host in names, "found": True} for h in detected]
+    seen = {h.host for h in detected}
+    hosts += [
+        {"label": label, "host": rex_host_name(label), "listed": True, "found": False}
+        for label in listed
+        if rex_host_name(label) not in seen
+    ]
+    return {"installed": True, "hosts": hosts}
+
+
 def _read_config(home: str) -> str | None:
     try:
         return read_text_if_exists(os.path.join(home, CONFIG_FILE))
@@ -185,12 +212,15 @@ def build_report(deps: SetupDeps) -> Report:
         "terminals": rows,
         "open": _open_choice(rows, default, terminal.preferred_terminal, terminal.start_ide, installed),
         "ides": ides,
+        "rexHosts": _rex_hosts(deps, ctx, terminal.rex_hosts),
         "settings": {
             "terminal": terminal.preferred_terminal,
             "startIde": terminal.start_ide,
             "windowsTerminalProfile": terminal.windows_terminal_profile,
             "tabHost": terminal.tab_host,
             "tabRouting": terminal.tab_routing,
+            "rexHosts": list(terminal.rex_hosts),
+            "rexInbox": terminal.rex_inbox,
             "terminalWindow": terminal.terminal_window,
             "warnings": settings.warnings,
         },
@@ -204,6 +234,10 @@ def _table(rows: list[tuple[str, ...]], indent: str = "  ") -> list[str]:
 
 
 def _shown(value: object) -> str:
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, list):
+        return ", ".join(cast("list[str]", value)) or "unset"
     return "unset" if value is None else str(value)
 
 
@@ -247,6 +281,15 @@ def _ide_lines(found: Report) -> list[str]:
     return lines
 
 
+def _rex_host_lines(found: Report) -> list[str]:
+    if not found["installed"]:
+        return [f"  {NO_REX}"]
+    if not found["hosts"]:
+        return ["  none found"]
+    state = {(True, True): "listed", (False, True): "not listed", (True, False): NOT_FOUND}
+    return _table([(h["label"], h["host"], state[(h["listed"], h["found"])]) for h in found["hosts"]])
+
+
 def render_text(report: Report) -> str:
     env = report["environment"]
     lines = ["Environment"]
@@ -258,12 +301,13 @@ def render_text(report: Report) -> str:
     lines += ["", "Terminals", *_terminal_lines(report["terminals"])]
     lines += ["", "An open_tab with no ide, when no IDE has the project", *_open_lines(report["open"])]
     lines += ["", "IDEs", *_ide_lines(report["ides"])]
+    lines += ["", "Rex hosts", *_rex_host_lines(report["rexHosts"])]
     settings = report["settings"]
     lines += ["", "Settings (config.json)"]
     lines += _table(
         [
             (key, _shown(settings[key]))
-            for key in ("terminal", "startIde", "windowsTerminalProfile", "tabHost", "tabRouting", "terminalWindow")
+            for key in ("terminal", "startIde", "windowsTerminalProfile", "tabHost", "tabRouting", "rexHosts", "rexInbox", "terminalWindow")
         ]
     )
     lines += [f"  warning: {w}" for w in settings["warnings"]]

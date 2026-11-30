@@ -5,11 +5,11 @@ from typing import Any
 
 from .agent_config import HookTarget, copilot_hooks, is_our_handler
 from .home import HOME_ENV
-from .profiles import AGENT_ENV, TAB_ID_ENV, ConfigError
+from .profiles import AGENT_ENV, CWD_ENV, TAB_ID_ENV, ConfigError
 
 
-def server_entry(argv: Sequence[str], home: str) -> dict[str, Any]:
-    env = {name: f"${{{name}}}" for name in (TAB_ID_ENV, AGENT_ENV)}
+def server_entry(argv: Sequence[str], home: str, bridge: bool = False) -> dict[str, Any]:
+    env = {name: f"${{{name}}}" for name in (TAB_ID_ENV, AGENT_ENV, *((CWD_ENV,) if bridge else ()))}
     return {"type": "local", "command": argv[0], "args": list(argv[1:]), "env": {**env, HOME_ENV: home}, "tools": ["*"]}
 
 

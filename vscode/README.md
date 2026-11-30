@@ -103,11 +103,14 @@ workspace's default agent is never written to `~/.ide-agent-tabs/config.json`; o
 | `ideAgentTabs.preferredTerminal` | `terminal` | `auto` or a terminal id, such as `windows-terminal` or `wezterm` | `auto` |
 | `ideAgentTabs.windowsShell` | `shell` | `auto` or the path to a PowerShell executable. Windows only. | `auto` |
 | `ideAgentTabs.terminalWindow` | `terminalWindow` | `last` (use my last window), `dedicated` (a dedicated Agent Tabs window) | `last` |
+| `ideAgentTabs.rexHosts` | `rexHosts` | A list of Rex host labels, as `rex hosts` lists them, that Agent Tabs may use to open, list and close agent tabs on another machine through Rex. Pass the lowercase label with dashes as host, such as `office-pc` for `Office Pc`. An empty list turns this off. | `[]` |
 
 The terminal and shell settings are text settings, because VS Code fixes a dropdown's choices in
 `package.json`. Each has a **Choose…** link, and a command (**Agent Tabs: Choose Preferred Terminal…**,
 **Agent Tabs: Choose Windows Shell…**) that lists the options in `~/.ide-agent-tabs/detected.json`, plus
-**Automatic** and, for the shell, **Custom path…**.
+**Automatic** and, for the shell, **Custom path…**. The Rex hosts setting is a list. Its **Choose…** link and
+the command **Agent Tabs: Choose Rex Hosts…** show the hosts Rex reports in `detected.json` as a multi-select
+list. When Rex reports no other hosts, type the labels into the setting.
 
 The extension has no setting for `launchVia`. It stays a key in `~/.ide-agent-tabs/config.json`, and the
 extension reads an existing value and never writes it. When it is `ori`, the status bar tooltip and the

@@ -3,7 +3,7 @@
   "displayName": "Agent Tabs",
   "icon": "resources/icon.png",
   "description": "Open Claude Code, Codex, Antigravity CLI, Copilot CLI and other agent CLIs in editor tabs, from a button or from another agent.",
-  "version": "0.1.40",
+  "version": "0.1.41",
   "publisher": "alexk413x",
   "license": "LicenseRef-No-Resale-1.0",
   "repository": {
@@ -297,6 +297,18 @@
             ],
             "description": "Whether terminal tabs join your last window or a window kept for Agent Tabs.",
             "order": 3
+          },
+          "ideAgentTabs.rexHosts": {
+            "type": "array",
+            "scope": "machine",
+            "default": [],
+            "items": {
+              "type": "string",
+              "minLength": 1
+            },
+            "uniqueItems": true,
+            "markdownDescription": "Rex hosts. Rex host labels, as \"rex hosts\" lists them, that Agent Tabs may use to open, list and close agent tabs on another machine. Pass the lowercase label with dashes as host, such as office-pc for Office Pc. Empty turns this off. [Choose…](command:ideAgentTabs.chooseRexHosts)",
+            "order": 4
           }
         }
       }
@@ -532,6 +544,11 @@
       {
         "command": "ideAgentTabs.chooseWindowsShell",
         "title": "Choose Windows Shell…",
+        "category": "Agent Tabs"
+      },
+      {
+        "command": "ideAgentTabs.chooseRexHosts",
+        "title": "Choose Rex Hosts…",
         "category": "Agent Tabs"
       },
       {

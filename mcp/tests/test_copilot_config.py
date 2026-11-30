@@ -116,7 +116,7 @@ class CopilotReleaseSetup(unittest.TestCase):
         self.assertEqual(report["errors"], [])
         entry = read_json(s.file("copilot"))["mcpServers"]["ide-agent-tabs"]
         self.assertEqual(entry["env"]["IDE_AGENT_TABS_HOME"], home)
-        self.assertTrue(os.path.isfile(entry["args"][-1]))
+        self.assertTrue(os.path.isfile(next(arg for arg in entry["args"] if arg.endswith(".py"))))
         hook = read_json(s.hooks("copilot"))["hooks"]["sessionStart"][0]
         # Match Copilot's hook-specific env override even when the caller uses a different data folder.
         hook_env = {**env, "IDE_AGENT_TABS_HOME": os.path.join(root, "wrong home"), **hook["env"], "IDE_AGENT_TABS_ID": "release-tab"}

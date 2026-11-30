@@ -13,6 +13,7 @@ import {
   readSharedSettings,
   SHARED_DEFAULTS,
   SharedSettings,
+  SharedValue,
   SyncedSetting,
   withSharedValue,
 } from './sharedSettings';
@@ -119,7 +120,7 @@ export class AgentSettings {
     }
   }
 
-  setShared(key: SyncedSetting, value: string | boolean): boolean {
+  setShared(key: SyncedSetting, value: SharedValue): boolean {
     try {
       this.rewriteConfig(existing => withSharedValue(existing, key, value));
       return true;
@@ -154,7 +155,7 @@ export class AgentSettings {
       const failure = `Ignoring ${file}: ${(e as Error).message}`;
       if (!isMissing(e) && failure !== this.detectedFailure) this.warn(failure);
       this.detectedFailure = failure;
-      return { terminals: [], shells: [], ori: null };
+      return { terminals: [], shells: [], ori: null, rexHosts: [] };
     }
   }
 

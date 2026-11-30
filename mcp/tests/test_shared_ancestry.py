@@ -5,7 +5,10 @@ import subprocess
 import sys
 import time
 import unittest
+from typing import Any
+from unittest import mock
 
+from ide_agent_tabs.shared import ancestry
 from ide_agent_tabs.shared.ancestry import (
     ProcessInfo,
     find_agent,
@@ -65,6 +68,60 @@ class ParseTest(unittest.TestCase):
         expected = time.mktime(time.strptime("Thu Oct 8 10:00:00 2026", "%a %b %d %H:%M:%S %Y")) * 1000
         self.assertEqual(parsed[501].start_ms, expected)
         self.assertEqual(parsed[600].start_ms - parsed[501].start_ms, 1000)
+
+
+class FakeKernel32:
+    CREATED = 134_405_000_004_944_169
+
+    def __init__(self, exit_code: int | None, opens: bool = True) -> None:
+        self.exit_code = exit_code
+        self.opens = opens
+        self.closed: list[int] = []
+
+    def OpenProcess(self, _access: int, _inherit: bool, _pid: int) -> int:
+        return 7 if self.opens else 0
+
+    def GetExitCodeProcess(self, _handle: int, code: Any) -> int:
+        if self.exit_code is None:
+            return 0
+        getattr(code, "_obj").value = self.exit_code  # noqa: B009
+        return 1
+
+    def GetProcessTimes(self, _handle: int, created: Any, *_rest: Any) -> int:
+        getattr(created, "_obj").dwHighDateTime = self.CREATED >> 32  # noqa: B009
+        getattr(created, "_obj").dwLowDateTime = self.CREATED & 0xFFFFFFFF  # noqa: B009
+        return 1
+
+    def CloseHandle(self, handle: int) -> int:
+        self.closed.append(handle)
+        return 1
+
+
+class WindowsStartTest(unittest.TestCase):
+    def read(self, fake: FakeKernel32) -> int | None:
+        with mock.patch.object(ancestry.sys, "platform", "win32"), mock.patch.object(ancestry, "kernel32", return_value=fake):
+            result = ancestry._windows_start_raw(4242)
+        return result
+
+    def test_a_process_that_is_still_active_has_its_creation_time(self) -> None:
+        fake = FakeKernel32(259)
+        self.assertEqual(self.read(fake), FakeKernel32.CREATED)
+        self.assertEqual(fake.closed, [7])
+
+    def test_a_process_that_has_exited_but_stays_open_has_no_start(self) -> None:
+        for code in (0, 1, 3221225786):
+            with self.subTest(code=code):
+                fake = FakeKernel32(code)
+                self.assertIsNone(self.read(fake))
+                self.assertEqual(fake.closed, [7])
+
+    def test_a_process_whose_exit_code_cannot_be_read_has_no_start(self) -> None:
+        fake = FakeKernel32(None)
+        self.assertIsNone(self.read(fake))
+        self.assertEqual(fake.closed, [7])
+
+    def test_a_process_that_cannot_be_opened_has_no_start(self) -> None:
+        self.assertIsNone(self.read(FakeKernel32(259, opens=False)))
 
 
 class RealProcessTest(unittest.TestCase):

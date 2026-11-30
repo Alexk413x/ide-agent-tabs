@@ -62,7 +62,9 @@ After updating the plugin folder, rerun `sync-ides --register copilot` from that
 Copilot CLI. Registration is idempotent and updates legacy Agent Tabs hook commands without removing
 unrelated handlers. Stable server paths select the refreshed build.
 
-Registered standalone Copilot CLI sessions use stdio and do not require Claude's shared server.
+A Copilot CLI session registered outside a tab runs the stdio bridge to the shared server (`sharedTransport`
+not `"http"`), or its own stdio server (`"http"`), as `sync-ides --register copilot` writes. With the bridge
+entry, a session that finds no shared server runs the stdio server inside the bridge process.
 Agent Tabs can connect a Copilot tab to its shared server when the recorded port, generated
 configuration, registered hooks, and server health agree. The tab uses a stdio bridge to the shared
 server (`~/.ide-agent-tabs/mcp/copilot-bridge.json`) when `sharedTransport` in `config.json` is not

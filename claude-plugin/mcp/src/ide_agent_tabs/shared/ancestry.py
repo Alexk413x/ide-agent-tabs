@@ -17,6 +17,7 @@ _SKIPPED = re.compile(
 )
 _TH32CS_SNAPPROCESS = 0x00000002
 _PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+_STILL_ACTIVE = 259
 _MAX_PATH = 260
 
 
@@ -107,6 +108,7 @@ def kernel32() -> Any:
         "LocalFree": (pointer, (pointer,)),
         "OpenProcess": (handle, (dword, boolean, dword)),
         "GetProcessTimes": (boolean, (handle, *times)),
+        "GetExitCodeProcess": (boolean, (handle, count)),
         "CreateToolhelp32Snapshot": (handle, (dword, dword)),
         "Process32FirstW": (boolean, (handle, entry)),
         "Process32NextW": (boolean, (handle, entry)),
@@ -237,6 +239,11 @@ def _windows_start_raw(pid: int) -> int | None:
     if not handle:
         return None
     try:
+        # The process object of an exited process stays openable while any handle to it is open. A process that really
+        # exits with code 259 still reads as alive, which GetExitCodeProcess cannot tell apart.
+        code = wintypes.DWORD()
+        if not k32.GetExitCodeProcess(handle, ctypes.byref(code)) or code.value != _STILL_ACTIVE:
+            return None
         times = [wintypes.FILETIME() for _ in range(4)]
         if not k32.GetProcessTimes(handle, *(ctypes.byref(t) for t in times)):
             return None
