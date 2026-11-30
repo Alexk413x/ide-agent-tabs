@@ -331,6 +331,13 @@ class RexInbox:
         label = self._label(sender_id, sender_name)
         if label is None:
             return
+        # The reply folder is made here, on the one polling thread: several workers that restrict the same new folder
+        # at once fail on Windows, and that request then gets no reply.
+        try:
+            ensure_private_dir(Path(self._folder(OUT, sender_id)))
+        except (OSError, PrivateFileError) as error:
+            self._complain(f"cannot make the reply folder: {error}")
+            return
         executor = self._executor or ThreadPoolExecutor(max_workers=MAX_IN_FLIGHT, thread_name_prefix="rex-inbox")
         self._executor = executor
         future = executor.submit(self._answer, sender_id, request)
@@ -364,7 +371,6 @@ class RexInbox:
         except rexlink.RexLinkError:
             text = rexlink.encode_reply(wire.refused_reply(request_id))
         try:
-            ensure_private_dir(Path(self._folder(OUT, sender_id)))
             write_atomically(self._folder(OUT, sender_id, f"{request_id}.json"), text)
         except OSError as error:
             self._complain(f"cannot write a reply: {error}")
