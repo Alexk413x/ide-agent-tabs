@@ -445,7 +445,7 @@ class JoinUpdaterTest(unittest.TestCase):
     def test_the_default_background_does_not_block_the_caller(self) -> None:
         started, release, done = threading.Event(), threading.Event(), threading.Event()
         joined = Joined(self)
-        joined.updater.background = selfupdate._in_thread  # pyright: ignore[reportPrivateUsage]
+        joined.updater.background = selfupdate.spawn_thread
 
         def slow(argv: list[str], **kwargs: Any) -> Completed:
             started.set()

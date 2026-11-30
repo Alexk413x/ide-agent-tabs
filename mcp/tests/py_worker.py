@@ -193,9 +193,6 @@ def open_store(args: dict[str, Any]) -> None:
     done({"version": d.one("PRAGMA user_version")[0]})  # type: ignore[index]
 
 
-MODES["open"] = open_store
-
-
 @mode
 def shared(args: dict[str, Any]) -> None:
     home = args["home"]

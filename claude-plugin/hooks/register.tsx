@@ -1112,7 +1112,7 @@ const whoOf = (agent: AgentTabsPick) => ({ ...(agent.id !== null ? { session: ag
 async function refreshHosts($: EngineInterface, me: AgentTabsSelf) {
   const rows = await sessions($, me.server)
   const listed = paneHosts(await readListing($).catch(quiet($, 'ListAgents', undefined)), rows, await $.clock.now())
-  const agents = paneRows(listed).map(r => ({ ...(r.id !== null ? { session: r.id } : {}), names: r.names.slice(0, 8) }))
+  const agents = paneRows(listed).map(whoOf)
   const counted = agents.length ? ((await callModTimed($, me.server, { op: 'counts', agents }).catch(quiet($, 'counts', undefined))) as { counts?: (number | null)[] } | undefined) : undefined
   let at = 0
   const hosts = listed.map(h => ({ ...h, folders: h.folders.map(f => ({ ...f, rows: f.rows.map(r => ({ ...r, messages: counted?.counts?.[at++] ?? null })) })) }))
@@ -1516,17 +1516,11 @@ type PaneKit = {
 
 function paneEmpty(kit: PaneKit, text: string, width: number, italic = false) {
   const { Text } = kit
-  return centered(text, width).map((c, i) =>
-    italic ? (
-      <Text key={`empty-${i}`} dimColor italic>
-        {`${' '.repeat(c.indent)}${c.text}`}
-      </Text>
-    ) : (
-      <Text key={`empty-${i}`} dimColor>
-        {`${' '.repeat(c.indent)}${c.text}`}
-      </Text>
-    ),
-  )
+  return centered(text, width).map((c, i) => (
+    <Text key={`empty-${i}`} dimColor {...(italic ? { italic: true } : {})}>
+      {`${' '.repeat(c.indent)}${c.text}`}
+    </Text>
+  ))
 }
 
 function paneWaiting(kit: PaneKit, text: string, width: number) {
@@ -1572,13 +1566,9 @@ function agentRow($: EngineInterface, kit: PaneKit, r: AgentTabsPaneRow, counted
     <Box key={`row-${r.key}`} flexDirection="column" marginTop={1}>
       <Box flexDirection="row" paddingLeft={4}>
         {mark}
-        {r.messages ? (
-          <Text bold>{countText(r).padStart(counted)} </Text>
-        ) : (
-          <Text bold dimColor>
-            {countText(r).padStart(counted)}{' '}
-          </Text>
-        )}
+        <Text bold {...(r.messages ? {} : { dimColor: true })}>
+          {countText(r).padStart(counted)}{' '}
+        </Text>
         <Text color={glyph.color}>{glyph.glyph} </Text>
         {nameColor(r) !== undefined ? (
           <Text color={nameColor(r)} hover={{ underline: true }}>
@@ -2088,7 +2078,7 @@ export const register: Register = on => {
       case 'session': {
         const { value: hosts = [] } = await $.state.get(paneHostsRef)
         const r = paneRows(hosts).find(one => one.key === act.key)
-        if (r) await goTo($, { view: 'messages', agent: { key: r.key, name: r.name, id: r.id, names: r.names }, message: null })
+        if (r) await goTo($, { view: 'messages', agent: rowPick(r), message: null })
         break
       }
       case 'reply': {

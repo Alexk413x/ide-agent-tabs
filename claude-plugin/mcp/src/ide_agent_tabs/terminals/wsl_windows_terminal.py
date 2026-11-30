@@ -4,18 +4,16 @@ import os
 import re
 from collections.abc import Callable, Mapping
 
-from ..clock import now_ms
-from ..files import discard_file, write_new_private_file
+from ..files import write_new_private_file
 from ..installed import exists, find_on_path
 from ..net.wsl import DISTRO_ENV, Paths, interop_enabled, is_wsl, windows_profile
 from ..processes import terminal_environment
 from ..spec import LaunchSpec, check_posix_env_names, posix_spec
-from .driver import OpenOptions, TerminalContext, TerminalDriver, TerminalTab, caps
+from .driver import OpenOptions, TerminalContext, TerminalDriver, TerminalTab, caps, discard_on_error, new_tab
 from .processes import hang_up, pid_tabs_alive, start_detached
-from .shell import LoginShell, check_argv_paths, launcher_name, login_shell
+from .shell import LAUNCHER_WSL, LoginShell, check_argv_paths, launcher_name, login_shell, wsl_argv
 from .windows_terminal import WINDOWS_TERMINAL, WT_LAST_WINDOW, WT_SETTLE_MS, wt_title, wt_window
 
-LAUNCHER_WSL = "agent-launch.wsl"
 _DISTRO = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 _ALIAS = "\\AppData\\Local\\Microsoft\\WindowsApps\\wt.exe"
 _LABEL = "Windows Terminal from WSL"
@@ -42,25 +40,7 @@ def wsl_args(
     check_argv_paths(_LABEL, [clean_title], _QUOTED)
     chosen = [] if profile is None else ["-p", profile]
     check_argv_paths(_LABEL, chosen, _NO_SPACE)
-    return [
-        "-w",
-        window,
-        "new-tab",
-        "--title",
-        clean_title,
-        *chosen,
-        "wsl.exe",
-        "-d",
-        distro,
-        "--cd",
-        "~",
-        "-e",
-        "/bin/sh",
-        wrapper,
-        shell.path,
-        launcher,
-        spec,
-    ]
+    return ["-w", window, "new-tab", "--title", clean_title, *chosen, *wsl_argv(distro, wrapper, shell.path, launcher, spec)]
 
 
 class WslWindowsTerminal(TerminalDriver):
@@ -95,9 +75,7 @@ class WslWindowsTerminal(TerminalDriver):
         distro = ctx.env.get(DISTRO_ENV, "")
         return self._wsl(ctx.env) and self._interop() and _DISTRO.fullmatch(distro) is not None and self._find(ctx) is not None
 
-    def unavailable_reason(self, ctx: TerminalContext) -> str | None:
-        if self.available(ctx):
-            return None
+    def missing(self, ctx: TerminalContext) -> str:
         if not self._wsl(ctx.env):
             return "Windows Terminal from WSL runs only inside WSL"
         if not self._interop():
@@ -130,19 +108,9 @@ class WslWindowsTerminal(TerminalDriver):
             spec_file,
         )
         write_new_private_file(spec_file, posix_spec(spec.with_pid_file(pid_file)))
-        try:
+        with discard_on_error(spec_file):
             start_detached(wt, args, terminal_environment(ctx.env), WT_SETTLE_MS, os.path.dirname(wt))
-        except BaseException:
-            discard_file(spec_file)
-            raise
-        tab: TerminalTab = {
-            "id": spec.id,
-            "terminal": WINDOWS_TERMINAL,
-            "agent": spec.agent,
-            "path": spec.cwd,
-            "createdAt": now_ms(),
-            "pidFile": pid_file,
-        }
+        tab = new_tab(WINDOWS_TERMINAL, spec, pidFile=pid_file)
         if window != WT_LAST_WINDOW:
             tab["window"] = window
         return tab

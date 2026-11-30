@@ -19,16 +19,17 @@ from net_support import (
     HAS_OPENSSL,
     LOOPBACK,
     FakeIngress,
+    HomesCase,
     RunningListener,
     create_home,
     device_of,
     forget_peer,
-    free_port,
     make_root,
     reset_peers,
     trust_peer,
-    wait_until,
 )
+from shared_support import free_port
+from support import wait_until
 
 INVENTORY = {"id": "r-1", "op": "inventory", "body": {}}
 
@@ -50,16 +51,7 @@ def read_or_none(sock: ssl.SSLSocket) -> bytes | None:
 
 
 @unittest.skipUnless(HAS_OPENSSL and tls.runtime_problem() is None, "needs an openssl and a TLS 1.3 Python")
-class ListenerTest(unittest.TestCase):
-    a: str
-    b: str
-    c: str
-
-    @classmethod
-    def setUpClass(cls) -> None:
-        root = make_root(cls)
-        cls.a, cls.b, cls.c = (create_home(root, name) for name in ("a", "b", "c"))
-
+class ListenerTest(HomesCase):
     def setUp(self) -> None:
         for home in (self.a, self.b, self.c):
             reset_peers(home)

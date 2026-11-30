@@ -5,7 +5,7 @@ import os
 import re
 
 from .clock import now_ms, parse_iso
-from .files import discard_file, mtime_ms, read_text_if_exists
+from .files import discard_file, list_dir, mtime_ms, read_text_if_exists
 from .jev.ledger import trim_ledger
 from .jsjson import parse
 from .profiles import CLAUDE_TAB_SETTINGS_FILE
@@ -40,11 +40,7 @@ def _settled_ms(text: str | None, file: str) -> float | None:
 
 def prune_handoffs(home: str, now: float) -> None:
     folder = os.path.join(home, HANDOFFS_DIR)
-    try:
-        names = os.listdir(folder)
-    except OSError:
-        return
-    found = [m for n in names if (m := _HANDOFF_FILE.fullmatch(n)) is not None]
+    found = [m for n in list_dir(folder) if (m := _HANDOFF_FILE.fullmatch(n)) is not None]
     records = {m.group(1) for m in found if m.group(2) == "json"}
     for match in found:
         handoff_id, ext = match.groups()
@@ -67,11 +63,7 @@ def prune_handoffs(home: str, now: float) -> None:
 # days run from the last time a Claude session was live.
 def prune_tab_settings(home: str, now: float, claude_live: bool = False) -> None:
     folder = os.path.join(home, "mcp")
-    try:
-        names = os.listdir(folder)
-    except OSError:
-        return
-    for name in names:
+    for name in list_dir(folder):
         if _MERGED_SETTINGS.fullmatch(name) is None:
             continue
         file = os.path.join(folder, name)

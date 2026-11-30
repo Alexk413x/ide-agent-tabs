@@ -315,14 +315,6 @@ class GateTest(unittest.TestCase):
         self.assertFalse(netid.gate_state((), "a").allowed)
         self.assertFalse(netid.gate_state((), None).allowed)
 
-    def test_check_network_reads_through_the_given_function_and_fails_closed_on_errors(self) -> None:
-        self.assertTrue(netid.check_network(("a",), BIND, lambda _bind: "a").allowed)
-
-        def broken(_bind: str) -> str | None:
-            raise OSError("no tool")
-
-        self.assertFalse(netid.check_network(("a",), BIND, broken).allowed)
-
 
 if __name__ == "__main__":
     unittest.main()

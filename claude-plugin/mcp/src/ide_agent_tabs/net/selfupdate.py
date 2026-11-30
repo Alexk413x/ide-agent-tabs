@@ -6,7 +6,6 @@ import re
 import shutil
 import subprocess
 import sys
-import threading
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -19,6 +18,7 @@ from ..jsjson import parse
 from ..processes import child_flags, spawn_detached, terminal_environment
 from ..shared.state import PORT_OPTION_ENV, SERVER_LAUNCHER
 from ..version import compare_versions
+from .hubsync import spawn_thread
 from .ingress import net_dir
 from .private_files import check_private, ensure_private_dir, make_private_file
 
@@ -279,10 +279,6 @@ def attempt_allowed(home: str, peer_device_id: str, now_ms: int) -> bool:
         return False
 
 
-def _in_thread(job: Callable[[], None]) -> None:
-    threading.Thread(target=job, daemon=True).start()
-
-
 @dataclass
 class JoinUpdater:
     home: str
@@ -295,7 +291,7 @@ class JoinUpdater:
     runner: Runner = subprocess.run
     spawn: Callable[[str, Install, int | None], bool] = spawn_lan_start
     clock: Callable[[], int] = current_ms
-    background: Callable[[Callable[[], None]], object] = _in_thread
+    background: Callable[[Callable[[], None]], object] = spawn_thread
 
     def on_join(self, device_id: str, version: str | None) -> bool:
         if version is None or compare_versions(version, self.own_version) <= 0:

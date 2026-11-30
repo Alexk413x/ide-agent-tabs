@@ -108,17 +108,11 @@ section shows whether interop is on. Terminals, in the order the server tries th
 | `rex` | The Rex app running on Windows, and `rex` found by the server | Tabs; the wake line can be typed. See below. |
 
 - **Windows-side commands.** The network, hub and Tailscale commands (`net discoverable`, `net hub`,
-  `net tailscale`) belong on the Windows side. WSL sessions use the Windows host's hub through the WSL link,
-  and the distribution needs no network setup. To run one from WSL, call the Windows launcher through
-  `powershell.exe`, for example
+  `net tailscale`) belong on the Windows side, and the distribution needs no network setup. To run one from
+  WSL, call the Windows launcher through `powershell.exe`, for example
   `powershell.exe -NoProfile -Command "& '<Windows plugin folder>\mcp\launch\agent-tabs.ps1' net status"`.
   The Windows plugin folder is the plugin's install folder on the Windows side, usually under
-  `C:\Users\<you>\.claude\plugins\cache\`. Or ask the user to open a session on the Windows side. The
-  `network` skill has the steps.
-- **The WSL link.** Run `agent-tabs net wsl status` in WSL. A linked distribution prints
-  `wsl link: linked to the Windows host as wsl-<distribution>`. Any other line gives the reason. The link
-  needs the network on `lan` or `tailscale` on the Windows side, version 0.14.7 or later on both sides, the
-  distribution's own network `off`, and Windows interop.
+  `C:\Users\<you>\.claude\plugins\cache\`. The `network` skill has the steps and the WSL link checks.
 - **Windows Terminal.** The tab opens, lists and closes from the Linux side, but nothing can type into it.
   Set `"windowsTerminalProfile"` to a profile name or GUID with no space, `;` or `"`, or leave it unset for
   the default profile.

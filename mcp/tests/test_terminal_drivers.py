@@ -11,6 +11,7 @@ from unittest import mock
 from ide_agent_tabs.net.wsl import Paths
 from ide_agent_tabs.processes import RunResult, platform_name
 from ide_agent_tabs.spec import LaunchSpec, posix_spec, power_shell_spec
+from ide_agent_tabs.terminals import driver as driver_module
 from ide_agent_tabs.terminals import drivers_for, ghostty, kitty, processes, tmux, wezterm
 from ide_agent_tabs.terminals import windows_terminal as wt
 from ide_agent_tabs.terminals import wsl_windows_terminal as wsl_wt
@@ -420,7 +421,7 @@ class WslWindowsTerminalTest(unittest.TestCase):
         with (
             mock.patch.object(wsl_wt, "start_detached", fail),
             mock.patch.object(wsl_wt, "write_new_private_file", self.written),
-            mock.patch.object(wsl_wt, "discard_file", discarded.append),
+            mock.patch.object(driver_module, "discard_file", discarded.append),
             self.assertRaises(RuntimeError),
         ):
             wsl_driver().open(self.ctx(), SPEC, "t", OpenOptions("last"))

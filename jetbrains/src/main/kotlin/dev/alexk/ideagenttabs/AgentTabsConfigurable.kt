@@ -152,13 +152,14 @@ class AgentTabsConfigurable : BoundConfigurable("Agent Tabs") {
         comboBox(entries, textListCellRenderer { it?.let(label) })
             .bindItem({ current() }, { value -> if (value != null) change(value, current(), set) })
 
+    private fun Row.choiceBox(model: CollectionComboBoxModel<Choice>, current: () -> String, set: (String) -> Boolean): Cell<ComboBox<Choice>> =
+        comboBox(model, textListCellRenderer { it?.label })
+            .bindItem({ model.items.firstOrNull { it.value == current() } }, { choice -> if (choice != null) change(choice.value, current(), set) })
+
     private fun Panel.ideTabRows() {
         val hostModel = choiceModel(TAB_HOSTS, settings.shared().tabHost ?: AUTO, custom = false, first = NOT_SET, unlisted = "unknown")
         row("Tab host:") {
-            comboBox(hostModel, textListCellRenderer { it?.label })
-                .bindItem({ hostModel.items.firstOrNull { it.value == (settings.shared().tabHost ?: AUTO) } }, { choice ->
-                    if (choice != null) change(choice.value, settings.shared().tabHost ?: AUTO, settings::setTabHost)
-                })
+            choiceBox(hostModel, { settings.shared().tabHost ?: AUTO }, settings::setTabHost)
                 .comment("Where new agent tabs open when \"Open new tabs in\" is \"Always the tab host\".")
         }
         row("Open new tabs in:") {
@@ -174,10 +175,7 @@ class AgentTabsConfigurable : BoundConfigurable("Agent Tabs") {
     private fun Panel.terminalRows(detected: Detected) {
         val terminalModel = choiceModel(detected.terminals.map { Choice(it.id, it.name) }, settings.shared().terminal, custom = false)
         row("Preferred terminal:") {
-            comboBox(terminalModel, textListCellRenderer { it?.label })
-                .bindItem({ terminalModel.items.firstOrNull { it.value == settings.shared().terminal } }, { choice ->
-                    if (choice != null) change(choice.value, settings.shared().terminal, settings::setTerminal)
-                })
+            choiceBox(terminalModel, { settings.shared().terminal }, settings::setTerminal)
                 .comment("Terminal for agent tabs when no IDE is running or a terminal is asked for.")
         }
         if (SystemInfo.isWindows) shellRow(detected)
@@ -191,10 +189,7 @@ class AgentTabsConfigurable : BoundConfigurable("Agent Tabs") {
         val shellModel = choiceModel(detected.shells.map { Choice(it.path, it.label) }, settings.shared().shell, custom = true)
         row("Shell (Windows):") {
             var previous: Choice = shellModel.items.firstOrNull { it.value == settings.shared().shell } ?: AUTOMATIC
-            comboBox(shellModel, textListCellRenderer { it?.label })
-                .bindItem({ shellModel.items.firstOrNull { it.value == settings.shared().shell } }, { choice ->
-                    if (choice != null) change(choice.value, settings.shared().shell, settings::setShell)
-                })
+            choiceBox(shellModel, { settings.shared().shell }, settings::setShell)
                 .applyToComponent {
                     addActionListener {
                         val selected = shellModel.selected ?: return@addActionListener

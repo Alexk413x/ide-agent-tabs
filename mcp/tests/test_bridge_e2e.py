@@ -14,17 +14,11 @@ from ide_agent_tabs.shared import local
 from ide_agent_tabs.shared.server import SharedServer
 from shared_support import serve
 from store_host import StoreHost
-from support import ROOT, temp_home
+from support import ROOT, clean_env, temp_home
 from test_shared_local import pipe_home
 
 LAUNCHER = os.path.join(ROOT, "claude-plugin", "mcp", "launch", "bridge.py")
 TIMEOUT_S = 60.0
-
-
-def clean_env(home: str) -> dict[str, str]:
-    env = {k: v for k, v in os.environ.items() if not k.startswith(("IDE_AGENT_TABS", "CLAUDE_PLUGIN", "CLAUDE_CODE_MCP"))}
-    env["IDE_AGENT_TABS_HOME"] = home
-    return env
 
 
 class BridgeProcess:

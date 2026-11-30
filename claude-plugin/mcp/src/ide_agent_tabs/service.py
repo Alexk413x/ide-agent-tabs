@@ -22,6 +22,7 @@ from .ide_installs import IdeInstall, discover_ides, ide_launch_command, launch_
 from .installed import is_cmd_shim, is_installed
 from .jsjson import js_round, js_string, trim
 from .launch_plan import ORI_AGENTS, ORI_PREFIX, LaunchPlan, LaunchRequest, plan_launch
+from .mcp_tools import error_text
 from .net.wsl import Paths, is_wsl, windows_profile
 from .parallel import Task, run_all
 from .processes import spawn_detached
@@ -154,8 +155,22 @@ class Started(NamedTuple):
     why: str | None = None
 
 
-def error_text(e: BaseException) -> str:
-    return str(e) if e.args else type(e).__name__
+def _with_note(result: dict[str, Any], note: str) -> dict[str, Any]:
+    return {**result, "note": note if result.get("note") is None else f"{note} {result['note']}"}
+
+
+def _ide_errors(errors: Sequence[Mapping[str, str]]) -> str:
+    return f" IDE errors: {'; '.join(e['error'] for e in errors)}" if errors else ""
+
+
+def _launch(via: str, model: str | None, product: str, project: object = None) -> dict[str, Any]:
+    launch: dict[str, Any] = {"via": via}
+    if isinstance(project, str) and project != "":
+        launch["project"] = project
+    if model is not None:
+        launch["model"] = model
+    launch["product"] = product
+    return launch
 
 
 def projects_of(reply: Mapping[str, Any]) -> list[Project]:
@@ -515,8 +530,7 @@ class Service:
             if fixed is not None:
                 return fixed
             routed = self._route_in_order(request, endpoints, settings, wait, on_progress, start_ide)
-            note = f"tabHost {host} isn't available here, so the tab opened by the usual order."
-            return {**routed, "note": note if routed.get("note") is None else f"{note} {routed['note']}"}
+            return _with_note(routed, f"tabHost {host} isn't available here, so the tab opened by the usual order.")
         return self._route_in_order(request, endpoints, settings, wait, on_progress, start_ide)
 
     def _open_fixed(
@@ -567,8 +581,7 @@ class Service:
         default = default_terminal_name(terminal_platform(self.deps.platform, self.deps.env), available)
         terminal = choose_terminal(settings.terminal.preferred_terminal, default, available)
         if isinstance(terminal, ChoiceError):
-            detail = f" IDE errors: {'; '.join(e['error'] for e in errors)}" if errors else ""
-            raise ToolError(f"{terminal.error}.{detail}")
+            raise ToolError(f"{terminal.error}.{_ide_errors(errors)}")
         driver = next(d for d in self.deps.drivers if d.name == terminal.name)
         return self._open_in_terminal(driver, request, terminal.reason)
 
@@ -786,35 +799,23 @@ class Service:
         else:
             routed = self._route(request, endpoints, settings, start_ide=False)
             opened = {**routed, "reason": f"{why}; {routed['reason']}"}
-        note = f"{why}, so the tab opened in {js_string(opened.get('product'))} instead."
-        return {**opened, "note": note if opened.get("note") is None else f"{note} {opened['note']}"}
+        return _with_note(opened, f"{why}, so the tab opened in {js_string(opened.get('product'))} instead.")
 
     def _open_in_ide(self, endpoint: Endpoint, request: OpenRequest, reason: str) -> dict[str, Any]:
-        body: dict[str, Any] = {"path": request.path}
-        if request.agent is not None:
-            body["agent"] = request.agent
-        if request.prompt is not None:
-            body["prompt"] = request.prompt
-        if request.args:
-            body["args"] = request.args
-        if request.env:
-            body["env"] = request.env
-        if request.model is not None:
-            body["model"] = request.model
-        if request.via is not None:
-            body["via"] = request.via
-        body["focus"] = request.focus is True
+        fields = (
+            ("agent", request.agent),
+            ("prompt", request.prompt),
+            ("args", request.args or None),
+            ("env", request.env or None),
+            ("model", request.model),
+            ("via", request.via),
+        )
+        body: dict[str, Any] = {"path": request.path, **{k: v for k, v in fields if v is not None}, "focus": request.focus is True}
         try:
             reply = self.call_ide(endpoint, "open", body)
         except Exception as e:
             raise ToolError(error_text(e)) from e
-        launch: dict[str, Any] = {"via": "ori" if reply.get("via") == "ori" else "direct"}
-        project = reply.get("project")
-        if isinstance(project, str) and project != "":
-            launch["project"] = project
-        if request.model is not None:
-            launch["model"] = request.model
-        launch["product"] = endpoint.product
+        launch = _launch("ori" if reply.get("via") == "ori" else "direct", request.model, endpoint.product, reply.get("project"))
         self._mark_opened(reply.get("id"), endpoint.id, request.prompt is None, launch)
         result: dict[str, Any] = {}
         _copy_present(reply, ["id"], result)
@@ -857,10 +858,7 @@ class Service:
         tab = {k: v for k, v in opened.items() if k != "note"}
         note = opened.get("note")
         self.store.add(tab)
-        launch: dict[str, Any] = {"via": plan.via}
-        if request.model is not None:
-            launch["model"] = request.model
-        launch["product"] = driver.label
+        launch = _launch(plan.via, request.model, driver.label)
         self._mark_opened(tab["id"], driver.name, request.prompt is None, launch)
         result: dict[str, Any] = {
             "id": tab["id"],
@@ -1103,8 +1101,7 @@ class Service:
         infos, errors = self._infos(endpoints)
         found = [(i, p) for i in infos for p in i.projects if same_folder(p.path, path, self.is_windows)]
         if not found:
-            detail = f" IDE errors: {'; '.join(e['error'] for e in errors)}" if errors else ""
-            raise ToolError(f"no IDE window has {path} open.{detail}")
+            raise ToolError(f"no IDE window has {path} open.{_ide_errors(errors)}")
         if len(found) > 1:
             listed = ", ".join(f"{i.endpoint.id} ({i.product})" for i, _ in found)
             raise ToolError(f"{len(found)} IDE windows have {path} open: {listed}; pass ide set to one of those ids")

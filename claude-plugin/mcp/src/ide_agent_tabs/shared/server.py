@@ -19,7 +19,7 @@ from .ancestry import Lookup, process_lookup
 from .front import Front, FrontDeps
 from .handover import HANDOVER_MS, claim_port
 from .host import ToolHost
-from .hub import Hub
+from .hub import Hub, every
 from .local import LocalListener, open_local
 from .peer import remove_endpoint, write_endpoint
 from .socket_owner import socket_owner as find_socket_owner
@@ -250,26 +250,9 @@ class SharedServer:
     def start_timers(self, idle_s: float = IDLE_CHECK_S, state_s: float = STATE_CHECK_S) -> None:
         self.hub.start_liveness()
 
-        def every(seconds: float, check: Callable[[], bool], name: str) -> None:
-            def loop() -> None:
-                last: str | None = None
-                while not self._timers.wait(seconds):
-                    try:
-                        if check():
-                            return
-                    except Exception as e:  # noqa: BLE001
-                        text = f"{type(e).__name__}: {e}"
-                        if text != last:
-                            self.log(f"{name} failed: {text}")
-                        last = text
-                    else:
-                        last = None
-
-            threading.Thread(target=loop, name=name, daemon=True).start()
-
         self._quietly("starting the network poller", self.sync_net)
-        every(idle_s, self.check_idle_and_net, "idle-exit")
-        every(state_s, self.check_state, "state-check")
+        every(self._timers, idle_s, self.check_idle_and_net, "idle-exit", self.log)
+        every(self._timers, state_s, self.check_state, "state-check", self.log)
 
     def stop_soon(self, why: str) -> None:
         threading.Thread(target=self.stop, args=(why,), name="stop", daemon=True).start()

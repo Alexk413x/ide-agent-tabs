@@ -11,7 +11,7 @@ import unittest
 from unittest import mock
 
 from ide_agent_tabs.shared import peer as peer_module
-from ide_agent_tabs.shared.ancestry import START_SLACK_MS, process_lookup, process_start_ms, process_start_raw
+from ide_agent_tabs.shared.ancestry import process_start_raw
 from ide_agent_tabs.shared.peer import (
     ENDPOINT_FILE,
     Peer,
@@ -24,22 +24,11 @@ from ide_agent_tabs.shared.peer import (
     write_endpoint,
 )
 from ide_agent_tabs.shared.state import server_dir
+from shared_support import endpoint_of, unix_socket
 from support import temp_home
 
 UNIX = sys.platform != "win32"
 HAS_START = sys.platform.startswith("linux") or sys.platform in ("win32", "darwin")
-
-
-def unix_socket() -> socket.socket:
-    assert sys.platform != "win32"
-    return socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-
-
-def endpoint_of(test: unittest.TestCase, home: str, port: int) -> str:
-    found = endpoint_for(home, port)
-    if found is None:
-        test.skipTest("no local endpoint on this platform")
-    return found
 
 
 def finished_pid() -> int:
@@ -48,36 +37,11 @@ def finished_pid() -> int:
     return child.pid
 
 
-class ProcessStartTest(unittest.TestCase):
-    @unittest.skipUnless(HAS_START, "start times are read on Linux, Windows and macOS")
-    def test_this_process_starts_when_the_ancestry_lookup_says(self) -> None:
-        known = process_lookup()(os.getpid())
-        assert known is not None
-        found = process_start_ms(os.getpid())
-        assert found is not None
-        self.assertLessEqual(abs(found - known.start_ms), START_SLACK_MS)
-
-    @unittest.skipUnless(HAS_START, "start times are read on Linux, Windows and macOS")
-    def test_a_process_that_is_gone_or_never_existed_has_no_start(self) -> None:
-        self.assertIsNone(process_start_ms(finished_pid()))
-        self.assertIsNone(process_start_ms(0))
-        self.assertIsNone(process_start_ms(-5))
-
-    @unittest.skipUnless(HAS_START, "start times are read on Linux, Windows and macOS")
-    def test_a_child_that_starts_later_has_a_later_start(self) -> None:
-        child = subprocess.Popen([sys.executable, "-I", "-S", "-c", "import time; time.sleep(30)"])
-        self.addCleanup(child.wait, 10)
-        self.addCleanup(child.kill)
-        parent, started = process_start_ms(os.getpid()), process_start_ms(child.pid)
-        assert parent is not None and started is not None
-        self.assertGreaterEqual(started + START_SLACK_MS, parent)
-
-
 class StillTest(unittest.TestCase):
     def this_peer(self) -> Peer:
         raw = process_start_raw(os.getpid())
         assert raw is not None
-        return Peer(os.getpid(), process_start_ms(os.getpid()), raw)
+        return Peer(os.getpid(), raw)
 
     @unittest.skipUnless(HAS_START, "start times are read on Linux, Windows and macOS")
     def test_the_pid_survives_only_while_the_recorded_start_matches_exactly(self) -> None:
@@ -92,14 +56,13 @@ class StillTest(unittest.TestCase):
         peer = self.this_peer()
         self.assertIsNone(still(peer._replace(pid=finished_pid())))
         self.assertIsNone(still(peer._replace(start_raw=None)))
-        self.assertIsNone(still(Peer(os.getpid(), peer.start_ms)))
+        self.assertIsNone(still(Peer(os.getpid())))
 
     @unittest.skipUnless(HAS_START, "start times are read on Linux, Windows and macOS")
     def test_the_start_of_a_live_process_reads_the_same_every_time(self) -> None:
-        first_raw, first_ms = process_start_raw(os.getpid()), process_start_ms(os.getpid())
+        first = process_start_raw(os.getpid())
         for _ in range(100):
-            self.assertEqual(process_start_raw(os.getpid()), first_raw)
-            self.assertEqual(process_start_ms(os.getpid()), first_ms)
+            self.assertEqual(process_start_raw(os.getpid()), first)
 
     @unittest.skipUnless(HAS_START, "start times are read on Linux, Windows and macOS")
     def test_a_child_has_a_start_of_its_own(self) -> None:

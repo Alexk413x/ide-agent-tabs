@@ -11,6 +11,7 @@ import sys
 import threading
 import time
 from collections.abc import Callable, Mapping, Sequence
+from functools import cmp_to_key
 from typing import Any, NamedTuple
 
 from ..version import compare_versions
@@ -72,12 +73,8 @@ def link_label(label: str) -> bool:
     return label in ("wsl", HOST_LABEL) or label.startswith("wsl-")
 
 
-def _tool(names: Sequence[str], fallback: Sequence[str]) -> str | None:
-    for name in names:
-        found = shutil.which(name)
-        if found is not None:
-            return found
-    return next((path for path in fallback if os.path.isfile(path)), None)
+def _tool(name: str, fallback: Sequence[str]) -> str | None:
+    return shutil.which(name) or next((path for path in fallback if os.path.isfile(path)), None)
 
 
 class Paths:
@@ -91,7 +88,7 @@ class Paths:
         with self._lock:
             if key in self._known:
                 return self._known[key]
-        tool = _tool(("wslpath",), _WSLPATH)
+        tool = _tool("wslpath", _WSLPATH)
         found: str | None = None
         if tool is not None:
             try:
@@ -132,7 +129,7 @@ def windows_profile(run: Run = subprocess.run, clock: Callable[[], float] = time
         if _profile.tried_at is not None and clock() - _profile.tried_at < PROFILE_RETRY_S:
             return None
         _profile.tried_at = clock()
-    cmd = _tool(("cmd.exe",), (_CMD_FALLBACK,))
+    cmd = _tool("cmd.exe", (_CMD_FALLBACK,))
     if cmd is None:
         return None
     try:
@@ -194,11 +191,7 @@ def _literal(found: re.Match[str] | None) -> str | None:
 
 
 def _newest(launchers: Sequence[tuple[str, str]]) -> tuple[str, str] | None:
-    best: tuple[str, str] | None = None
-    for launcher in launchers:
-        if best is None or compare_versions(launcher[1], best[1]) > 0:
-            best = launcher
-    return best
+    return max(launchers, key=cmp_to_key(lambda a, b: compare_versions(a[1], b[1])), default=None)
 
 
 def host_home(env: Mapping[str, str] | None = None, paths: Paths | None = None, run: Run = subprocess.run) -> tuple[str, str] | None:

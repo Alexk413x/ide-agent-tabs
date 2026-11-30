@@ -6,12 +6,14 @@ import os
 import sys
 import time
 from collections.abc import Iterator, Sequence
-from typing import Callable
+from typing import Callable, TypeVar
 
 from .clock import now_ms
 from .jsjson import MAX_SAFE_INTEGER
 from .liveness import pid_alive
 from .winapi import open_shared_read
+
+_T = TypeVar("_T")
 
 LOCK_STALE_MS = 10_000
 LOCK_WAIT_MS = 15_000
@@ -111,13 +113,30 @@ def mtime_ms(path: str) -> float | None:
         return None
 
 
+def list_dir(folder: str) -> list[str]:
+    try:
+        return os.listdir(folder)
+    except OSError:
+        return []
+
+
+def read_records(folder: str, parse: Callable[[str | None], _T | None]) -> list[_T]:
+    records: list[_T] = []
+    for name in list_dir(folder):
+        if not name.endswith(".json"):
+            continue
+        try:
+            parsed = parse(read_text_if_exists(os.path.join(folder, name)))
+        except OSError:
+            parsed = None
+        if parsed is not None:
+            records.append(parsed)
+    return records
+
+
 def remove_stale_files(folder: str, suffixes: Sequence[str], max_age_ms: float, now: float | None = None) -> None:
     now = now_ms() if now is None else now
-    try:
-        names = os.listdir(folder)
-    except OSError:
-        return
-    for name in names:
+    for name in list_dir(folder):
         if not any(name.endswith(s) for s in suffixes):
             continue
         path = os.path.join(folder, name)

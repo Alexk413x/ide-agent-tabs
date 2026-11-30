@@ -4,42 +4,34 @@ import io
 import json
 import os
 import threading
-import time
 import unittest
 from collections import deque
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
 from typing import IO, Any
 
 from ide_agent_tabs.net import link_relay
 from ide_agent_tabs.net.link_host import LINK_VERSION, POLL_WAIT_S
 from ide_agent_tabs.net.link_relay import Relay
 from ide_agent_tabs.version import PACKAGE_VERSION
+from test_net_link import wait_for
 
 GUEST = "wsl-ubuntu"
 HELLO_OK = {"ok": True, "link": LINK_VERSION, "guest": GUEST}
 
 
-def wait_for(test: unittest.TestCase, condition: Callable[[], bool], what: str, timeout_s: float = 2.0) -> None:
-    deadline = time.monotonic() + timeout_s
-    while not condition():
-        if time.monotonic() > deadline:
-            test.fail(f"timed out waiting for {what}")
-        time.sleep(0.005)
-
-
 class FakePost:
     def __init__(self) -> None:
         self.lock = threading.Lock()
-        self.calls: list[tuple[str, dict[str, Any], float]] = []
+        self.calls: list[tuple[dict[str, Any], float]] = []
         self.hello: dict[str, Any] | None = dict(HELLO_OK)
         self.polls: deque[dict[str, Any] | None] = deque()
         self.answers: dict[str, dict[str, Any] | None] = {}
         self.idle = threading.Event()
 
-    def __call__(self, path: str, payload: Mapping[str, Any], timeout_ms: float) -> dict[str, Any] | None:
+    def __call__(self, payload: Mapping[str, Any], timeout_ms: float) -> dict[str, Any] | None:
         sent = json.loads(json.dumps(payload))
         with self.lock:
-            self.calls.append((path, sent, timeout_ms))
+            self.calls.append((sent, timeout_ms))
         op = sent.get("op")
         if op == "hello":
             return self.hello
@@ -53,7 +45,7 @@ class FakePost:
 
     def ops(self, op: str) -> list[dict[str, Any]]:
         with self.lock:
-            return [payload for _path, payload, _timeout in self.calls if payload.get("op") == op]
+            return [payload for payload, _timeout in self.calls if payload.get("op") == op]
 
 
 class Sink(io.BytesIO):
@@ -136,7 +128,7 @@ class HelloTest(RelayCase):
         self.assertEqual(len(lines), 1)
         self.assertEqual(lines[0]["t"], "error")
         self.assertIn("did not answer", lines[0]["reason"])
-        self.assertEqual([c[1]["op"] for c in self.post.calls], ["hello"])
+        self.assertEqual([c[0]["op"] for c in self.post.calls], ["hello"])
 
     def test_a_host_older_than_the_link_writes_an_error_and_returns_one(self) -> None:
         self.post.hello = {"error": "host-older"}
@@ -162,13 +154,13 @@ class HelloTest(RelayCase):
     def test_a_failed_hello_starts_no_poll_and_posts_no_bye(self) -> None:
         self.post.hello = {"error": "no"}
         self.relay(io.BytesIO()).run()
-        self.assertEqual([c[1]["op"] for c in self.post.calls], ["hello"])
+        self.assertEqual([c[0]["op"] for c in self.post.calls], ["hello"])
         self.assertEqual(self.ends.codes, [])
 
     def test_the_hello_carries_the_guest_session_version_and_link(self) -> None:
         relay = self.relay(io.BytesIO())
         relay.run()
-        _path, hello, _timeout = self.post.calls[0]
+        hello, _timeout = self.post.calls[0]
         self.assertEqual(hello, {"op": "hello", "guest": GUEST, "session": relay.session, "version": "0.15.0", "link": LINK_VERSION})
         self.assertRegex(relay.session, r"[0-9a-f]{16}")
 
@@ -219,21 +211,16 @@ class GuestRequestTest(RelayCase):
             b"not json\n\xff\xfe\n[1]\n" + json.dumps({"t": "other"}).encode() + b"\n" + json.dumps({"x": 1}).encode() + b"\n"
         )
         self.assertEqual(self.relay(source).run(), 0)
-        self.assertEqual([c[1]["op"] for c in self.post.calls if c[1]["op"] != "poll"], ["hello", "bye"])
+        self.assertEqual([c[0]["op"] for c in self.post.calls if c[0]["op"] != "poll"], ["hello", "bye"])
         self.assertEqual(len(self.sink.lines()), 1)
 
     def test_calls_use_the_long_timeout(self) -> None:
         self.relay(self.lines_of({"t": "req", "id": 1, "op": "peers", "args": {}})).run()
         wait_for(self, lambda: bool(self.post.ops("peers")), "the call")
-        timeouts = {payload["op"]: timeout for _path, payload, timeout in self.post.calls}
+        timeouts = {payload["op"]: timeout for payload, timeout in self.post.calls}
         self.assertEqual(timeouts["peers"], link_relay.CALL_TIMEOUT_MS)
         self.assertEqual(timeouts["hello"], link_relay.CALL_TIMEOUT_MS)
         self.assertEqual(timeouts["bye"], link_relay.BYE_TIMEOUT_MS)
-
-    def test_every_post_goes_to_the_link_path(self) -> None:
-        self.relay(self.lines_of({"t": "req", "id": 1, "op": "peers", "args": {}})).run()
-        wait_for(self, lambda: bool(self.post.ops("peers")), "the call")
-        self.assertEqual({path for path, _payload, _timeout in self.post.calls}, {"/net/link"})
 
 
 class PollTest(RelayCase):

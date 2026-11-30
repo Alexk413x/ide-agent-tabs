@@ -39,14 +39,15 @@ from ide_agent_tabs.net.client import NetClientError
 from ide_agent_tabs.net.hubstate import HubState, Pending, add_pending, hub_state_path, read_hub_state, write_hub_state
 from ide_agent_tabs.net.identity import format_digest
 from ide_agent_tabs.net.interfaces import InterfaceInfo
-from ide_agent_tabs.net.listener import Listener, Options
+from ide_agent_tabs.net.listener import Options
 from ide_agent_tabs.net.pairing import PAIRING_PORT
 from ide_agent_tabs.net.peers import save_peer, update_address
 from ide_agent_tabs.net.policy import Hub, NetworkConfig, PeerGrant, Policy, grant_for, load_policy, save_policy
 from ide_agent_tabs.net.presence import read_presence
-from net_support import FakeIngress, RunningListener, cert_of, create_home, device_of, make_root, trust_peer, wait_until
+from net_support import FakeIngress, HomesCase, ListenerThread, RunningListener, cert_of, device_of, make_root, set_name, trust_peer
+from support import wait_until
 from test_net_beacon import ALPHA, BRAVO, CHARLIE, HUB_ID, KEY
-from test_net_join import FAST, NEEDS, reset, set_name
+from test_net_join import FAST, NEEDS, reset
 
 STORED = "192.168.1.20"
 NEW = "192.168.1.77"
@@ -570,17 +571,8 @@ class PendingHubChangesTest(PlainHomeCase):
 
 
 @NEEDS
-class RealTlsTest(unittest.TestCase):
-    a: str
-    b: str
-    c: str
-
-    @classmethod
-    def setUpClass(cls) -> None:
-        root = make_root(cls)
-        cls.a, cls.b, cls.c = (create_home(root, name) for name in ("a", "b", "c"))
-        for home, name in ((cls.a, "alpha"), (cls.b, "bravo"), (cls.c, "charlie")):
-            set_name(home, name)
+class RealTlsTest(HomesCase):
+    named = True
 
     def setUp(self) -> None:
         for home in (self.a, self.b, self.c):
@@ -673,13 +665,9 @@ class RealTlsTest(unittest.TestCase):
 
 
 @NEEDS
-class ListenerBeaconTest(unittest.TestCase):
-    a: str
-
-    @classmethod
-    def setUpClass(cls) -> None:
-        cls.a = create_home(make_root(cls), "a")
-        set_name(cls.a, "alpha")
+class ListenerBeaconTest(HomesCase):
+    home_names = ("a",)
+    named = True
 
     def setUp(self) -> None:
         reset(self.a)
@@ -691,8 +679,7 @@ class ListenerBeaconTest(unittest.TestCase):
         write_hub_state(self.a, HubState(HUB_ID, KEY))
         save_policy(self.a, Policy((), 0, Hub(HUB_ID, "home")))
 
-    def start(self, script: Script, network: list[str | None], public: bool = False) -> tuple[Listener, Options, threading.Thread]:
-        ready = threading.Event()
+    def start(self, script: Script, network: list[str | None], public: bool = False) -> ListenerThread:
         options = Options(
             config=NetworkConfig(network="lan", bind="127.0.0.1", port=0, allowed_networks=("home-network",), discoverable=True),
             bind_check=lambda _address: True,
@@ -703,17 +690,9 @@ class ListenerBeaconTest(unittest.TestCase):
             join_source_ok=lambda _address: True,
             notice=lambda _text: None,
             server_port=self.ingress.port,
-            ready=lambda _port: ready.set(),
             beacons=settings(script, LOOP),
         )
-        instance = Listener(self.a, options)
-        code: list[int] = []
-        thread = threading.Thread(target=lambda: (code.append(instance.run()), ready.set()), daemon=True)
-        thread.start()
-        self.addCleanup(lambda: (options.stop.set(), thread.join(10)))
-        self.assertTrue(ready.wait(20))
-        self.code = code
-        return instance, options, thread
+        return ListenerThread(self.a, options).start(self, must_run=False)
 
     def test_the_listener_sends_beacons_only_while_the_current_network_is_allowed(self) -> None:
         script = Script()
@@ -732,17 +711,17 @@ class ListenerBeaconTest(unittest.TestCase):
 
     def test_a_listener_on_a_public_network_never_starts_and_so_never_opens_beacons(self) -> None:
         script = Script()
-        self.start(script, ["home-network"], public=True)
+        running = self.start(script, ["home-network"], public=True)
         time.sleep(0.3)
-        self.assertEqual((self.code, script.opened, script.sent), ([1], 0, []))
+        self.assertEqual((running.code, script.opened, script.sent), (1, 0, []))
 
     def test_the_listener_stops_the_beacon_thread_with_its_stop_event(self) -> None:
         script = Script()
-        _instance, options, thread = self.start(script, ["home-network"])
+        running = self.start(script, ["home-network"])
         self.assertTrue(wait_until(lambda: script.opened == 1, 10))
-        options.stop.set()
-        thread.join(10)
-        self.assertFalse(thread.is_alive())
+        running.options.stop.set()
+        running.thread.join(10)
+        self.assertFalse(running.thread.is_alive())
         self.assertEqual(script.closed, 1)
 
     def test_without_beacon_settings_the_listener_opens_no_endpoint(self) -> None:

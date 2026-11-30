@@ -37,7 +37,6 @@ class Node(NamedTuple):
     kind: str
     value: Any
     items: list[Item]
-    start: int
     end: int
     indent: int
 
@@ -125,16 +124,22 @@ def _rest_is_blank(text: str, j: int, line: int) -> None:
         raise _Unsupported("text after a quoted string", line)
 
 
+def _quoted(text: str, line: int) -> tuple[str, int] | None:
+    if text.startswith('"'):
+        return _double_quoted(text, 0, line)
+    if text.startswith("'"):
+        return _single_quoted(text, 0, line)
+    return None
+
+
 def _flow_scalar(text: str, line: int) -> Any:
     item = text.strip()
-    if item.startswith('"'):
-        value, end = _double_quoted(item, 0, line)
-    elif item.startswith("'"):
-        value, end = _single_quoted(item, 0, line)
-    else:
+    quoted = _quoted(item, line)
+    if quoted is None:
         if not item or item[0] in _INDICATORS:
             raise _Unsupported("a nested or empty item in a flow collection", line)
         return _resolve(item)
+    value, end = quoted
     if item[end:].strip():
         raise _Unsupported("text after a quoted string", line)
     return value
@@ -187,14 +192,10 @@ def _flow(text: str, line: int) -> tuple[str, Any]:
 
 
 def _inline(text: str, line: int) -> tuple[str, Any]:
-    if text.startswith('"'):
-        value, end = _double_quoted(text, 0, line)
-        _rest_is_blank(text, end, line)
-        return "scalar", value
-    if text.startswith("'"):
-        value, end = _single_quoted(text, 0, line)
-        _rest_is_blank(text, end, line)
-        return "scalar", value
+    quoted = _quoted(text, line)
+    if quoted is not None:
+        _rest_is_blank(text, quoted[1], line)
+        return "scalar", quoted[0]
     if text[0] in "[{":
         return _flow(text, line)
     if text[0] in "|>":
@@ -210,17 +211,15 @@ def _inline(text: str, line: int) -> tuple[str, Any]:
 
 
 def _key_of(text: str, line: int) -> tuple[Any, str] | None:
-    if text.startswith('"'):
-        key, end = _double_quoted(text, 0, line)
-    elif text.startswith("'"):
-        key, end = _single_quoted(text, 0, line)
-    else:
+    quoted = _quoted(text, line)
+    if quoted is None:
         if text.startswith("? ") or text == "?":
             raise _Unsupported("a complex key", line)
         match = re.match(r"(.*?):(?:[ \t]|\Z)", text)
         if match is None or not _is_plain_start(text) or " #" in match.group(1):
             return None
         return _resolve(match.group(1).rstrip()), text[match.end() :]
+    key, end = quoted
     if not re.match(r"[ \t]*:(?:[ \t]|\Z)", text[end:]):
         return None
     colon = text.index(":", end)
@@ -287,11 +286,10 @@ class _Parser:
     def scalar(self, text: str, line: int, col: int) -> Node:
         kind, value = _inline(text, line)
         self.no_deeper(col)
-        return Node(kind, value, [], line, line + 1, col)
+        return Node(kind, value, [], line + 1, col)
 
     def map(self, col: int, first: tuple[int, int] | None = None) -> Node:
         items: list[Item] = []
-        start = (first or self.toks[self.pos])[0]
         while True:
             tok = first or self.peek()
             if tok is None or tok[1] < col:
@@ -315,11 +313,10 @@ class _Parser:
             if any(i.key == key for i in items):
                 raise _Unsupported(f"the key {key} twice", tok[0])
             items.append(Item(key, node, tok[0], self.last + 1, col))
-        return Node("map", {i.key: to_value(i.node) for i in items}, items, start, self.last + 1, col)
+        return Node("map", {i.key: to_value(i.node) for i in items}, items, self.last + 1, col)
 
     def seq(self, col: int) -> Node:
         items: list[Item] = []
-        start = self.toks[self.pos][0]
         while True:
             tok = self.peek()
             if tok is None or tok[1] < col:
@@ -342,7 +339,7 @@ class _Parser:
             else:
                 node = self.scalar(inner, tok[0], col)
             items.append(Item(len(items), node, tok[0], self.last + 1, col))
-        return Node("seq", [to_value(i.node) for i in items], items, start, self.last + 1, col)
+        return Node("seq", [to_value(i.node) for i in items], items, self.last + 1, col)
 
 
 def to_value(node: Node | None) -> Any:

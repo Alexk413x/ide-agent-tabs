@@ -8,7 +8,7 @@ import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from .interfaces import InterfaceError, interface_for, is_safe_alias
+from .interfaces import is_safe_alias
 from .login_task import Environment, LoginTaskError
 
 LISTENER_RULE = "Agent Tabs LAN"
@@ -34,7 +34,6 @@ _PARAMS_ENV = "AGENT_TABS_PARAMS"
 _RULE_ENV = "AGENT_TABS_RULE"
 
 LISTENER_PORTS = (LISTENER_PORT, PAIRING_PORT)
-DISCOVERY_PORTS = (DISCOVERY_PORT,)
 _MATCH_ENV = "AGENT_TABS_MATCH"
 _PROGRAM = re.compile(r"[A-Za-z]:\\(?:[^\\/:*?<>|\x00-\x1f\"]+\\)*python(?:w)?\.exe", re.IGNORECASE)
 _DOTS = re.compile(r"(?:^|\\)\.\.?(?:\\|$)")
@@ -384,36 +383,14 @@ def apply_listener_rule(
     return f'Created the Windows firewall rule "{LISTENER_RULE}" for {what}, {discovery}.'
 
 
-def _remove(rule: str, env: Environment | None, only_if_present: bool, prefix: str = "") -> str:
+def remove_listener_rule(env: Environment | None = None) -> str:
     env = env or Environment()
     if env.platform != "win32":
         return ""
     try:
-        if only_if_present and rule_exists(rule, env) is False:
-            return f"{prefix} No firewall rule is present.".strip()
-        _elevate(env, encode_parameters("remove", rule))
+        if rule_exists(LISTENER_RULE, env) is False:
+            return "No firewall rule is present."
+        _elevate(env, encode_parameters("remove", LISTENER_RULE))
     except LoginTaskError as error:
         raise FirewallError(str(error)) from error
-    return f'{prefix} Removed the Windows firewall rule "{rule}".'.strip()
-
-
-def remove_listener_rule(env: Environment | None = None) -> str:
-    return _remove(LISTENER_RULE, env, only_if_present=True)
-
-
-def apply_rule(bind: str, port: int, peers: Sequence[str], env: Environment | None = None) -> str:
-    del peers
-    env = env or Environment()
-    if env.platform != "win32":
-        return manual_rule_text(bind, LISTENER_PORTS, "your local network")
-    if port != LISTENER_PORT:
-        raise FirewallError(f"{port!r} is not the listener port {LISTENER_PORT}, so no firewall rule is created")
-    try:
-        info = interface_for(bind, env)
-    except (InterfaceError, LoginTaskError) as error:
-        raise FirewallError(str(error)) from error
-    return apply_listener_rule(bind, info.subnet, info.alias, env)
-
-
-def remove_rule(env: Environment | None = None) -> str:
-    return remove_listener_rule(env)
+    return f'Removed the Windows firewall rule "{LISTENER_RULE}".'

@@ -23,12 +23,13 @@ import {
 import {
   answersHealth,
   CLAUDE_TAB_SETTINGS_FILE,
-  claudeTabSettings,
+  claudeTabSettingsOf,
   codexBridgeOf,
-  codexHttp,
-  codexPython,
+  codexHttpOf,
+  codexPythonOf,
   copilotHooksFile,
   copilotHttp,
+  recordedPython,
 } from '../mcpHome';
 import { findOnPath, isInstalled } from '../pathLookup';
 import { AGENTS_FILE, agentEntries, AgentProfile, BUILTIN_PROFILES, CODEX_TAB_ARGS, findProfile, profile } from '../profiles';
@@ -46,6 +47,10 @@ import {
   withSharedValue,
 } from '../sharedSettings';
 import { onWindows, tempDir } from './support';
+
+const codexPython = (home: string, windows: boolean) => codexPythonOf(recordedPython(home, windows), windows);
+const codexHttp = (home: string, windows: boolean, tab: string, agent: string) => codexHttpOf(recordedPython(home, windows), home, windows, tab, agent);
+const claudeTabSettings = (home: string, windows: boolean) => claudeTabSettingsOf(recordedPython(home, windows), home);
 
 function fixture() {
   const home = tempDir('iat-agents-');

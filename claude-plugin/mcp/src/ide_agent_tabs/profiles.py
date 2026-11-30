@@ -629,6 +629,19 @@ def _choice(config: dict[str, Any], key: str, values: tuple[str, ...], warnings:
     return fallback
 
 
+def _named(config: dict[str, Any], key: str, valid: Callable[[str], bool], rest: str, warnings: list[str]) -> str | None:
+    value = config.get(key)
+    if isinstance(value, str):
+        if _is_blank(value) or value == AUTO:
+            return None
+        if valid(value):
+            return value
+    elif value is None:
+        return None
+    warnings.append(f"Ignoring {key} in {CONFIG_FILE}: {rest}")
+    return None
+
+
 def read_terminal_settings(config: dict[str, Any], warnings: list[str]) -> TerminalSettings:
     tab_routing = _choice(config, "tabRouting", ("project", "caller", "fixed"), warnings)
     terminal_window = _choice(config, "terminalWindow", ("last", "dedicated"), warnings)
@@ -641,52 +654,38 @@ def read_terminal_settings(config: dict[str, Any], warnings: list[str]) -> Termi
     show_lmstudio_agents = _flag(config, "showLmStudioAgents", False, warnings)
     show_ollama_agents = _flag(config, "showOllamaAgents", False, warnings)
     timeout = _seconds(config, IDE_START_TIMEOUT_KEY, DEFAULT_IDE_START_TIMEOUT_SEC, MAX_IDE_START_TIMEOUT_SEC, warnings)
-    preferred: str | None = None
-    terminal = config.get("terminal")
-    if isinstance(terminal, str):
-        preferred = terminal if not _is_blank(terminal) and terminal != AUTO else None
-    elif terminal is not None:
-        warnings.append(f"Ignoring terminal in {CONFIG_FILE}: it must be a string")
-    shell: str | None = None
-    shell_value = config.get("shell")
-    if isinstance(shell_value, str) and (_is_blank(shell_value) or shell_value == AUTO):
-        shell = None
-    elif isinstance(shell_value, str) and "\0" not in shell_value and (win32_is_absolute(shell_value) or posix_is_absolute(shell_value)):
-        shell = shell_value
-    elif shell_value is not None:
-        warnings.append(f'Ignoring shell in {CONFIG_FILE}: it must be "auto" or the absolute path of a shell executable')
-    wt_profile: str | None = None
-    wt_value = config.get(WT_PROFILE_KEY)
-    if isinstance(wt_value, str) and (_is_blank(wt_value) or wt_value == AUTO):
-        wt_profile = None
-    elif isinstance(wt_value, str) and _WT_PROFILE.fullmatch(wt_value):
-        wt_profile = wt_value
-    elif wt_value is not None:
-        warnings.append(
-            f"Ignoring {WT_PROFILE_KEY} in {CONFIG_FILE}: it must be a Windows Terminal profile name or GUID with no space, ';' or quote"
-        )
-    start_ide: str | None = None
-    start_value = config.get(START_IDE_KEY)
-    if isinstance(start_value, str) and (_is_blank(start_value) or start_value == AUTO):
-        start_ide = None
-    elif isinstance(start_value, str) and find_ide_entry(start_value) is not None:
-        start_ide = start_value
-    elif start_value is not None:
-        warnings.append(f"Ignoring {START_IDE_KEY} in {CONFIG_FILE}: it must be an IDE name such as vscode, antigravity or idea")
+    preferred = _named(config, "terminal", lambda _: True, "it must be a string", warnings)
+    shell = _named(
+        config,
+        "shell",
+        lambda v: "\0" not in v and (win32_is_absolute(v) or posix_is_absolute(v)),
+        'it must be "auto" or the absolute path of a shell executable',
+        warnings,
+    )
+    wt_profile = _named(
+        config,
+        WT_PROFILE_KEY,
+        lambda v: _WT_PROFILE.fullmatch(v) is not None,
+        "it must be a Windows Terminal profile name or GUID with no space, ';' or quote",
+        warnings,
+    )
+    start_ide = _named(
+        config,
+        START_IDE_KEY,
+        lambda v: find_ide_entry(v) is not None,
+        "it must be an IDE name such as vscode, antigravity or idea",
+        warnings,
+    )
     # Imported here: terminals imports this module.
     from .terminals import TERMINAL_NAMES
 
-    tab_host: str | None = None
-    host_value = config.get(TAB_HOST_KEY)
-    if isinstance(host_value, str) and (_is_blank(host_value) or host_value == AUTO):
-        tab_host = None
-    elif isinstance(host_value, str) and (host_value in TERMINAL_NAMES or find_ide_entry(host_value) is not None):
-        tab_host = host_value
-    elif host_value is not None:
-        warnings.append(
-            f'Ignoring {TAB_HOST_KEY} in {CONFIG_FILE}: it must be "auto", a terminal ({", ".join(TERMINAL_NAMES)}), '
-            "or an IDE name such as vscode, antigravity or idea"
-        )
+    tab_host = _named(
+        config,
+        TAB_HOST_KEY,
+        lambda v: v in TERMINAL_NAMES or find_ide_entry(v) is not None,
+        f'it must be "auto", a terminal ({", ".join(TERMINAL_NAMES)}), or an IDE name such as vscode, antigravity or idea',
+        warnings,
+    )
     if tab_routing == "fixed" and tab_host is None:
         warnings.append(f'tabRouting is "fixed" in {CONFIG_FILE} but {TAB_HOST_KEY} is not set; new tabs follow the project order')
     return TerminalSettings(
@@ -701,8 +700,8 @@ def read_terminal_settings(config: dict[str, Any], warnings: list[str]) -> Termi
         show_lmstudio_agents=show_lmstudio_agents,
         show_ollama_agents=show_ollama_agents,
         ide_start_timeout_sec=timeout,
-        preferred_terminal=preferred or None,
-        shell=shell or None,
+        preferred_terminal=preferred,
+        shell=shell,
         windows_terminal_profile=wt_profile,
         start_ide=start_ide,
         tab_host=tab_host,

@@ -20,7 +20,7 @@ from ide_agent_tabs.shared.hub import UNOWNED_IDLE_S, Identity, derived_id, root
 from ide_agent_tabs.shared.server import IDLE_EXIT_MS, SharedServer
 from ide_agent_tabs.shared.socket_owner import current_connection_pid
 from ide_agent_tabs.shared.state import port_from_url, read_state, state_path
-from shared_support import PROTOCOL, McpHttp, Reply, free_port, pid_headers, request, reset_store_mode, serve
+from shared_support import PROTOCOL, McpHttp, OwnerHost, Reply, free_port, pid_headers, request, reset_store_mode, serve
 from store_host import Catalog, StoreHost
 from support import temp_home
 
@@ -88,29 +88,6 @@ class GatedHost(Catalog):
 
     def bind(self, binding: Binding) -> BoundSession:
         return _Gated(self.started, self.gate)
-
-    def close(self) -> None:
-        return None
-
-
-class _Owner:
-    @property
-    def id(self) -> str:
-        return "s-owner"
-
-    def call(self, name: str, arguments: dict[str, Any], cancel: threading.Event, meta: Mapping[str, Any]) -> dict[str, Any]:
-        return {"content": [{"type": "text", "text": json.dumps({"owner": current_connection_pid()})}]}
-
-    def end(self) -> None:
-        return None
-
-    def release(self) -> None:
-        return None
-
-
-class OwnerHost(Catalog):
-    def bind(self, binding: Binding) -> BoundSession:
-        return _Owner()
 
     def close(self) -> None:
         return None

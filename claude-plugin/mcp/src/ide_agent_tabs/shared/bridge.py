@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import contextlib
-import functools
 import os
 import re
 import socket
@@ -15,9 +14,10 @@ from urllib.parse import quote
 from ..home import agent_tabs_home
 from ..jsjson import parse, stringify
 from ..version import PACKAGE_VERSION
+from .ancestry import kernel32
 from .client import Probe, connect_loopback, ensure_server, server_command, verified_state
 from .headers import HELPER_START_WAIT_MS, helper_headers, launcher_path, option_env
-from .peer import LocalEndpoint, find_endpoint
+from .peer import PIPE_ENDED_ERRORS, LocalEndpoint, find_endpoint
 from .state import DEFAULT_PORT, HEADER_CHALLENGE, PORT_OPTION_ENV, SERVICE, new_token, parse_port, port_from_url
 
 PARSE_ERROR = -32700
@@ -28,9 +28,6 @@ PIPE_BUSY_WAIT_S = 2.0
 REQUEST_TIMEOUT_S = 300.0
 MAX_CONCURRENT_REQUESTS = 32
 _PIPE_BUSY = 231
-_ERROR_BROKEN_PIPE = 109
-_ERROR_NO_DATA = 232
-_ERROR_PIPE_NOT_CONNECTED = 233
 _GENERIC_READ_WRITE = 0xC0000000
 _OPEN_EXISTING = 3
 _SECURITY_SQOS_PRESENT = 0x00100000
@@ -85,30 +82,6 @@ class SocketWire:
             self._sock.close()
 
 
-@functools.cache
-def _kernel32() -> Any:
-    assert sys.platform == "win32"
-    import ctypes
-    from ctypes import wintypes
-
-    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    handle = wintypes.HANDLE
-    pointer = ctypes.c_void_p
-    k32.CreateFileW.argtypes = (wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, pointer, wintypes.DWORD, wintypes.DWORD, handle)
-    k32.CreateFileW.restype = handle
-    k32.GetNamedPipeServerProcessId.argtypes = (handle, ctypes.POINTER(wintypes.ULONG))
-    k32.GetNamedPipeServerProcessId.restype = wintypes.BOOL
-    k32.ReadFile.argtypes = (handle, pointer, wintypes.DWORD, ctypes.POINTER(wintypes.DWORD), pointer)
-    k32.ReadFile.restype = wintypes.BOOL
-    k32.WriteFile.argtypes = (handle, pointer, wintypes.DWORD, ctypes.POINTER(wintypes.DWORD), pointer)
-    k32.WriteFile.restype = wintypes.BOOL
-    k32.CancelIoEx.argtypes = (handle, pointer)
-    k32.CancelIoEx.restype = wintypes.BOOL
-    k32.CloseHandle.argtypes = (handle,)
-    k32.CloseHandle.restype = wintypes.BOOL
-    return k32
-
-
 class PipeWire:
     local = True
 
@@ -133,10 +106,10 @@ class PipeWire:
         handle = self._live()
         buffer = ctypes.create_string_buffer(size)
         count = wintypes.DWORD()
-        if _kernel32().ReadFile(handle, buffer, size, ctypes.byref(count), None):
+        if kernel32().ReadFile(handle, buffer, size, ctypes.byref(count), None):
             return buffer.raw[: count.value]
         error = ctypes.get_last_error()
-        if error in (_ERROR_BROKEN_PIPE, _ERROR_NO_DATA, _ERROR_PIPE_NOT_CONNECTED):
+        if error in PIPE_ENDED_ERRORS:
             return b""
         raise ctypes.WinError(error)
 
@@ -149,7 +122,7 @@ class PipeWire:
         while view:
             chunk = bytes(view[:_WRITE_CHUNK])
             count = wintypes.DWORD()
-            if not _kernel32().WriteFile(self._live(), chunk, len(chunk), ctypes.byref(count), None):
+            if not kernel32().WriteFile(self._live(), chunk, len(chunk), ctypes.byref(count), None):
                 raise ctypes.WinError(ctypes.get_last_error())
             if count.value == 0:
                 raise OSError("the pipe accepted no bytes")
@@ -162,14 +135,14 @@ class PipeWire:
         self._cancelled = True
         handle = self._handle
         if handle is not None:
-            _kernel32().CancelIoEx(handle, None)
+            kernel32().CancelIoEx(handle, None)
 
     def close(self) -> None:
         assert sys.platform == "win32"
         with self._lock:
             handle, self._handle = self._handle, None
         if handle is not None:
-            _kernel32().CloseHandle(handle)
+            kernel32().CloseHandle(handle)
 
 
 def _open_pipe(endpoint: str, server_pid: int) -> Wire:
@@ -177,7 +150,7 @@ def _open_pipe(endpoint: str, server_pid: int) -> Wire:
     import ctypes
     from ctypes import wintypes
 
-    k32 = _kernel32()
+    k32 = kernel32()
     invalid = int(ctypes.c_void_p(-1).value or 0)
     deadline = time.monotonic() + PIPE_BUSY_WAIT_S
     while True:

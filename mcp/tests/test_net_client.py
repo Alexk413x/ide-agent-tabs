@@ -11,7 +11,7 @@ from typing import Callable
 from ide_agent_tabs.net import tls, wire
 from ide_agent_tabs.net.client import NetClientError, load_identity, local_device_id, peer_cert_path, read_peer_pem, send_request
 from ide_agent_tabs.net.identity import format_digest
-from net_support import HAS_OPENSSL, LOOPBACK, cert_of, create_home, device_of, make_root, reset_peers, trust_peer
+from net_support import HAS_OPENSSL, LOOPBACK, HomesCase, cert_of, device_of, make_root, reset_peers, trust_peer
 
 
 class FakePeer(threading.Thread):
@@ -40,16 +40,7 @@ class FakePeer(threading.Thread):
 
 
 @unittest.skipUnless(HAS_OPENSSL and tls.runtime_problem() is None, "needs an openssl and a TLS 1.3 Python")
-class ClientTest(unittest.TestCase):
-    a: str
-    b: str
-    c: str
-
-    @classmethod
-    def setUpClass(cls) -> None:
-        root = make_root(cls)
-        cls.a, cls.b, cls.c = (create_home(root, name) for name in ("a", "b", "c"))
-
+class ClientTest(HomesCase):
     def setUp(self) -> None:
         for home in (self.a, self.b, self.c):
             reset_peers(home)

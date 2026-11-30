@@ -12,6 +12,8 @@ import time
 from collections.abc import Iterable, Iterator, Sequence
 from typing import Any, Callable, NamedTuple
 
+from .ancestry import libproc
+
 # The shared server learns who calls it from headers that any process holding the token can write, so the origin
 # guard also asks the operating system which process holds the client end of the loopback connection. Linux names
 # it through /proc, Windows through its TCP table and macOS through libproc's per-process socket listing. Anywhere
@@ -371,28 +373,12 @@ def parse_socket_fdinfo(buffer: bytes) -> tuple[Address, Address] | None:
 
 @functools.cache
 def _libproc() -> DarwinProc | None:
-    if sys.platform != "darwin":
+    lib = libproc()
+    if lib is None:
         return None
     import ctypes
 
-    lib = None
-    for path in ("/usr/lib/libproc.dylib", "/usr/lib/libSystem.B.dylib"):
-        try:
-            lib = ctypes.CDLL(path)
-            break
-        except OSError:
-            continue
-    if lib is None:
-        return None
-    list_pids = lib.proc_listallpids
-    list_pids.argtypes = (ctypes.c_void_p, ctypes.c_int)
-    list_pids.restype = ctypes.c_int
-    pid_info = lib.proc_pidinfo
-    pid_info.argtypes = (ctypes.c_int, ctypes.c_int, ctypes.c_uint64, ctypes.c_void_p, ctypes.c_int)
-    pid_info.restype = ctypes.c_int
-    fd_info = lib.proc_pidfdinfo
-    fd_info.argtypes = (ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_void_p, ctypes.c_int)
-    fd_info.restype = ctypes.c_int
+    list_pids, pid_info, fd_info = lib.proc_listallpids, lib.proc_pidinfo, lib.proc_pidfdinfo
 
     # Asked with no buffer, proc_listallpids answers a count and PROC_PIDLISTFDS a size in bytes, each with room
     # to spare; a process that can't be read answers 0.

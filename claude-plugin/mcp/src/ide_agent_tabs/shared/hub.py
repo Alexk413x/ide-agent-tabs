@@ -22,6 +22,24 @@ MAX_CLIENTS = 1024
 UNOWNED_IDLE_S = 1800.0
 
 
+def every(stop: threading.Event, seconds: float, check: Callable[[], bool], name: str, log: Callable[[str], None]) -> None:
+    def loop() -> None:
+        last: str | None = None
+        while not stop.wait(seconds):
+            try:
+                if check():
+                    return
+            except Exception as e:  # noqa: BLE001
+                text = f"{type(e).__name__}: {e}"
+                if text != last:
+                    log(f"{name} failed: {text}")
+                last = text
+            else:
+                last = None
+
+    threading.Thread(target=loop, name=name, daemon=True).start()
+
+
 def _file_path(url_path: str) -> str:
     from urllib.request import url2pathname
 
@@ -113,7 +131,6 @@ class Hub:
         self._cwds: OrderedDict[str, str] = OrderedDict()
         self._lock = threading.Lock()
         self._stop = threading.Event()
-        self._timer: threading.Thread | None = None
 
     @property
     def size(self) -> int:
@@ -125,21 +142,11 @@ class Hub:
             return list(self._entries.values())
 
     def start_liveness(self, every_s: float = LIVENESS_S) -> None:
-        def loop() -> None:
-            last: str | None = None
-            while not self._stop.wait(every_s):
-                try:
-                    self.sweep()
-                except Exception as e:  # noqa: BLE001
-                    text = f"{type(e).__name__}: {e}"
-                    if text != last:
-                        self.log(f"liveness sweep failed: {text}")
-                    last = text
-                else:
-                    last = None
+        def check() -> bool:
+            self.sweep()
+            return False
 
-        self._timer = threading.Thread(target=loop, name="liveness", daemon=True)
-        self._timer.start()
+        every(self._stop, every_s, check, "liveness sweep", self.log)
 
     # A pid can be reused once its process has ended, so an owner also counts as gone when the process now holding
     # its pid started at another time than the one the client reported. A start time that can't be read proves nothing.
@@ -294,13 +301,4 @@ class Hub:
             entries = list(self._entries.values())
             self._entries.clear()
         for entry in entries:
-            with self._lock:
-                if entry.dropped:
-                    continue
-                entry.dropped = True
-            entry.ready.wait()
-            if entry.session is not None:
-                try:
-                    entry.session.release()
-                except Exception as e:  # noqa: BLE001
-                    self.log(f"releasing {entry.key} failed: {e}")
+            self._drop(entry, end=False)

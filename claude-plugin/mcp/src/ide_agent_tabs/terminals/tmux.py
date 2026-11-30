@@ -7,13 +7,12 @@ import sys
 from collections.abc import Mapping
 from typing import NamedTuple, Union
 
-from ..clock import now_ms
-from ..files import discard_file, write_new_private_file
+from ..files import write_new_private_file
 from ..jsjson import is_safe_integer
 from ..processes import platform_name, run, terminal_environment
 from ..spec import LaunchSpec, check_posix_env_names, posix_spec
-from .driver import OpenOptions, TerminalContext, TerminalDriver, TerminalTab, caps
-from .processes import find_executable
+from .driver import OpenOptions, TerminalContext, TerminalDriver, TerminalTab, caps, discard_on_error, new_tab
+from .processes import find_executable, require
 from .shell import ENTER_DELAY_MS, check_argv_paths, check_input_line, launcher_name, login_shell, sleep_ms, surface_argv, tab_title
 from .window_memory import DEDICATED_NAME
 
@@ -174,10 +173,7 @@ def _find_tmux(ctx: TerminalContext) -> str | None:
 
 
 def _tmux_path(ctx: TerminalContext) -> str:
-    exe = _find_tmux(ctx)
-    if not exe:
-        raise RuntimeError("tmux was not found")
-    return exe
+    return require(_find_tmux(ctx), "tmux")
 
 
 def _live_windows(tmux: str, socket: str, env: Mapping[str, str]) -> LiveWindows:
@@ -218,9 +214,7 @@ class Tmux(TerminalDriver):
     def available(self, ctx: TerminalContext) -> bool:
         return (sys.platform == "darwin" or sys.platform.startswith("linux")) and _find_tmux(ctx) is not None
 
-    def unavailable_reason(self, ctx: TerminalContext) -> str | None:
-        if self.available(ctx):
-            return None
+    def missing(self, ctx: TerminalContext) -> str:
         if not (sys.platform == "darwin" or sys.platform.startswith("linux")):
             return "tmux runs on macOS and Linux only"
         return "tmux was not found on PATH; install it with your package manager"
@@ -243,27 +237,15 @@ class Tmux(TerminalDriver):
         target = _choose_target(exe, env, options)
         args = tmux_open_args(target, title, launcher, spec_file, surface_argv(shell), options.focus if options is not None else None)
         write_new_private_file(spec_file, posix_spec(spec))
-        try:
+        with discard_on_error(spec_file):
             result = run(exe, args, env=env, timeout=30)
             if result.code != 0:
                 raise RuntimeError(f"tmux {args[0]} failed: {result.stderr.strip()}")
             window = parse_tmux_window(result.stdout)
-        except BaseException:
-            discard_file(spec_file)
-            raise
         detached = isinstance(target, NewSession) or (isinstance(target, InSession) and target.detached)
         dedicated = options is not None and options.window == "dedicated" and options.near is None
         session = TMUX_DEDICATED_SESSION if dedicated else TMUX_SESSION
-        tab: TerminalTab = {
-            "id": spec.id,
-            "terminal": TMUX,
-            "agent": spec.agent,
-            "path": spec.cwd,
-            "createdAt": now_ms(),
-            "terminalId": window.window_id,
-            "socket": window.socket,
-            "serverPid": window.server_pid,
-        }
+        tab = new_tab(TMUX, spec, terminalId=window.window_id, socket=window.socket, serverPid=window.server_pid)
         if detached:
             tab["note"] = (
                 f'No tmux client is attached, so the tab opened in the detached session "{session}". Run: tmux attach -t {session}'

@@ -124,6 +124,12 @@ export const BUILTIN_PROFILES: readonly AgentProfile[] = Object.freeze([
   profile('codex-ollama', 'Codex - Ollama', 'codex', { args: [...CODEX_TAB_ARGS, '--oss', '--local-provider', 'ollama'], modelFlag: '-m' }),
 ]);
 
+function flagOf(obj: Record<string, unknown>, name: string, key: 'promptFlag' | 'modelFlag'): string | undefined {
+  const flag = optString(obj, key, `${name}.${key}`);
+  if (flag !== undefined && (flag.trim() === '' || flag.includes('\0'))) throw new BadRequest(`${name}.${key} must not be blank`);
+  return flag;
+}
+
 export function parseProfiles(text: string): AgentProfile[] {
   const root = parseObject(text, AGENTS_FILE);
   return Object.entries(root).map(([name, obj]) => {
@@ -134,14 +140,8 @@ export function parseProfiles(text: string): AgentProfile[] {
     const args = optStringList(obj, 'args', `${name}.args`);
     if (args.length > MAX_ENTRIES) throw new BadRequest(`${name}.args exceeds ${MAX_ENTRIES} entries`);
     if (args.some(a => a.includes('\0'))) throw new BadRequest(`${name}.args holds a NUL`);
-    const promptFlag = optString(obj, 'promptFlag', `${name}.promptFlag`);
-    if (promptFlag !== undefined && (promptFlag.trim() === '' || promptFlag.includes('\0'))) {
-      throw new BadRequest(`${name}.promptFlag must not be blank`);
-    }
-    const modelFlag = optString(obj, 'modelFlag', `${name}.modelFlag`);
-    if (modelFlag !== undefined && (modelFlag.trim() === '' || modelFlag.includes('\0'))) {
-      throw new BadRequest(`${name}.modelFlag must not be blank`);
-    }
+    const promptFlag = flagOf(obj, name, 'promptFlag');
+    const modelFlag = flagOf(obj, name, 'modelFlag');
     const env = optStringMap(obj, 'env', `${name}.env`);
     checkEnv(env, `${name}.env`);
     const label = optString(obj, 'label', `${name}.label`);

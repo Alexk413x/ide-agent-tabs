@@ -24,9 +24,9 @@ from ide_agent_tabs.net.selfupdate import Install, UpdateCommand
 from ide_agent_tabs.net.store import NetStore
 from ide_agent_tabs.profiles import TAB_ID_ENV
 from ide_agent_tabs.version import PACKAGE_VERSION
-from net_support import HAS_OPENSSL, OPENSSL, create_home, device_of, make_root
+from net_support import HAS_OPENSSL, OPENSSL, HomesCase, device_of, make_root, set_name
 from test_net_cli import NEEDS, Harness
-from test_net_join import FAST, HUB_ID, JoinServer, make_hub, reset, set_name
+from test_net_join import FAST, HUB_ID, JoinServer, make_hub, reset
 
 BIND = "192.168.50.10"
 PEER = "192.168.50.20"
@@ -41,18 +41,9 @@ class Remote:
 
 
 @NEEDS
-class HubCliCase(unittest.TestCase):
+class HubCliCase(HomesCase):
     homes: list[str]
-    a: str
-    b: str
-    c: str
-
-    @classmethod
-    def setUpClass(cls) -> None:
-        root = make_root(cls)
-        cls.a, cls.b, cls.c = (create_home(root, name) for name in ("a", "b", "c"))
-        for home, name in ((cls.a, "alpha"), (cls.b, "bravo"), (cls.c, "charlie")):
-            set_name(home, name)
+    named = True
 
     def setUp(self) -> None:
         for home in (self.a, self.b, self.c):

@@ -86,8 +86,8 @@ def write_config(home: str, **network: Any) -> None:
         json.dump({"network": network} if network else {}, f)
 
 
-def write_policy(home: str, peers: Collection[PeerGrant]) -> None:
-    save_policy(home, Policy(tuple(peers), 0))
+def write_policy(home: str, peers: Collection[PeerGrant], generation: int = 0) -> None:
+    save_policy(home, Policy(tuple(peers), generation))
 
 
 def write_member_policy(home: str, peers: Collection[PeerGrant]) -> None:

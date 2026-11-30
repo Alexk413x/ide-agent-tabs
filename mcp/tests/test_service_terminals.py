@@ -3,13 +3,11 @@ from __future__ import annotations
 import json
 import ntpath
 import os
-import threading
-import time
 import unittest
 from collections.abc import Sequence
 from typing import Any
 
-from fake_ide import FakeIde, fake_ide
+from fake_ide import fake_ide
 from ide_agent_tabs import terminals
 from ide_agent_tabs.clock import iso, now_ms, parse_iso
 from ide_agent_tabs.detection import detect_ori
@@ -22,7 +20,7 @@ from ide_agent_tabs.terminals.powershell import ShellProbe
 from ide_agent_tabs.terminals.rex import Rex
 from support import temp_home
 from test_messaging import session
-from test_service import STUDIO, FakeLauncher, FakeRex, FakeTerminal, Setup, write
+from test_service import STUDIO, FakeLauncher, FakeRex, FakeTerminal, Setup, register_later, write
 
 MSI = "C:/Program Files/PowerShell/7/pwsh.exe"
 STORE = "C:/Users/a/AppData/Local/Microsoft/WindowsApps/pwsh.exe"
@@ -461,17 +459,7 @@ class FixedTabHostTest(unittest.TestCase):
 
     def test_a_fixed_ide_host_that_is_not_running_starts_when_the_open_may_start_it(self) -> None:
         holder: dict[str, Setup] = {}
-
-        def register_later(folder: str) -> None:
-            def later() -> None:
-                time.sleep(0.05)
-                ide = FakeIde("Android Studio", [{"name": "w", "path": folder, "focused": True}])
-                self.addCleanup(ide.close)
-                ide.register(holder["s"].home, "jetbrains-9")
-
-            threading.Thread(target=later, daemon=True).start()
-
-        launcher = FakeLauncher([STUDIO], register_later)
+        launcher = FakeLauncher([STUDIO], register_later(self, holder))
         s = Setup(self, config={"tabRouting": "fixed", "tabHost": "android-studio", "ideStartTimeoutSec": 5}, ides=launcher)
         holder["s"] = s
         opened = s.service.open_tab({"path": s.work, "prompt": "p"})

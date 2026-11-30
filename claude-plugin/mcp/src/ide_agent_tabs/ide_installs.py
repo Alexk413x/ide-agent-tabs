@@ -10,6 +10,7 @@ from collections.abc import Mapping
 from typing import Any, Callable, NamedTuple
 
 from .editor_clis import cli_invocation, env_value, find_editor_clis
+from .files import list_dir
 from .ide_catalog import IDE_CATALOG, entry_for_product_info
 from .jsjson import CONTROL, parse, trim
 from .jspath import posix_resolve, win32_resolve
@@ -39,13 +40,6 @@ class DiscoveryContext(NamedTuple):
     fs: DiscoveryFs
 
 
-def _readdir(folder: str) -> list[str]:
-    try:
-        return os.listdir(folder)
-    except OSError:
-        return []
-
-
 def _read_text(file: str) -> str | None:
     try:
         with open(file, encoding="utf-8", errors="replace") as f:
@@ -61,7 +55,7 @@ def _exists(file: str) -> bool:
         return False
 
 
-SYSTEM_DISCOVERY_FS = DiscoveryFs(_exists, _readdir, _read_text)
+SYSTEM_DISCOVERY_FS = DiscoveryFs(_exists, list_dir, _read_text)
 
 
 def machine_arch() -> str:

@@ -8,13 +8,12 @@ import sys
 from collections.abc import Mapping
 from typing import Callable, NamedTuple, Union
 
-from ..clock import now_ms
-from ..files import discard_file, write_new_private_file
+from ..files import write_new_private_file
 from ..jsjson import CONTROL
 from ..net.wsl import is_wsl
 from ..processes import platform_name, run, terminal_environment
 from ..spec import LaunchSpec, check_posix_env_names, posix_spec
-from .driver import Capabilities, OpenOptions, TerminalContext, TerminalDriver, TerminalTab, caps
+from .driver import Capabilities, OpenOptions, TerminalContext, TerminalDriver, TerminalTab, caps, discard_on_error, new_tab
 from .processes import GUI_SETTLE_MS, find_executable, hang_up, pid_tabs_alive, start_detached
 from .shell import LoginShell, check_argv_paths, check_input_line, launcher_name, login_shell, surface_argv, surface_command
 from .window_memory import RememberedWindow, read_window, remember_window
@@ -244,9 +243,7 @@ class Ghostty(TerminalDriver):
             return _find_on_linux(ctx) is not None
         return sys.platform == "darwin" and _ghostty_app(os.path.expanduser("~")) is not None
 
-    def unavailable_reason(self, ctx: TerminalContext) -> str | None:
-        if self.available(ctx):
-            return None
+    def missing(self, ctx: TerminalContext) -> str:
         if sys.platform.startswith("linux"):
             return "ghostty was not found on PATH or in /usr/bin, /usr/local/bin, ~/.local/bin or /snap/bin; install it from ghostty.org"
         if sys.platform == "darwin":
@@ -278,12 +275,9 @@ class Ghostty(TerminalDriver):
             "IDE_AGENT_TABS_SPEC": spec_file,
         }
         write_new_private_file(spec_file, posix_spec(spec.with_pid_file(pid_file)))
-        try:
+        with discard_on_error(spec_file):
             start_detached(exe, args, env, GUI_SETTLE_MS)
-        except BaseException:
-            discard_file(spec_file)
-            raise
-        return {"id": spec.id, "terminal": GHOSTTY, "agent": spec.agent, "path": spec.cwd, "createdAt": now_ms(), "pidFile": pid_file}
+        return new_tab(GHOSTTY, spec, pidFile=pid_file)
 
     def open(self, ctx: TerminalContext, spec: LaunchSpec, title: str, options: OpenOptions | None = None) -> TerminalTab:
         check_posix_env_names(spec.env)
@@ -307,23 +301,12 @@ class Ghostty(TerminalDriver):
             options is not None and options.focus is False,
         )
         write_new_private_file(spec_file, posix_spec(spec))
-        try:
+        with discard_on_error(spec_file):
             ids = parse_open_result(osascript(script))
-        except BaseException:
-            discard_file(spec_file)
-            raise
         if dedicated and ids.window_id is not None and ids.window_id != (remembered or {}).get("id"):
             with contextlib.suppress(OSError, TimeoutError):
                 remember_window(ctx.home, GHOSTTY, {"id": ids.window_id})
-        tab: TerminalTab = {
-            "id": spec.id,
-            "terminal": GHOSTTY,
-            "agent": spec.agent,
-            "path": spec.cwd,
-            "createdAt": now_ms(),
-            "terminalTabId": ids.tab_id,
-            "terminalId": ids.terminal_id,
-        }
+        tab = new_tab(GHOSTTY, spec, terminalTabId=ids.tab_id, terminalId=ids.terminal_id)
         if ids.window_id is not None:
             tab["window"] = ids.window_id
         return tab

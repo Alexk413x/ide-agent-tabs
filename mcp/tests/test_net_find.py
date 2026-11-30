@@ -28,11 +28,12 @@ from ide_agent_tabs.net.hubstate import HubState, write_hub_state
 from ide_agent_tabs.net.listener import Listener, Options
 from ide_agent_tabs.net.peers import save_peer
 from ide_agent_tabs.net.policy import Hub, NetworkConfig, Policy, load_policy, save_policy
-from net_support import FakeIngress, cert_of, create_home, device_of, make_root, wait_until
+from net_support import FakeIngress, HomesCase, cert_of, device_of
+from support import wait_until
 from test_net_beacon import ALPHA, BRAVO, HUB_ID, KEY
 from test_net_beaconsvc import Script, ScriptedEndpoint
 from test_net_hub_cli import BIND, PEER, HubCliCase
-from test_net_join import FAST, NEEDS, make_hub, reset, set_name
+from test_net_join import FAST, NEEDS, make_hub, reset
 
 LOOPBACK_NET = ipaddress.IPv4Network("127.0.0.0/8")
 SCRIPT_WIRE = Wire("127.0.0.9", None, LOOPBACK_NET)
@@ -82,17 +83,8 @@ class Served:
         self.thread.join(10)
 
 
-class FindCase(unittest.TestCase):
-    a: str
-    b: str
-    c: str
-
-    @classmethod
-    def setUpClass(cls) -> None:
-        root = make_root(cls)
-        cls.a, cls.b, cls.c = (create_home(root, name) for name in ("a", "b", "c"))
-        for home, name in ((cls.a, "alpha"), (cls.b, "bravo"), (cls.c, "charlie")):
-            set_name(home, name)
+class FindCase(HomesCase):
+    named = True
 
     def setUp(self) -> None:
         for home in (self.a, self.b, self.c):

@@ -10,7 +10,7 @@ from typing import Any
 from .beaconsvc import check_remembered
 from .client import NetClientError, send_request, verify_pinned
 from .hubstate import HubStateError
-from .hubsync import flush_pending
+from .hubsync import flush_pending, spawn_thread
 from .peers import update_address
 from .policy import DEFAULT_PORT, PolicyError, load_policy
 from .presence import record_presence
@@ -21,10 +21,6 @@ VERIFY_TIMEOUT_S = 5.0
 WORKERS = 4
 MAX_NOTED = 256
 _TASK_ERRORS = (NetClientError, PolicyError, HubStateError, OSError, TimeoutError, ValueError)
-
-
-def _spawn(task: Callable[[], None]) -> None:
-    threading.Thread(target=task, daemon=True).start()
 
 
 class TailscaleMembers:
@@ -39,7 +35,7 @@ class TailscaleMembers:
         interval_s: float = CYCLE_S,
         verify: Callable[..., str] = verify_pinned,
         request: Callable[..., dict[str, Any]] = send_request,
-        spawn: Callable[[Callable[[], None]], None] = _spawn,
+        spawn: Callable[[Callable[[], None]], None] = spawn_thread,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self._home = home

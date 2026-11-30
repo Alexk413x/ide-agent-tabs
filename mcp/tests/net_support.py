@@ -1,16 +1,18 @@
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import shutil
 import socket
 import tempfile
 import threading
-import time
 import unittest
+from collections.abc import Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any, Callable
+from typing import TYPE_CHECKING, Any, Callable
+from unittest import mock
 
 from ide_agent_tabs.net import ingress, wire
 from ide_agent_tabs.net.certgen import CERT_FILE
@@ -19,9 +21,13 @@ from ide_agent_tabs.net.cli import main as net_main
 from ide_agent_tabs.net.client import local_device_id, peer_cert_path, peers_dir
 from ide_agent_tabs.net.identity import der_from_pem
 from ide_agent_tabs.net.listener import Listener, Options
+from ide_agent_tabs.net.listener import log_file as listener_log_file
 from ide_agent_tabs.net.policy import NetworkConfig, PeerGrant, Policy, load_policy, save_policy
 from ide_agent_tabs.net.private_files import ensure_private_dir
 from ide_agent_tabs.shared.state import HEADER_CHALLENGE, ServerState, ensure_token, health_proof, write_state
+
+if TYPE_CHECKING:
+    from typing_extensions import Self
 
 OPENSSL = Path(r"C:\Program Files\Git\usr\bin\openssl.exe") if os.name == "nt" else Path(shutil.which("openssl") or "/nonexistent/openssl")
 HAS_OPENSSL = OPENSSL.is_file()
@@ -43,6 +49,27 @@ def create_home(root: str, name: str) -> str:
     code = net_main(["lan", "setup", "--openssl", str(OPENSSL)], services)
     assert code == 0, f"lan setup failed with {code}"
     return home
+
+
+def set_name(home: str, name: str) -> None:
+    Path(home, "config.json").write_text(json.dumps({"network": {"deviceName": name}}), encoding="utf-8")
+
+
+class HomesCase(unittest.TestCase):
+    a: str
+    b: str
+    c: str
+    home_names: tuple[str, ...] = ("a", "b", "c")
+    named = False
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        root = make_root(cls)
+        for name, device_name in zip(cls.home_names, ("alpha", "bravo", "charlie")):
+            home = create_home(root, name)
+            setattr(cls, name, home)
+            if cls.named:
+                set_name(home, device_name)
 
 
 def device_of(home: str) -> str:
@@ -81,6 +108,32 @@ def forget_peer(home: str, identity: str) -> None:
         os.remove(peer_cert_path(home, identity))
     except OSError:
         pass
+
+
+class Capture:
+    def __init__(self) -> None:
+        self.payloads: list[bytes] = []
+
+    @property
+    def frames(self) -> list[dict[str, Any]]:
+        return [json.loads(payload) for payload in self.payloads]
+
+    @property
+    def kinds(self) -> list[str]:
+        return [frame["t"] for frame in self.frames]
+
+
+@contextlib.contextmanager
+def captured_frames() -> Iterator[Capture]:
+    capture = Capture()
+    real = wire.write_frame
+
+    def record(sock: socket.socket, payload: bytes) -> None:
+        capture.payloads.append(payload)
+        real(sock, payload)
+
+    with mock.patch.object(wire, "write_frame", record):
+        yield capture
 
 
 class FakeIngress:
@@ -155,22 +208,16 @@ class FakeIngress:
         self._thread.join(5)
 
 
-class RunningListener:
-    def __init__(self, home: str, server_port: int, *, network_check: Callable[[str], bool | None] = lambda _bind: False) -> None:
+class ListenerThread:
+    def __init__(self, home: str, options: Options) -> None:
         self.home = home
+        self.options = options
         self.ready = threading.Event()
         self.port = 0
-        self.options = Options(
-            config=NetworkConfig(network="lan", bind=LOOPBACK, port=0, allowed_networks=(TEST_NETWORK,)),
-            bind_check=lambda _address: True,
-            network_check=network_check,
-            network_id=lambda _bind: TEST_NETWORK,
-            server_port=server_port,
-            ready=self._ready,
-        )
-        self.listener = Listener(home, self.options)
         self.code: int | None = None
-        self._thread = threading.Thread(target=self._run, daemon=True)
+        options.ready = self._ready
+        self.listener = Listener(home, options)
+        self.thread = threading.Thread(target=self._run, daemon=True)
 
     def _ready(self, port: int) -> None:
         self.port = port
@@ -180,24 +227,36 @@ class RunningListener:
         self.code = self.listener.run()
         self.ready.set()
 
-    def start(self) -> RunningListener:
-        self._thread.start()
+    def start(self, test: unittest.TestCase | None = None, *, must_run: bool = True) -> Self:
+        self.thread.start()
+        if test is not None:
+            test.addCleanup(self.stop)
         assert self.ready.wait(20), "the listener did not start"
-        assert self.code is None, f"the listener refused to start with {self.code}"
+        if must_run:
+            assert self.code is None, f"the listener refused to start with {self.code}"
         return self
 
     def stop(self) -> None:
         self.options.stop.set()
-        self._thread.join(10)
+        self.thread.join(10)
+
+    def log(self) -> str:
+        path = listener_log_file(self.home)
+        return Path(path).read_text(encoding="utf-8") if os.path.exists(path) else ""
 
 
-def wait_until(condition: Callable[[], bool], seconds: float = 5.0) -> bool:
-    deadline = time.monotonic() + seconds
-    while time.monotonic() < deadline:
-        if condition():
-            return True
-        time.sleep(0.02)
-    return condition()
+class RunningListener(ListenerThread):
+    def __init__(self, home: str, server_port: int, *, network_check: Callable[[str], bool | None] = lambda _bind: False) -> None:
+        super().__init__(
+            home,
+            Options(
+                config=NetworkConfig(network="lan", bind=LOOPBACK, port=0, allowed_networks=(TEST_NETWORK,)),
+                bind_check=lambda _address: True,
+                network_check=network_check,
+                network_id=lambda _bind: TEST_NETWORK,
+                server_port=server_port,
+            ),
+        )
 
 
 def lock_recorded(home: str, address: str) -> bool:
@@ -208,12 +267,6 @@ def lock_recorded(home: str, address: str) -> bool:
         return False
     entry = data.get("addresses", {}).get(address)
     return entry is not None and entry.get("lockedUntil", 0) > 0
-
-
-def free_port() -> int:
-    with socket.socket() as sock:
-        sock.bind((LOOPBACK, 0))
-        return int(sock.getsockname()[1])
 
 
 def pem_der(home: str) -> bytes:

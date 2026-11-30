@@ -16,8 +16,6 @@ ENABLED_MODES = frozenset({"lan", "tailscale"})
 class Transport(Protocol):
     def allows_bind(self, address: str) -> bool: ...
 
-    def bind_address(self, config: NetworkConfig) -> str | None: ...
-
     def candidates(self, addresses: Iterable[str], describe: Callable[[str], InterfaceInfo]) -> list[InterfaceInfo]: ...
 
     def check_destination(self, address: str, port: int, interface_address: str, prefix_len: int) -> str: ...
@@ -38,12 +36,31 @@ class Transport(Protocol):
     ) -> InterfaceInfo: ...
 
 
-class LanTransport:
+class _ReadyWaiter:
+    def require_ready(self, address: str, allow_virtual: bool = False) -> InterfaceInfo:
+        raise NotImplementedError
+
+    def wait_ready(
+        self,
+        address: str,
+        timeout_s: float,
+        allow_virtual: bool = False,
+        sleep: Callable[[float], None] = time.sleep,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> InterfaceInfo:
+        deadline = clock() + timeout_s
+        while True:
+            try:
+                return self.require_ready(address, allow_virtual)
+            except InterfaceError:
+                if clock() >= deadline:
+                    raise
+                sleep(min(1.0, max(0.0, deadline - clock())))
+
+
+class LanTransport(_ReadyWaiter):
     def allows_bind(self, address: str) -> bool:
         return is_allowed_bind(address)
-
-    def bind_address(self, config: NetworkConfig) -> str | None:
-        return config.bind if config.bind is not None and self.allows_bind(config.bind) else None
 
     def candidates(self, addresses: Iterable[str], describe: Callable[[str], InterfaceInfo]) -> list[InterfaceInfo]:
         return private_interfaces(addresses, describe)
@@ -60,18 +77,8 @@ class LanTransport:
     def require_ready(self, address: str, allow_virtual: bool = False) -> InterfaceInfo:
         return require_lan_ready(address, allow_virtual=allow_virtual)
 
-    def wait_ready(
-        self,
-        address: str,
-        timeout_s: float,
-        allow_virtual: bool = False,
-        sleep: Callable[[float], None] = time.sleep,
-        clock: Callable[[], float] = time.monotonic,
-    ) -> InterfaceInfo:
-        return _wait_until_ready(self.require_ready, address, timeout_s, allow_virtual, sleep, clock)
 
-
-class TailscaleTransport:
+class TailscaleTransport(_ReadyWaiter):
     def __init__(
         self,
         client: TailscaleClient,
@@ -84,9 +91,6 @@ class TailscaleTransport:
 
     def allows_bind(self, address: str) -> bool:
         return is_tailscale_address(address)
-
-    def bind_address(self, config: NetworkConfig) -> str | None:
-        return config.bind if config.bind is not None and self.allows_bind(config.bind) else None
 
     def candidates(self, addresses: Iterable[str], describe: Callable[[str], InterfaceInfo]) -> list[InterfaceInfo]:
         in_range = [address for address in addresses if is_tailscale_address(address)]
@@ -137,34 +141,6 @@ class TailscaleTransport:
         if not info.alias:
             raise InterfaceError(f"no network interface is known to carry {address}")
         return info
-
-    def wait_ready(
-        self,
-        address: str,
-        timeout_s: float,
-        allow_virtual: bool = False,
-        sleep: Callable[[float], None] = time.sleep,
-        clock: Callable[[], float] = time.monotonic,
-    ) -> InterfaceInfo:
-        return _wait_until_ready(self.require_ready, address, timeout_s, allow_virtual, sleep, clock)
-
-
-def _wait_until_ready(
-    require_ready: Callable[[str, bool], InterfaceInfo],
-    address: str,
-    timeout_s: float,
-    allow_virtual: bool,
-    sleep: Callable[[float], None],
-    clock: Callable[[], float],
-) -> InterfaceInfo:
-    deadline = clock() + timeout_s
-    while True:
-        try:
-            return require_ready(address, allow_virtual)
-        except InterfaceError:
-            if clock() >= deadline:
-                raise
-            sleep(min(1.0, max(0.0, deadline - clock())))
 
 
 def network_enabled(config: NetworkConfig) -> bool:

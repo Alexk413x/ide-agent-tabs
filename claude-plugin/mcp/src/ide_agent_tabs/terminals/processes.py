@@ -25,6 +25,12 @@ def find_executable(path_var: str, name: str, fallbacks: Sequence[str]) -> str |
     return find_on_path(path_var, name) or next((p for p in fallbacks if os.path.exists(p)), None)
 
 
+def require(found: str | None, name: str) -> str:
+    if not found:
+        raise RuntimeError(f"{name} was not found")
+    return found
+
+
 def start_detached(command: str, args: Sequence[str], env: Mapping[str, str], settle_ms: float, cwd: str | None = None) -> None:
     child = spawn_detached([command, *args], env, cwd)
     try:

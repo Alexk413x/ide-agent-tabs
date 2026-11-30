@@ -22,9 +22,6 @@ ALIAS = "Ethernet"
 TAILSCALE_BIND = "100.101.102.103"
 TAILSCALE_SUBNET = "100.64.0.0/10"
 Call = tuple[str, list[str], dict[str, str]]
-INTERFACE_JSON = json.dumps(
-    {"alias": ALIAS, "address": BIND, "prefix": 24, "profile": "Private", "hardware": True, "description": "Intel(R) Ethernet Connection"}
-)
 
 
 class FakeRun:
@@ -443,39 +440,6 @@ class RemoveTest(unittest.TestCase):
         run = FakeRun()
         self.assertEqual(firewall.remove_listener_rule(environment(run, "linux")), "")
         self.assertEqual(run.calls, [])
-
-
-class ListenerServicesTest(unittest.TestCase):
-    def test_apply_rule_scopes_the_rule_to_the_interface_subnet(self) -> None:
-        run = FakeRun(RunResult(0, INTERFACE_JSON, ""), MISMATCH, RunResult(0, "", ""))
-        with interpreter_exists():
-            message = firewall.apply_rule(BIND, 47829, ["192.168.1.20"], environment(run))
-        self.assertEqual(len(run.calls), 3)
-        params = parameters_of(run.calls[2])
-        self.assertEqual((params["rule"], params["remote"], params["alias"], params["local"]), ("Agent Tabs LAN", SUBNET, ALIAS, BIND))
-        self.assertIn("Agent Tabs LAN", message)
-
-    def test_apply_rule_refuses_a_port_that_is_not_the_listener_port(self) -> None:
-        run = FakeRun()
-        with self.assertRaises(FirewallError):
-            firewall.apply_rule(BIND, 47830, [], environment(run))
-        self.assertEqual(run.calls, [])
-
-    def test_apply_rule_reports_an_interface_that_windows_cannot_describe(self) -> None:
-        run = FakeRun(RunResult(1, "", ""))
-        with self.assertRaises(FirewallError):
-            firewall.apply_rule(BIND, 47829, [], environment(run))
-
-    def test_apply_rule_on_other_systems_returns_text(self) -> None:
-        run = FakeRun()
-        text = firewall.apply_rule(BIND, 47829, [], environment(run, "linux"))
-        self.assertIn("changes no firewall rule", text)
-        self.assertEqual(run.calls, [])
-
-    def test_remove_rule_removes_the_listener_rule(self) -> None:
-        run = FakeRun(RunResult(0, "", ""), RunResult(0, "", ""))
-        firewall.remove_rule(environment(run))
-        self.assertEqual(parameters_of(run.calls[1])["rule"], firewall.LISTENER_RULE)
 
 
 if __name__ == "__main__":

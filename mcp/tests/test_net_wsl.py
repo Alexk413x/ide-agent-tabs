@@ -13,8 +13,8 @@ from ide_agent_tabs.net import link, wsl
 from ide_agent_tabs.net.cli import Services
 from ide_agent_tabs.net.cli import main as net_main
 from ide_agent_tabs.net.policy import load_network_config
+from outbound_support import write_config
 from support import temp_home
-from test_net_dispatch import write_config
 
 PROFILE = "C:\\Users\\me"
 HOME_WINDOWS = PROFILE + "\\.ide-agent-tabs"

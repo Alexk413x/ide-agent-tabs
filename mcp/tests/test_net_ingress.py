@@ -19,9 +19,10 @@ from ide_agent_tabs.net.ingress import (
 )
 from ide_agent_tabs.shared.engine import Engine
 from ide_agent_tabs.shared.host import Binding, BoundSession
+from outbound_support import PEER, write_config, write_policy
 from shared_support import Reply, request, reset_store_mode, serve
 from support import temp_home
-from test_net_dispatch import PEER, FakeService, folder_of, write_config, write_policy
+from test_net_dispatch import FakeService, folder_of
 
 TOKEN_A = "a" * 64
 TOKEN_B = "b" * 64

@@ -151,14 +151,12 @@ async function handleOpen(
   host: Host,
   settings: AgentSettings,
   warn: (message: string) => void,
-  answers: (port: number) => Promise<boolean> = answersHealth,
-  hooksFile: string = copilotHooksFile(process.env, os.homedir()),
 ): Promise<Reply> {
   let copilot: CopilotHttp | undefined;
   try {
     const request = parseOpenRequest(body);
     const profile = request.agent === undefined ? settings.defaultProfile() : settings.profile(request.agent);
-    if (profile !== undefined && isCopilotCommand(profile.command)) copilot = await copilotHttp(settings.home, process.platform === 'win32', hooksFile, answers, settings.shared().sharedTransport);
+    if (profile !== undefined && isCopilotCommand(profile.command)) copilot = await copilotHttp(settings.home, process.platform === 'win32', copilotHooksFile(process.env, os.homedir()), answersHealth, settings.shared().sharedTransport);
   } catch (e) {
     if (!(e instanceof BadRequest)) warn(`Opening the tab without the shared Copilot server: ${String(e)}`);
     copilot = undefined;
@@ -166,10 +164,10 @@ async function handleOpen(
   return handle('open', body, host, settings, copilot, warn);
 }
 
-async function handleReveal(body: string, host: Host, deps: RevealDeps = systemReveal): Promise<Reply> {
+async function handleReveal(body: string, host: Host): Promise<Reply> {
   try {
     const known = [...host.info().projects.map(p => p.path), ...host.list().map(t => t.path)];
-    const target = checkRevealTarget(parseRevealPath(body), known, deps);
+    const target = checkRevealTarget(parseRevealPath(body), known, systemReveal);
     return (await host.reveal(target)) ? ok({ path: target }) : fail(500, `could not open ${target}`);
   } catch (e) {
     if (e instanceof BadRequest) return fail(400, e.message);

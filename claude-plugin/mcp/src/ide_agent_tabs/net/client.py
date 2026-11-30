@@ -1,11 +1,12 @@
 from __future__ import annotations
 
+import contextlib
 import re
 import secrets
 import socket
 import ssl
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, cast
@@ -123,13 +124,27 @@ def _reason(error: BaseException) -> str:
     return f"cannot reach the peer: {error}"
 
 
-def _exchange(tls_sock: ssl.SSLSocket, deadline: float, expected: bytes, frame: bytes, request_id: str) -> dict[str, Any]:
-    tls.check_not_reused(tls_sock)
-    if tls.peer_digest(tls_sock) != expected:
-        raise NetClientError("the peer's certificate does not match its pinned certificate")
+@contextlib.contextmanager
+def _connect(identity: LocalIdentity, address: str, port: int, pems: list[str], deadline: float) -> Iterator[ssl.SSLSocket]:
+    context = tls.client_context(identity.cert, identity.key, lambda: identity.passphrase, pems)
+    with socket.create_connection((address, port), timeout=max(0.1, min(CONNECT_S, deadline - time.monotonic()))) as raw:
+        raw.settimeout(max(0.1, deadline - time.monotonic()))
+        with context.wrap_socket(raw, server_hostname=None) as tls_sock:
+            tls.check_not_reused(tls_sock)
+            yield tls_sock
+
+
+def _hello(tls_sock: ssl.SSLSocket, deadline: float) -> socket.socket:
     sock = as_socket(DeadlineSocket(cast(socket.socket, tls_sock), deadline))
     wire.write_frame(sock, wire.hello_frame())
     wire.check_hello(wire.parse_json(wire.read_frame(sock)))
+    return sock
+
+
+def _exchange(tls_sock: ssl.SSLSocket, deadline: float, expected: bytes, frame: bytes, request_id: str) -> dict[str, Any]:
+    if tls.peer_digest(tls_sock) != expected:
+        raise NetClientError("the peer's certificate does not match its pinned certificate")
+    sock = _hello(tls_sock, deadline)
     wire.write_frame(sock, frame)
     try:
         raw = wire.read_frame(sock)
@@ -179,11 +194,8 @@ def send_request(
     target = address or peer.address
     _check_dial(home, target, port)
     try:
-        context = tls.client_context(identity.cert, identity.key, lambda: identity.passphrase, [pem])
-        with socket.create_connection((target, port), timeout=max(0.1, min(CONNECT_S, deadline - time.monotonic()))) as raw:
-            raw.settimeout(max(0.1, deadline - time.monotonic()))
-            with context.wrap_socket(raw, server_hostname=None) as tls_sock:
-                return _exchange(tls_sock, deadline, expected, frame, rid)
+        with _connect(identity, target, port, [pem], deadline) as tls_sock:
+            return _exchange(tls_sock, deadline, expected, frame, rid)
     except NetClientError:
         raise
     except (OSError, wire.WireError, ValueError) as error:
@@ -206,18 +218,12 @@ def verify_pinned(home: str, address: str, device_ids: Sequence[str], *, port: i
     identity = load_identity(home)
     _check_dial(home, address, port)
     try:
-        context = tls.client_context(identity.cert, identity.key, lambda: identity.passphrase, [pem for _, pem in pinned.values()])
-        with socket.create_connection((address, port), timeout=max(0.1, min(CONNECT_S, deadline - time.monotonic()))) as raw:
-            raw.settimeout(max(0.1, deadline - time.monotonic()))
-            with context.wrap_socket(raw, server_hostname=None) as tls_sock:
-                tls.check_not_reused(tls_sock)
-                found = pinned.get(tls.peer_digest(tls_sock))
-                if found is None:
-                    raise NetClientError("the peer's certificate does not match its pinned certificate")
-                sock = as_socket(DeadlineSocket(cast(socket.socket, tls_sock), deadline))
-                wire.write_frame(sock, wire.hello_frame())
-                wire.check_hello(wire.parse_json(wire.read_frame(sock)))
-                return found[0]
+        with _connect(identity, address, port, [pem for _, pem in pinned.values()], deadline) as tls_sock:
+            found = pinned.get(tls.peer_digest(tls_sock))
+            if found is None:
+                raise NetClientError("the peer's certificate does not match its pinned certificate")
+            _hello(tls_sock, deadline)
+            return found[0]
     except NetClientError:
         raise
     except (OSError, wire.WireError, ValueError) as error:

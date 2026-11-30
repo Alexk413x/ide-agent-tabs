@@ -125,16 +125,11 @@ def mentions_hook(part: Any) -> bool:
     return isinstance(part, str) and _HOOK_PATH_END.search(part) is not None
 
 
-def _is_ours(handler: Any) -> bool:
+def is_our_handler(handler: Any) -> bool:
     if not isinstance(handler, dict):
         return False
     args = handler.get("args")
     return any(mentions_hook(p) for p in [handler.get("command"), handler.get("exec"), *(args if isinstance(args, list) else [])])
-
-
-def _our_handler(agent: str, target: HookTarget, event: str) -> dict[str, Any]:
-    command = hook_command(target, agent, event)
-    return {"type": "command", "command": command, "timeout": HOOK_TIMEOUT_S}
 
 
 def _without_ours(hooks: dict[str, Any]) -> dict[str, Any]:
@@ -148,7 +143,7 @@ def _without_ours(hooks: dict[str, Any]) -> dict[str, Any]:
             if not isinstance(group, dict) or not isinstance(group.get("hooks"), list):
                 left.append(group)
                 continue
-            handlers = [h for h in group["hooks"] if not _is_ours(h)]
+            handlers = [h for h in group["hooks"] if not is_our_handler(h)]
             if len(handlers) == len(group["hooks"]):
                 left.append(group)
             elif handlers:
@@ -171,7 +166,10 @@ def merge_hook_settings(root: dict[str, Any], file: str, agent: str, target: Hoo
     if target is not None:
         for event in HOOK_EVENTS[agent]:
             existing = hooks.get(event)
-            hooks[event] = [*(existing if isinstance(existing, list) else []), {"hooks": [_our_handler(agent, target, event)]}]
+            hooks[event] = [
+                *(existing if isinstance(existing, list) else []),
+                {"hooks": [{"type": "command", "command": hook_command(target, agent, event), "timeout": HOOK_TIMEOUT_S}]},
+            ]
     nxt = dict(root)
     if hooks:
         nxt["hooks"] = hooks
@@ -264,14 +262,14 @@ def has_agy_hooks(root: dict[str, Any], target: HookTarget) -> bool:
     return AGY_HOOK_GROUP in root and stringify(root[AGY_HOOK_GROUP]) == stringify(agy_hooks(target))
 
 
-def _has_any_agy_rule(root: dict[str, Any]) -> bool:
-    permissions = root.get("permissions")
+def _agy_allow(root: dict[str, Any] | None) -> list[Any]:
+    permissions = (root or {}).get("permissions")
     allow = permissions.get("allow") if isinstance(permissions, dict) else None
-    return isinstance(allow, list) and any(r == AGY_WILDCARD_RULE or r in AGY_ALLOW_RULES for r in allow)
+    return allow if isinstance(allow, list) else []
 
 
 def with_agy_allow_rule(root: dict[str, Any], file: str, allow: bool) -> dict[str, Any]:
-    if not allow and not _has_any_agy_rule(root):
+    if not allow and not any(r == AGY_WILDCARD_RULE or r in AGY_ALLOW_RULES for r in _agy_allow(root)):
         return root
     permissions = root.get("permissions", {})
     if not isinstance(permissions, dict):
@@ -284,9 +282,8 @@ def with_agy_allow_rule(root: dict[str, Any], file: str, allow: bool) -> dict[st
 
 
 def has_agy_allow_rule(root: dict[str, Any] | None) -> bool:
-    permissions = (root or {}).get("permissions")
-    allow = permissions.get("allow") if isinstance(permissions, dict) else None
-    return isinstance(allow, list) and (all(r in allow for r in AGY_ALLOW_RULES) or AGY_WILDCARD_RULE in allow)
+    allow = _agy_allow(root)
+    return all(r in allow for r in AGY_ALLOW_RULES) or AGY_WILDCARD_RULE in allow
 
 
 # Codex passes a stdio MCP server only a fixed set of environment variables; env_vars forwards more by name.

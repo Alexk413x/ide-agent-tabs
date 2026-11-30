@@ -3,7 +3,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Any
 
-from .agent_config import HookTarget, copilot_hooks, mentions_hook
+from .agent_config import HookTarget, copilot_hooks, is_our_handler
 from .home import HOME_ENV
 from .profiles import AGENT_ENV, TAB_ID_ENV, ConfigError
 
@@ -11,13 +11,6 @@ from .profiles import AGENT_ENV, TAB_ID_ENV, ConfigError
 def server_entry(argv: Sequence[str], home: str) -> dict[str, Any]:
     env = {name: f"${{{name}}}" for name in (TAB_ID_ENV, AGENT_ENV)}
     return {"type": "local", "command": argv[0], "args": list(argv[1:]), "env": {**env, HOME_ENV: home}, "tools": ["*"]}
-
-
-def _is_ours(handler: Any) -> bool:
-    if not isinstance(handler, dict):
-        return False
-    args = handler.get("args")
-    return any(mentions_hook(part) for part in (handler.get("exec"), handler.get("command"), *(args if isinstance(args, list) else [])))
 
 
 def desired_hooks(target: HookTarget, home: str) -> dict[str, Any]:
@@ -38,7 +31,7 @@ def merge_hooks(root: dict[str, Any], file: str, target: HookTarget | None, home
     for event, handlers in current.items():
         if not isinstance(handlers, list):
             raise ConfigError(f'{file}: "hooks.{event}" isn\'t a list')
-        kept = [handler for handler in handlers if not _is_ours(handler)]
+        kept = [handler for handler in handlers if not is_our_handler(handler)]
         if kept:
             hooks[event] = kept
     if target is not None:

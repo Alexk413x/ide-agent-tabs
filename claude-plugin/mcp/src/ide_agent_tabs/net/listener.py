@@ -555,6 +555,9 @@ class Listener:
     def _bind_check(self) -> Callable[[str], bool]:
         return self._options.bind_check or self._transport.allows_bind
 
+    def _bind_rule(self) -> str:
+        return "in 100.64.0.0/10" if self._mode == "tailscale" else "a private IPv4 or IPv6 unique local address"
+
     def _network_check(self) -> Callable[[str], bool | None]:
         return _not_public if self._mode == "tailscale" else self._options.network_check
 
@@ -650,11 +653,7 @@ class Listener:
                 bind = moved
                 config = replace(config, bind=moved)
         if not self._bind_check()(bind):
-            return self._refuse(
-                "the bind address is not in 100.64.0.0/10"
-                if self._mode == "tailscale"
-                else "the bind address is not a private IPv4 or IPv6 unique local address"
-            )
+            return self._refuse(f"the bind address is not {self._bind_rule()}")
         problem = tls.runtime_problem()
         if problem is not None:
             return self._refuse(problem)
@@ -796,11 +795,7 @@ class Listener:
     def _move_to(self, bind: str, *, persist: bool) -> bool:
         old = self._bind
         if not self._bind_check()(bind):
-            self.log(
-                f"not moving to {bind}: it is not in 100.64.0.0/10"
-                if self._mode == "tailscale"
-                else f"not moving to {bind}: it is not a private IPv4 or IPv6 unique local address"
-            )
+            self.log(f"not moving to {bind}: it is not {self._bind_rule()}")
             return False
         public = self._network_check()(bind)
         if public is None or public:
@@ -850,9 +845,7 @@ class Listener:
                 state = GateState(True)
             except (InterfaceError, OSError, ValueError, TailscaleError) as error:
                 state = GateState(False, None, str(error))
-            if (state.allowed, state.reason) != (self._gate.allowed, self._gate.reason):
-                self.log("Tailscale is ready" if state.allowed else f"network gate closed: {state.reason}")
-            self._gate = state
+            self._set_gate(state, "Tailscale is ready")
 
     def _refresh_gate(self, force: bool = False) -> None:
         if self._mode == "tailscale":
@@ -868,8 +861,11 @@ class Listener:
             self._network_id = self._kept_network_id(found, now, force)
         self._note_fallback()
         state = gate_state(self._live.allowed_networks, self._network_id)
+        self._set_gate(state, "this network is allowed")
+
+    def _set_gate(self, state: GateState, allowed_message: str) -> None:
         if (state.allowed, state.reason) != (self._gate.allowed, self._gate.reason):
-            self.log("this network is allowed" if state.allowed else f"network gate closed: {state.reason}")
+            self.log(allowed_message if state.allowed else f"network gate closed: {state.reason}")
         self._gate = state
 
     def _kept_network_id(self, found: str | None, now: float, force: bool) -> str | None:

@@ -63,7 +63,6 @@ class SendTest(NetCase):
         assert generation is not None
         store = self.store()
         self.assertEqual(store.find_reply_grant(PEER, "tab-a", generation, MESSAGE_ID, self.clock()), "tab-r")
-        self.assertTrue(store.check_reply(PEER, "tab-r", "tab-a", generation, MESSAGE_ID, self.clock()))
         self.assertIsNone(store.find_reply_grant(OTHER, "tab-a", generation, MESSAGE_ID, self.clock()))
         self.assertEqual(self.nudges, [(self.home, PEER)])
 

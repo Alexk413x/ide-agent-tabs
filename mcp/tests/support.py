@@ -10,7 +10,7 @@ import threading
 import time
 import unittest
 from collections.abc import Sequence
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Callable
 
 if TYPE_CHECKING:
     from ide_agent_tabs.messaging.messaging import Messaging
@@ -43,6 +43,22 @@ def close_store(home: str) -> None:
 def follow_up_peers(messaging: Messaging) -> list[str]:
     with messaging._follow_lock:
         return list(messaging._follow_ups)
+
+
+def clean_env(home: str, **extra: str) -> dict[str, str]:
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("IDE_AGENT_TABS", "CLAUDE_PLUGIN", "CLAUDE_CODE_MCP"))}
+    env["IDE_AGENT_TABS_HOME"] = home
+    env.update(extra)
+    return env
+
+
+def wait_until(condition: Callable[[], bool], seconds: float = 5.0, interval: float = 0.02) -> bool:
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        if condition():
+            return True
+        time.sleep(interval)
+    return condition()
 
 
 def settled(service: Service) -> None:
