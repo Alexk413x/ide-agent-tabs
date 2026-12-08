@@ -2517,10 +2517,11 @@ in `vscode/package.json`.
   version and the User-Agent.
 - Each release adds a `## <version>` entry to `CHANGELOG.md` and gets a tag,
   `ide-agent-tabs--v<version>`, made on `main` with `claude plugin tag claude-plugin --push`.
-- A merge to `main` that keeps the version releases nothing: `main` then holds changes that ship with
-  the next version. After CI passes, the release workflow tags the version when its tag is missing,
-  and rebuilds the `release` branch only when that branch holds another version than `main`. To
-  release, merge a version bump.
+- A merge to `main` never releases: `main` holds changes that ship with the next release. To release,
+  merge a version bump, wait for CI to pass on `main`, then start the release workflow by hand
+  (`gh workflow run release.yml --ref main`). It refuses a commit without a passing CI run, tags the
+  version when its tag is missing, and rebuilds the `release` branch only when that branch holds
+  another version than `main`.
 - `node scripts/check-plugin-version.mjs` reports whether `claude-plugin/` changed since the last tag,
   and fails when the version is new and the CHANGELOG lacks its entry.
   CI runs it too; run it locally before you push.
