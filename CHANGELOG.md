@@ -3,6 +3,24 @@
 Each entry names the Claude Code plugin version (`claude-plugin/.claude-plugin/plugin.json`) and the
 bundled IDE versions when they change. Tags are `ide-agent-tabs--v<version>`.
 
+## Unreleased
+
+### Added
+
+- `agent-tabs connector enable|disable|status|serve|pair|revoke`, phase 1 of a Claude Duet connector. It
+  is a remote MCP server with built-in OAuth and a pairing code that lists and messages sessions through
+  the local shared server. It is off until you run `connector enable` in your own terminal and type yes,
+  and `connector disable` closes it at once. It answers only Anthropic's published outbound addresses,
+  apart from the pairing page, and logs every message it sends to `connector/sends.jsonl`. Nothing
+  starts it yet. See "Claude Duet connector" in `docs/design.md`.
+- `agent-tabs connector machines [allow|deny <machine>]`, a list of the machines Claude Duet may reach
+  through the connector. Hub members and WSL guests start allowed; peers trusted by hand, Rex hosts and
+  unknown machines start denied, and allowing one needs `yes` typed in your own terminal. The connector
+  drops denied machines' sessions from `list_sessions`, refuses sends to them before they leave, withholds
+  their messages from `read_messages` and `wait_for_message`, and adds a
+  `list_machines` tool and a `machine` filter on `list_sessions`. Every message it forwards starts with a
+  line saying it came from Claude Duet.
+
 ## 0.14.9
 
 Plugin and MCP server 0.14.9, with VS Code 0.1.41 and JetBrains 0.4.23.
