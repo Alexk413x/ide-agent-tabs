@@ -677,7 +677,7 @@ class CliTest(unittest.TestCase):
         self.assertEqual(
             json.loads(err.getvalue()),
             {
-                "error": "list-ides takes no arguments. Usage: agent-tabs list-ides | jev <status|ask|choose|check|rank|route> | net <id|status|off|trust|grant|revoke|rename|lan|hub|folders|discoverable|auto-update|networks|find|wsl> | server status|stop [--port <port>] | setup [--json] | sync-ides <--hook|--status|--install|--agents|--register|--unregister> [<editor cli or agent>...]"
+                "error": "list-ides takes no arguments. Usage: agent-tabs list-ides | jev <status|ask|choose|check|rank|route> | net <id|status|off|trust|grant|revoke|rename|lan|hub|folders|discoverable|auto-update|networks|find|wsl> | connector <enable|disable|status|serve|pair|revoke|machines> | server status|stop [--port <port>] | setup [--json] | sync-ides <--hook|--status|--install|--agents|--register|--unregister> [<editor cli or agent>...]"
             },
         )
         self.assertEqual(out.getvalue(), b"")
