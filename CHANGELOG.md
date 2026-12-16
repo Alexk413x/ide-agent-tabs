@@ -3,7 +3,9 @@
 Each entry names the Claude Code plugin version (`claude-plugin/.claude-plugin/plugin.json`) and the
 bundled IDE versions when they change. Tags are `ide-agent-tabs--v<version>`.
 
-## Unreleased
+## 0.14.10
+
+Plugin and MCP server 0.14.10. The IDE packages stay at VS Code 0.1.41 and JetBrains 0.4.23.
 
 ### Added
 
