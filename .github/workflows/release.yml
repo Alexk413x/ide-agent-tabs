@@ -59,5 +59,8 @@ jobs:
           sh scripts/release-tree.sh
           git checkout -B release
           git add -A
-          git commit -q -m "Release build of ${TESTED_SHA::7}"
-          git push -f origin release
+          tree=$(git write-tree)
+          parent=""
+          if git fetch -q origin +release:refs/remotes/origin/release; then parent="-p origin/release"; fi
+          commit=$(git commit-tree "$tree" $parent -m "Release build of ${TESTED_SHA::7}")
+          git push origin "$commit:refs/heads/release"
