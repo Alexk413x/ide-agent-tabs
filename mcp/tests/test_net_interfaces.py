@@ -269,6 +269,13 @@ class MacosParsingTest(unittest.TestCase):
             text = f"en0: flags=1<UP> mtu 1500\n\tinet {ADDRESS} netmask {mask}\n"
             self.assertIsNone(interfaces.parse_ifconfig(text, ADDRESS), msg=mask)
 
+    def test_vpn_and_vm_interfaces_are_not_physical(self) -> None:
+        names = {"ipsec0": False, "ppp0": False, "feth1234": False, "bridge100": False, "bridge0": True, "en7": True}
+        for name, physical in names.items():
+            info = interfaces.parse_ifconfig(f"{name}: flags=1<UP> mtu 1500\n\tinet {ADDRESS} netmask 0xffffff00\n", ADDRESS)
+            assert info is not None
+            self.assertEqual((info.alias, info.physical), (name, physical))
+
     def test_interface_for_uses_ifconfig_on_macos(self) -> None:
         run = FakeRun(RunResult(0, IFCONFIG, ""))
         env = Environment(platform="darwin", run=run)

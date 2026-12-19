@@ -41,6 +41,8 @@ _VIRTUAL_WORDS = (
     "zerotier",
 )
 _VIRTUAL_PREFIXES = ("lo", "veth", "docker", "br-", "virbr", "tun", "tap", "wg", "tailscale", "utun", "vmnet", "vboxnet", "zt")
+# bridge0 is the Thunderbolt Bridge, which is hardware. macOS numbers VM and Internet Sharing bridges from 100.
+_MACOS_VIRTUAL = re.compile(r"ipsec|ppp|feth|bridge[1-9][0-9]{2}")
 _IP_TOOLS = ("/usr/sbin/ip", "/sbin/ip", "/usr/bin/ip", "/bin/ip")
 _IFCONFIG_TOOL = "/sbin/ifconfig"
 _IFCONFIG_NAME = re.compile(r"^(\S+?): flags=")
@@ -190,7 +192,8 @@ def parse_ifconfig(text: str, address: str) -> InterfaceInfo | None:
         bits = f"{int(entry.group(2), 16):032b}"
         prefix = bits.count("1")
         if prefix and "01" not in bits:
-            return _info(name, address, prefix, PROFILE_UNKNOWN, not name.lower().startswith(_VIRTUAL_PREFIXES))
+            virtual = name.lower().startswith(_VIRTUAL_PREFIXES) or _MACOS_VIRTUAL.match(name) is not None
+            return _info(name, address, prefix, PROFILE_UNKNOWN, not virtual)
     return None
 
 
