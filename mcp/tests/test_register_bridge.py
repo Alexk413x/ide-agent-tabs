@@ -4,8 +4,10 @@ import json
 import os
 import sys
 import unittest
+from unittest import mock
 
 from config_support import calls, read_json, read_text, write
+from ide_agent_tabs import sync
 from ide_agent_tabs.agent_config import PYTHON_FLAGS
 from ide_agent_tabs.copilot_config import server_entry
 from ide_agent_tabs.register import (
@@ -191,6 +193,8 @@ class BridgeMigration(unittest.TestCase):
         self.assertEqual(refresh_registrations(s.ctx), ([], []))
         self.assertEqual(read_text(s.file("pi")), text)
 
+    # The editor search also looks in /Applications, so a real VS Code there would be run.
+    @mock.patch.object(sync, "find_editor_clis", new=lambda *_: [])  # pyright: ignore[reportUnknownLambdaType]
     def test_the_sync_hook_rewrites_entries_when_the_transport_changes_and_then_stays_quiet(self) -> None:
         h = Home(self)
         s = Setup(self, installed=("pi",), transport="http")
