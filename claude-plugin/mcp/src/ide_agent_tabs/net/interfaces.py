@@ -42,6 +42,9 @@ _VIRTUAL_WORDS = (
 )
 _VIRTUAL_PREFIXES = ("lo", "veth", "docker", "br-", "virbr", "tun", "tap", "wg", "tailscale", "utun", "vmnet", "vboxnet", "zt")
 _IP_TOOLS = ("/usr/sbin/ip", "/sbin/ip", "/usr/bin/ip", "/bin/ip")
+_IFCONFIG_TOOL = "/sbin/ifconfig"
+_IFCONFIG_NAME = re.compile(r"^(\S+?): flags=")
+_IFCONFIG_INET = re.compile(r"^\s+inet (\S+)(?: --> \S+)? netmask 0x([0-9a-fA-F]{8})\b")
 
 # NetworkCategory goes through [string] because ConvertTo-Json writes an enum as a number.
 _QUERY_SCRIPT = (
@@ -174,6 +177,32 @@ def parse_ip_json(text: str, address: str) -> InterfaceInfo | None:
     return None
 
 
+def parse_ifconfig(text: str, address: str) -> InterfaceInfo | None:
+    name = ""
+    for line in text.splitlines():
+        header = _IFCONFIG_NAME.match(line)
+        if header is not None:
+            name = header.group(1)
+            continue
+        entry = _IFCONFIG_INET.match(line)
+        if entry is None or entry.group(1) != address or not is_safe_alias(name):
+            continue
+        bits = f"{int(entry.group(2), 16):032b}"
+        prefix = bits.count("1")
+        if prefix and "01" not in bits:
+            return _info(name, address, prefix, PROFILE_UNKNOWN, not name.lower().startswith(_VIRTUAL_PREFIXES))
+    return None
+
+
+def _macos_interface(address: str, env: Environment) -> InterfaceInfo:
+    result = None
+    if os.path.isfile(_IFCONFIG_TOOL):
+        with contextlib.suppress(OSError, TimeoutError):
+            result = env.run(_IFCONFIG_TOOL, ["-a"], timeout=QUERY_TIMEOUT_S)
+    found = parse_ifconfig(result.stdout, address) if result is not None and result.code == 0 else None
+    return found if found is not None else _info("", address, 32, PROFILE_UNKNOWN, True)
+
+
 def _posix_interface(address: str, env: Environment) -> InterfaceInfo:
     tool = next((path for path in _IP_TOOLS if os.path.isfile(path)), None)
     if tool is not None:
@@ -194,6 +223,8 @@ def interface_for(address: str, env: Environment | None = None) -> InterfaceInfo
     try:
         if env.platform == "win32":
             return _windows_interface(address, env)
+        if env.platform == "darwin":
+            return _macos_interface(address, env)
         return _posix_interface(address, env)
     except LoginTaskError as error:
         raise InterfaceError(str(error)) from error
