@@ -5,8 +5,10 @@ import os
 import sys
 import time
 import unittest
+from unittest import mock
 
 from config_support import context, fake_cli, make_source, read_json, read_text, system_env, write
+from ide_agent_tabs import editor_clis
 from ide_agent_tabs.register import config_file
 from ide_agent_tabs.server_copy import current_build, read_python, server_copy_path
 from ide_agent_tabs.sync import (
@@ -36,6 +38,11 @@ class Home:
         self.write_bundle(vscode, jetbrains)
         self.env = system_env({"PATH": self.bin, "PI_CODING_AGENT_DIR": os.path.join(self.user, ".pi")})
         self.ctx = context(make_source(self.root), self.user, self.env)
+        # The editor search also looks in /Applications, so a real editor there would be run.
+        no_locations: dict[str, list[str]] = {cli: [] for cli in editor_clis.EDITOR_CLIS}
+        search = mock.patch.object(editor_clis, "editor_cli_locations", return_value=no_locations)
+        search.start()
+        test.addCleanup(search.stop)
 
     def write_bundle(self, vscode: str, jetbrains: str) -> None:
         write(os.path.join(self.bundle, "versions.json"), json.dumps({"vscode": vscode, "jetbrains": jetbrains}))

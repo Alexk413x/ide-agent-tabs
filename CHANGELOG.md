@@ -3,6 +3,16 @@
 Each entry names the Claude Code plugin version (`claude-plugin/.claude-plugin/plugin.json`) and the
 bundled IDE versions when they change. Tags are `ide-agent-tabs--v<version>`.
 
+## 0.14.11
+
+Plugin and MCP server 0.14.11. The IDE packages stay at VS Code 0.1.41 and JetBrains 0.4.23.
+
+### Fixed
+
+- On macOS, Agent Tabs reads network interfaces with `ifconfig`. Before, it found no interface for the
+  machine's own address, so `net status` reported "no network interface is known to carry" a working
+  Tailscale address and LAN mode could not tell a VPN or VM interface from a real one.
+
 ## 0.14.10
 
 Plugin and MCP server 0.14.10. The IDE packages stay at VS Code 0.1.41 and JetBrains 0.4.23.
