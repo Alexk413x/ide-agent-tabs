@@ -243,6 +243,48 @@ class PosixTest(unittest.TestCase):
             self.assertEqual(interfaces.require_lan_ready(ADDRESS, env).alias, "eth0")
 
 
+IFCONFIG = """lo0: flags=8049<UP,LOOPBACK,RUNNING,MULTICAST> mtu 16384
+\tinet 127.0.0.1 netmask 0xff000000
+en0: flags=8863<UP,BROADCAST,SMART,RUNNING,SIMPLEX,MULTICAST> mtu 1500
+\tether 00:00:5e:00:53:01
+\tinet6 fe80::1%en0 prefixlen 64 secured scopeid 0xb
+\tinet 192.168.1.10 netmask 0xffffff00 broadcast 192.168.1.255
+utun0: flags=8051<UP,POINTOPOINT,RUNNING,MULTICAST> mtu 1280
+\tinet 100.64.0.7 --> 100.64.0.7 netmask 0xffffffff
+"""
+
+
+class MacosParsingTest(unittest.TestCase):
+    def test_a_physical_interface_is_read(self) -> None:
+        info = interfaces.parse_ifconfig(IFCONFIG, ADDRESS)
+        self.assertEqual(info, InterfaceInfo("en0", ADDRESS, 24, "192.168.1.0/24", "unknown", True))
+
+    def test_a_tunnel_address_is_read_and_is_not_physical(self) -> None:
+        info = interfaces.parse_ifconfig(IFCONFIG, "100.64.0.7")
+        self.assertEqual(info, InterfaceInfo("utun0", "100.64.0.7", 32, "100.64.0.7/32", "unknown", False))
+
+    def test_an_address_that_is_not_listed_or_a_bad_mask_gives_none(self) -> None:
+        self.assertIsNone(interfaces.parse_ifconfig(IFCONFIG, "192.168.1.1"))
+        for mask in ("0x00000000", "0xff00ff00", "nope"):
+            text = f"en0: flags=1<UP> mtu 1500\n\tinet {ADDRESS} netmask {mask}\n"
+            self.assertIsNone(interfaces.parse_ifconfig(text, ADDRESS), msg=mask)
+
+    def test_vpn_and_vm_interfaces_are_not_physical(self) -> None:
+        names = {"ipsec0": False, "ppp0": False, "feth1234": False, "bridge100": False, "bridge0": True, "en7": True}
+        for name, physical in names.items():
+            info = interfaces.parse_ifconfig(f"{name}: flags=1<UP> mtu 1500\n\tinet {ADDRESS} netmask 0xffffff00\n", ADDRESS)
+            assert info is not None
+            self.assertEqual((info.alias, info.physical), (name, physical))
+
+    def test_interface_for_uses_ifconfig_on_macos(self) -> None:
+        run = FakeRun(RunResult(0, IFCONFIG, ""))
+        env = Environment(platform="darwin", run=run)
+        with mock.patch.object(interfaces.os.path, "isfile", side_effect=lambda path: path == "/sbin/ifconfig"):  # pyright: ignore[reportUnknownLambdaType]
+            info = interfaces.interface_for("100.64.0.7", env)
+        self.assertEqual((run.calls[0][0], run.calls[0][1]), ("/sbin/ifconfig", ["-a"]))
+        self.assertEqual(info.alias, "utun0")
+
+
 class AliasTest(unittest.TestCase):
     def test_safe_aliases(self) -> None:
         for alias in ("Ethernet", "Wi-Fi", "Ethernet 2", "vEthernet (Default Switch)", "a"):
