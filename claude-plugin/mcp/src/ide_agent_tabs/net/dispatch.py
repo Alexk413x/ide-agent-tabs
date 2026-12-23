@@ -20,7 +20,7 @@ from ..messaging.store import MESSAGE_ID, send_message
 from . import link, rex_inbox, wire
 from .audit import ADMITTED, REFUSED, Audit, AuditError, AuditRecord
 from .hubsync import HubRefusal, HubSync
-from .link_host import LinkError, LinkUnanswered, guest_peer_id, is_link_peer
+from .link_host import LinkError, guest_peer_id, is_link_peer
 from .outbound import is_inside, live_presences, shell_safe_folder
 from .policy import (
     FolderGrant,
@@ -55,26 +55,11 @@ class TabService(Protocol):
     def list_tabs(self, ide: str | None = None) -> dict[str, Any]: ...
 
 
-def _asked_to_retry(reply: dict[str, Any], peer: str) -> dict[str, Any]:
-    if is_rex_peer(peer):
-        reply["retry"] = True
-    return reply
-
-
 class _Refusal(Exception):
-    def __init__(self, reason: str, outcome: str = "refused", retry: bool = False, unconfirmed: bool = False) -> None:
+    def __init__(self, reason: str, outcome: str = "refused") -> None:
         super().__init__(reason)
         self.reason = reason
         self.outcome = outcome
-        self.retry = retry
-        self.unconfirmed = unconfirmed
-
-
-@dataclass
-class _GuestMisses:
-    unreachable: bool = False
-    unconfirmed: bool = False
-    temporary: bool = False
 
 
 @dataclass
@@ -190,23 +175,18 @@ class NetDispatcher:
             self._audit.check()
         except AuditError as e:
             self._log(f"net: refusing a request: {e}")
-            return _asked_to_retry(wire.refused_reply(reply_id), trace.peer)
+            return wire.refused_reply(reply_id)
         reply: dict[str, Any]
         reason = "ok"
-        retry = unconfirmed = False
         try:
             reply = wire.ok_reply(reply_id, self._process(trace, request))
         except _Refusal as r:
             reason, trace.outcome = r.reason, r.outcome
             reply = wire.refused_reply(reply_id, r.reason)
-            retry, unconfirmed = r.retry, r.unconfirmed
         except Exception as e:  # noqa: BLE001 - any internal failure becomes the generic refusal
             self._log(f"net: {trace.op or 'request'} failed: {type(e).__name__}")
             reason, trace.outcome = "internal", "failed"
             reply = wire.refused_reply(reply_id)
-            retry = True
-        if retry and reply.get("ok") is False and is_rex_peer(trace.peer):
-            reply = {**reply, "retry": True, **({"unconfirmed": True} if unconfirmed else {})}
         try:
             self._audit.write(
                 AuditRecord(
@@ -223,7 +203,7 @@ class NetDispatcher:
         except AuditError as e:
             self._log(f"net: {e}")
             if not trace.effect:
-                return _asked_to_retry(wire.refused_reply(reply_id), trace.peer)
+                return wire.refused_reply(reply_id)
         return reply
 
     def is_remote_origin(self, tab_id: str) -> str | None:
@@ -305,42 +285,24 @@ class NetDispatcher:
             return [], []
         return cached[0], cached[1] or []
 
-    def _ask_guest(
-        self, label: str, trace: _Trace, request: object, timeout_s: float, misses: _GuestMisses | None = None
-    ) -> dict[str, Any] | None:
+    def _ask_guest(self, label: str, trace: _Trace, request: object, timeout_s: float) -> dict[str, Any] | None:
         hub = link.hub_for(self.home)
         if hub is None:
             return None
         try:
             reply = hub.call_guest(label, trace.peer, request, timeout_s)
-        except LinkError as e:
-            if misses is not None:
-                misses.unreachable = True
-                misses.unconfirmed = misses.unconfirmed or isinstance(e, LinkUnanswered)
+        except LinkError:
             return None
         body = reply.get("body")
-        if reply.get("ok") is True and isinstance(body, dict):
-            return body  # pyright: ignore[reportUnknownVariableType]
-        if misses is not None and reply.get("retry") is True:
-            misses.temporary = True
-        return None
+        return body if reply.get("ok") is True and isinstance(body, dict) else None  # pyright: ignore[reportUnknownVariableType]
 
     def _send_to_guest(self, trace: _Trace, grant: PeerGrant, store: NetStore, request: object, to: str) -> dict[str, Any] | None:
         guests = self._guests(trace, grant)
         listed = [label for label in guests if any(s.id == to for s in self._guest_inventory(store, label)[0])]
-        misses = _GuestMisses()
         for label in listed + [label for label in guests if label not in listed]:
-            found = self._ask_guest(label, trace, request, GUEST_SEND_TIMEOUT_S, misses)
+            found = self._ask_guest(label, trace, request, GUEST_SEND_TIMEOUT_S)
             if found is not None:
                 return found
-        if misses.unconfirmed:
-            # The guest may hold the message, so a failed audit write must not replace this reply.
-            trace.effect = True
-            raise _Refusal("guest-unanswered", retry=True, unconfirmed=True)
-        if misses.temporary:
-            raise _Refusal("guest-refused", retry=True)
-        if misses.unreachable:
-            raise _Refusal("guest-unreachable", retry=True)
         return None
 
     def _open_in_guest(
@@ -613,8 +575,7 @@ class NetDispatcher:
             return str(send_message(self.home, out, limit_sender=one_session, message_id=message_id)["id"])
         except (MailError, OSError) as e:
             self._log(f"net: delivering a message failed: {type(e).__name__}")
-            temporary = isinstance(e, OSError) or getattr(e, "temporary", False) is True
-            raise _Refusal(reason, "failed", retry=temporary) from None
+            raise _Refusal(reason, "failed") from None
 
     def _close(
         self, trace: _Trace, policy: Policy, grant: PeerGrant, request_id: str, request: object, body: wire.CloseBody
@@ -708,7 +669,7 @@ class NetDispatcher:
             if not self._guests(trace, grant):
                 raise _Refusal("no-session")
             if not self._rate_allows(peer, grant.messages_per_minute):
-                raise _Refusal("rate-limit", retry=True)
+                raise _Refusal("rate-limit")
             delivered = self._send_to_guest(trace, grant, store, request, body.to)
             if delivered is None:
                 raise _Refusal("no-session")
@@ -717,7 +678,7 @@ class NetDispatcher:
             self._remember(peer, request_id, digest, delivered)
             return delivered
         if not self._rate_allows(peer, grant.messages_per_minute):
-            raise _Refusal("rate-limit", retry=True)
+            raise _Refusal("rate-limit")
         trace.admitted = True
         trace.effect = True
         # A Rex sender names its message id in the request and waits for that id, so the stored message keeps it.

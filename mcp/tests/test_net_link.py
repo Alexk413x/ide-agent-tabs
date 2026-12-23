@@ -427,18 +427,6 @@ class CallGuestTest(HubCase):
         late = {"op": "reply", "guest": LABEL, "session": SESSION, "id": call["id"], "reply": {"ok": True}}
         self.assertEqual(self.hub.handle(late), {"ok": False})
 
-    def test_only_a_request_the_guest_took_counts_as_unanswered(self) -> None:
-        self.link_up()
-        with self.assertRaises(LinkError) as never_taken:
-            self.hub.call_guest(LABEL, HOST_PEER, {"id": "r1"}, 0.05)
-        outcome = Outcome(lambda: self.hub.call_guest(LABEL, HOST_PEER, {"id": "r2"}, 10))
-        self.collect(1)
-        self.bye()
-        outcome.wait(self)
-        self.assertIsInstance(outcome.error, LinkError)
-        self.assertNotIsInstance(never_taken.exception, link_host.LinkUnanswered)
-        self.assertIsInstance(outcome.error, link_host.LinkUnanswered)
-
     def test_a_guest_that_never_linked_is_not_linked(self) -> None:
         with self.assertRaises(LinkError) as caught:
             self.hub.call_guest("wsl-other", HOST_PEER, {})

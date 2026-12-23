@@ -14,9 +14,8 @@ from ide_agent_tabs.messaging.db import MailError
 from ide_agent_tabs.messaging.sessions import update_presence
 from ide_agent_tabs.messaging.store import MAX_SENT_PER_MINUTE, mail_to, stored_for
 from ide_agent_tabs.net import dispatch, policy, wire
-from ide_agent_tabs.net.audit import LISTINGS_FILE, AuditError, audit_path
+from ide_agent_tabs.net.audit import LISTINGS_FILE, audit_path
 from ide_agent_tabs.net.dispatch import NetDispatcher, folder_problem, session_generation
-from ide_agent_tabs.net.link_host import LinkError
 from ide_agent_tabs.net.origin import Caller, OriginChecker
 from ide_agent_tabs.net.outbound import FOLDER_NOT_ALLOWED, PEER_REFUSED, Outbound, OutboundError
 from ide_agent_tabs.net.policy import FolderGrant, PeerGrant, Policy
@@ -797,31 +796,6 @@ class SendTest(DispatchCase):
         self.assertEqual(reply["body"], {"id": request_id})
         self.assertEqual([m["id"] for m in mail_to(self.home, "local-1")], [request_id])
 
-    def test_a_rex_send_that_hits_a_limit_asks_to_be_retried_and_a_permanent_refusal_does_not(self) -> None:
-        rex_peer = "rex:" + "0123456789abcdef" * 2
-        rex_grant = self.peer_grant(device_id=rex_peer, label="rexhost", member=True, messages_per_minute=1)
-        write_presence(self.home, "local-1")
-        with mock.patch.object(
-            dispatch.rex_inbox, "rex_grant_for", side_effect=lambda _home, peer: rex_grant if peer == rex_peer else None
-        ):
-            self.assertTrue(self.handle(self.send_request("local-1", "one", request_id="m-0000000000000001"), peer=rex_peer)["ok"])
-            limited = self.handle(self.send_request("local-1", "two", request_id="m-0000000000000002"), peer=rex_peer)
-            too_long = self.handle(self.send_request("local-1", "x" * 40_000, request_id="m-0000000000000003"), peer=rex_peer)
-        self.assertEqual(limited.get("retry"), True)
-        self.assertEqual((too_long.get("retry"), too_long.get("ok")), (None, False))
-
-    def test_a_rex_request_that_the_audit_log_cannot_take_asks_to_be_retried(self) -> None:
-        rex_peer = "rex:" + "0123456789abcdef" * 2
-        rex_grant = self.peer_grant(device_id=rex_peer, label="rexhost", member=True)
-        write_presence(self.home, "local-1")
-        with (
-            mock.patch.object(dispatch.rex_inbox, "rex_grant_for", side_effect=lambda _home, peer: rex_grant if peer == rex_peer else None),
-            mock.patch.object(self.dispatcher._audit, "check", side_effect=AuditError("the audit log can't be written")),
-        ):
-            reply = self.handle(self.send_request("local-1", "hi", request_id="m-0000000000000004"), peer=rex_peer)
-        self.assertEqual((reply.get("retry"), reply.get("ok")), (True, False))
-        self.assertEqual(mail_to(self.home, "local-1"), [])
-
     def test_a_rex_message_forwarded_to_a_guest_is_stored_under_the_id_its_sender_gave(self) -> None:
         rex_peer = "rex:" + "0123456789abcdef" * 2
         rex_grant = self.peer_grant(device_id=rex_peer, label="rexhost", member=True)
@@ -854,21 +828,6 @@ class SendTest(DispatchCase):
         self.assertTrue(reply["ok"], self.last_audit())
         self.assertEqual(reply["body"], {"id": "m-0123456789abcdef"})
         self.assertEqual([m["id"] for m in mail_to(self.home, "local-1")], ["m-0123456789abcdef"])
-
-    def test_a_rex_send_to_a_guest_that_cannot_be_reached_asks_to_be_retried(self) -> None:
-        rex_peer = "rex:" + "0123456789abcdef" * 2
-        rex_grant = self.peer_grant(device_id=rex_peer, label="rexhost", member=True)
-        hub = mock.Mock()
-        hub.call_guest.side_effect = LinkError("the guest is not linked")
-        with (
-            mock.patch.object(dispatch.rex_inbox, "rex_grant_for", side_effect=lambda _home, peer: rex_grant if peer == rex_peer else None),
-            mock.patch.object(dispatch.link, "hub_for", return_value=hub),
-            mock.patch.object(self.dispatcher, "_guests", return_value=["guest-a"]),
-            mock.patch.object(self.dispatcher, "_guest_inventory", return_value=([], [])),
-        ):
-            reply = self.handle(self.send_request("local-1", "hi", request_id="m-0000000000000005"), peer=rex_peer)
-        self.assertEqual((reply.get("retry"), reply.get("ok")), (True, False))
-        self.assertEqual(mail_to(self.home, "local-1"), [])
 
     def test_a_repeated_send_returns_the_first_reply_without_another_message(self) -> None:
         write_presence(self.home, "local-1")

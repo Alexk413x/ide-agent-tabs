@@ -178,10 +178,10 @@ def _insert_checked(
         else 0
     )
     if sent_last_minute >= MAX_SENT_PER_MINUTE:
-        raise MailError(f"this session sent {MAX_SENT_PER_MINUTE} messages in the last minute; wait before sending more", temporary=True)
+        raise MailError(f"this session sent {MAX_SENT_PER_MINUTE} messages in the last minute; wait before sending more")
     unread = _count(db, "SELECT count(*) AS n FROM messages WHERE route = 'agent-tabs' AND to_id = ? AND state = 'unread'", out["to"])
     if unread >= MAX_UNREAD:
-        raise MailError(f"session {out['to']} already has {MAX_UNREAD} unread messages; wait until it reads them", temporary=True)
+        raise MailError(f"session {out['to']} already has {MAX_UNREAD} unread messages; wait until it reads them")
     db.run(
         "INSERT INTO messages (id, route, from_id, from_name, from_agent, from_path, to_id, to_name, text, reply_to, sent_at, sent_ms, "
         "digest, delivery, state, state_ms) VALUES (?, 'agent-tabs', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'unread', ?)",
@@ -238,7 +238,7 @@ def send_message(
                 attempt += 1
                 continue
             if is_full(e):
-                raise MailError("the disk is full; the message was not sent", temporary=True) from e
+                raise MailError("the disk is full; the message was not sent") from e
             raise
         if not sent.get("duplicate"):
             from .wake import notify_local
