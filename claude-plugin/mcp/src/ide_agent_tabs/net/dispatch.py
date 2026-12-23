@@ -17,7 +17,7 @@ from typing import Any, Callable, Protocol
 from ..liveness import pid_alive
 from ..messaging.db import MailError
 from ..messaging.sessions import Presence, is_session_id, live_session
-from ..messaging.store import MESSAGE_ID, send_message
+from ..messaging.store import MESSAGE_ID, MailboxFullError, send_message
 from . import link, rex_inbox, wire
 from .audit import ADMITTED, REFUSED, Audit, AuditError, AuditRecord
 from .hubsync import HubRefusal, HubSync
@@ -58,10 +58,11 @@ class TabService(Protocol):
 
 
 class _Refusal(Exception):
-    def __init__(self, reason: str, outcome: str = "refused") -> None:
+    def __init__(self, reason: str, outcome: str = "refused", why: str | None = None) -> None:
         super().__init__(reason)
         self.reason = reason
         self.outcome = outcome
+        self.why = why
 
 
 @dataclass
@@ -187,10 +188,11 @@ class NetDispatcher:
             return wire.refused_reply(reply_id)
         reply: dict[str, Any]
         reason = "ok"
+        why: str | None = None
         try:
             reply = wire.ok_reply(reply_id, self._process(trace, request))
         except _Refusal as r:
-            reason, trace.outcome = r.reason, r.outcome
+            reason, trace.outcome, why = r.reason, r.outcome, r.why
             reply = wire.refused_reply(reply_id, r.reason)
         except Exception as e:  # noqa: BLE001 - any internal failure becomes the generic refusal
             self._log(f"net: {trace.op or 'request'} failed: {type(e).__name__}")
@@ -215,7 +217,7 @@ class NetDispatcher:
                 return wire.refused_reply(reply_id)
         # For the pull loop's notice. A reply that goes back over the wire can't carry the key.
         if reply.get("ok") is False and is_pulled_host(trace.peer):
-            reply = {**reply, "why": reason}
+            reply = {**reply, "why": why or reason}
         return reply
 
     def is_remote_origin(self, tab_id: str) -> str | None:
@@ -606,7 +608,7 @@ class NetDispatcher:
             return str(send_message(self.home, out, limit_sender=one_session, message_id=message_id)["id"])
         except (MailError, OSError) as e:
             self._log(f"net: delivering a message failed: {type(e).__name__}")
-            raise _Refusal(reason, "failed") from None
+            raise _Refusal(reason, "failed", "mailbox-full" if isinstance(e, MailboxFullError) else None) from None
 
     def _close(
         self, trace: _Trace, policy: Policy, grant: PeerGrant, request_id: str, request: object, body: wire.CloseBody

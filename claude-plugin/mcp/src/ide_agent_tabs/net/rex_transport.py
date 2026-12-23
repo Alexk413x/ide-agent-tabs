@@ -445,10 +445,11 @@ class PullLoop:
 
     def _owed_for(self, key: str) -> dict[str, dict[str, Any]]:
         if key not in self._owed:
+            # A file that can't be read raises: taken as empty, the next save would lose the notices in it.
+            text = read_text_if_exists(self._owed_file(key))
             try:
-                text = read_text_if_exists(self._owed_file(key))
                 value = wire.parse_json(text.encode("utf-8")) if text is not None else None
-            except (wire.WireError, OSError):
+            except wire.WireError:
                 value = None
             found = value.items() if isinstance(value, dict) else ()  # pyright: ignore[reportUnknownVariableType]
             self._owed[key] = {
@@ -459,6 +460,7 @@ class PullLoop:
                 and isinstance(entry, dict)
                 and all(isinstance(entry.get(field), str) for field in ("id", "to", "from", "why"))  # pyright: ignore[reportUnknownMemberType]
                 and isinstance(entry.get("tries"), int)  # pyright: ignore[reportUnknownMemberType]
+                and isinstance(entry.get("batch", ""), str)  # pyright: ignore[reportUnknownMemberType]
             }
         return self._owed[key]
 
@@ -481,7 +483,12 @@ class PullLoop:
         # One send for each pull and one back-off for the host, so owed notices can't hold up the other hosts.
         owed = self._owed_for(key)
         now = self._now()
-        stale = [name for name in owed if now - _sent_ms(name) > rexlink.QUEUE_KEPT_MS]
+        # A batch ages as one, so it is never sent again with fewer lines under a new id.
+        newest: dict[str, int] = {}
+        for name, entry in owed.items():
+            group = entry.get("batch", name)
+            newest[group] = max(newest.get(group, 0), _sent_ms(name))
+        stale = [name for name, entry in owed.items() if now - newest[entry.get("batch", name)] > rexlink.QUEUE_KEPT_MS]
         if stale:
             self._drop_notices(key, stale)
             owed = self._owed_for(key)
@@ -489,8 +496,15 @@ class PullLoop:
         if not owed or now < due:
             return
         # The fewest tries go first, so a sender that keeps refusing holds up no other.
-        first = owed[min(owed, key=lambda n: (owed[n]["tries"], n))]
-        batch = [n for n in sorted(owed) if (owed[n]["from"], owed[n]["tries"]) == (first["from"], first["tries"])][:NOTICE_LINES]
+        oldest = min(owed, key=lambda n: (owed[n]["tries"], n))
+        first = owed[oldest]
+        if "batch" in first:
+            batch = [n for n in sorted(owed) if owed[n].get("batch") == first["batch"]]
+        else:
+            batch = [n for n in sorted(owed) if owed[n]["from"] == first["from"] and "batch" not in owed[n]][:NOTICE_LINES]
+            # Recorded before the send: every retry holds the same lines, so the other machine stores the notice once.
+            owed = {n: {**entry, "batch": oldest} if n in batch else entry for n, entry in owed.items()}
+            self._save_owed(key, owed)
         if self._tell(label, first["from"], [owed[n] for n in batch]):
             self._notice_backoff.pop(key, None)
             self._save_owed(key, {n: entry for n, entry in owed.items() if n not in batch})

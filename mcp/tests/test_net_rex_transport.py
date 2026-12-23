@@ -675,6 +675,37 @@ class NoticeTest(NoticeCase):
         self.run_for(2 * 60_000)
         self.assertEqual([n["body"]["to"] for n in self.notices()][:2], ["tab-closed", "tab-open"])
 
+    def test_a_retried_notice_keeps_its_id_when_more_refusals_from_the_sender_fail_beside_it(self) -> None:
+        answers = iter([False, False, False])
+        self.rex_b.responder = lambda _s, r: wire.ok_reply(r["id"], {"id": r["id"]}) if next(answers, True) else None
+        first = self.refused()
+        self.loop.tick()
+        self.clock.at += FAST_PULL_MS
+        second = self.refused()
+        self.keep_active_for(20 * 60_000)
+        self.assertGreater(len(self.notices()), 3)
+        for rid in (first, second):
+            self.assertEqual(len({n["id"] for n in self.notices() if rid in n["body"]["text"]}), 1, rid)
+
+    def test_a_record_of_owed_notices_that_cannot_be_read_is_not_overwritten(self) -> None:
+        self.rex_b.responder = lambda _sender, _request: None
+        first = self.refused()
+        self.loop.tick()
+        self.loop = self.make_loop()
+        read = rex_transport_module.read_text_if_exists
+
+        def fail_for_owed(path: str) -> str | None:
+            if os.path.basename(os.path.dirname(path)) == "owed":
+                raise PermissionError("held by another process")
+            return read(path)
+
+        self.refused()
+        self.clock.at += SLOW_PULL_MS
+        with mock.patch.object(rex_transport_module, "read_text_if_exists", fail_for_owed), self.assertRaises(OSError):
+            self.loop.tick()
+        with open(os.path.join(self.home, "rex", "owed", f"{REX_NAME}.json"), encoding="utf-8") as f:
+            self.assertEqual([e["id"] for e in json.load(f).values()], [first])
+
     def test_an_owed_notice_leaves_the_pulls_as_they_are_without_one(self) -> None:
         def pulls_over_an_hour() -> int:
             before = self.pulls()

@@ -12,7 +12,7 @@ from unittest import mock
 from ide_agent_tabs.ide_client import ide_caller
 from ide_agent_tabs.messaging.db import MailError
 from ide_agent_tabs.messaging.sessions import update_presence
-from ide_agent_tabs.messaging.store import MAX_SENT_PER_MINUTE, mail_to, stored_for
+from ide_agent_tabs.messaging.store import MAX_SENT_PER_MINUTE, MAX_UNREAD, mail_to, send_message, stored_for
 from ide_agent_tabs.net import dispatch, policy, wire
 from ide_agent_tabs.net.audit import LISTINGS_FILE, audit_path
 from ide_agent_tabs.net.dispatch import NetDispatcher, folder_problem, session_generation
@@ -818,6 +818,18 @@ class SendTest(DispatchCase):
             [r.get("why") for r in (unanswered, never_taken, full, absent)],
             ["guest-unanswered", "guest-unreachable", "delivery-failed", "no-session"],
         )
+
+    def test_a_full_mailbox_is_named_as_the_reason_here_and_in_a_guest(self) -> None:
+        write_presence(self.home, "local-1")
+        for n in range(MAX_UNREAD):
+            send_message(self.home, {"from": {"id": f"s{n}", "agent": "x", "path": ""}, "to": "local-1", "text": str(n)})
+        peer = "rex:office-pc"
+        grant = self.peer_grant(device_id=peer, label="rexhost", member=True)
+        with mock.patch.object(dispatch.rex_inbox, "rex_grant_for", side_effect=lambda _home, p: grant if p == peer else None):
+            here = self.handle(self.send_request("local-1", "hi", request_id="m-0000000000000008"), peer=peer)
+        self.assertEqual((here["why"], self.last_audit()["reason"]), ("mailbox-full", "delivery-failed"))
+        guest = self.send_to_a_guest({"ok": False, "why": here["why"]})
+        self.assertEqual(guest["why"], "mailbox-full")
 
     def test_a_refusal_that_goes_back_over_the_wire_carries_no_extra_key(self) -> None:
         for peer in ("rex:" + "0123456789abcdef" * 2, PEER):

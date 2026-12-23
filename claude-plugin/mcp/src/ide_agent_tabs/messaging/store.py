@@ -135,6 +135,10 @@ def _count(db: Db, text: str, *args: object) -> int:
     return int(row["n"]) if row is not None else 0
 
 
+class MailboxFullError(MailError):
+    pass
+
+
 def _insert_checked(
     db: Db,
     out: Message,
@@ -181,7 +185,7 @@ def _insert_checked(
         raise MailError(f"this session sent {MAX_SENT_PER_MINUTE} messages in the last minute; wait before sending more")
     unread = _count(db, "SELECT count(*) AS n FROM messages WHERE route = 'agent-tabs' AND to_id = ? AND state = 'unread'", out["to"])
     if unread >= MAX_UNREAD:
-        raise MailError(f"session {out['to']} already has {MAX_UNREAD} unread messages; wait until it reads them")
+        raise MailboxFullError(f"session {out['to']} already has {MAX_UNREAD} unread messages; wait until it reads them")
     db.run(
         "INSERT INTO messages (id, route, from_id, from_name, from_agent, from_path, to_id, to_name, text, reply_to, sent_at, sent_ms, "
         "digest, delivery, state, state_ms) VALUES (?, 'agent-tabs', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'unread', ?)",
