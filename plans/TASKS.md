@@ -13,6 +13,7 @@
 
 ## Done
 
+- 2026-12-22 22:05, `97dbfef` (fix/known-bugs): `test_ide_launch.FallbackTest` budget raised from 0.2 s to 2.0 s, with the sync window at 60 ms. Cause: a sleep of 10 ms woke after about 200 ms on this machine, so the launch budget ended before the window was checked and the open returned the fallback, not pending (`KeyError: 'pending'`). Evidence: the unchanged test failed 15 to 27 of 20 to 40 runs at 0.2 s and 0 of 15 at 2.0 s; FallbackTest 10 of 10 passes; full `scripts/check.mjs` exits 0 (3.13: 3460 OK; 3.9: 3460 OK; mod 124; ide 180 pass).
 - 2026-12-18 20:30, release 0.14.11 (1f532fc): the macOS fixes are published and tagged. Evidence: all 14 CI jobs passed on that commit, two of them on a re-run (a failed Android Studio download, and the Windows lock failure in Planned), and the release run 50443477088 succeeded. On a Mac, `net status` shows the listener and the shared server on 0.14.11, and both hub members online.
 
 - 2026-12-18 19:58, release 0.14.11: isolate `test_sync` from installed editors. Two of its tests failed on a Mac that has Antigravity IDE installed. Evidence: `node scripts/check.mjs --skip-ide` passes on that Mac.
