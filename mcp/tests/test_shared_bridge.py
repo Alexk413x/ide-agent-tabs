@@ -14,6 +14,7 @@ from typing import Any, Callable, NamedTuple
 from urllib.parse import quote
 
 from ide_agent_tabs.shared import bridge as bridge_module
+from ide_agent_tabs.shared.ancestry import LOOKUP_TIMEOUT_S
 from ide_agent_tabs.shared.bridge import (
     Output,
     Pending,
@@ -29,7 +30,6 @@ from ide_agent_tabs.shared.bridge import (
     open_loopback,
     owner_is_self,
 )
-from ide_agent_tabs.shared.ancestry import LOOKUP_TIMEOUT_S
 from ide_agent_tabs.shared.headers import helper_headers, option_env
 from ide_agent_tabs.shared.peer import LocalEndpoint
 from ide_agent_tabs.shared.state import SERVICE, ServerState, ensure_token, health_proof, write_state
