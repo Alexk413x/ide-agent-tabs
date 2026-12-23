@@ -4,6 +4,7 @@ import contextlib
 import hashlib
 import json
 import os
+import re
 import sqlite3
 import stat
 import sys
@@ -20,7 +21,7 @@ from ..messaging.store import MESSAGE_ID, send_message
 from . import link, rex_inbox, wire
 from .audit import ADMITTED, REFUSED, Audit, AuditError, AuditRecord
 from .hubsync import HubRefusal, HubSync
-from .link_host import LinkError, guest_peer_id, is_link_peer
+from .link_host import LinkError, LinkUnanswered, guest_peer_id, is_link_peer
 from .outbound import is_inside, live_presences, shell_safe_folder
 from .policy import (
     FolderGrant,
@@ -33,7 +34,7 @@ from .policy import (
     model_ok,
 )
 from .remote_launch import RemoteLaunchError, claude_help_text, plan_remote_open
-from .rexlink import is_rex_peer
+from .rexlink import is_pulled_host, is_rex_peer
 from .store import COMPLETED, ConflictError, NetStore, NetStoreError, Reservation, db_path
 from .transport import network_enabled
 
@@ -45,6 +46,7 @@ GUEST_INVENTORY_MAX_AGE_MS = 150_000
 MINUTE_MS = 60_000
 HOUR_MS = 3_600_000
 MAX_NOTICES = 256
+_REASON = re.compile(r"[a-z-]{1,40}")
 
 
 class TabService(Protocol):
@@ -60,6 +62,13 @@ class _Refusal(Exception):
         super().__init__(reason)
         self.reason = reason
         self.outcome = outcome
+
+
+@dataclass
+class _GuestMisses:
+    unanswered: bool = False
+    unreachable: bool = False
+    reason: str | None = None
 
 
 @dataclass
@@ -204,6 +213,9 @@ class NetDispatcher:
             self._log(f"net: {e}")
             if not trace.effect:
                 return wire.refused_reply(reply_id)
+        # For the pull loop's notice. A reply that goes back over the wire can't carry the key.
+        if reply.get("ok") is False and is_pulled_host(trace.peer):
+            reply = {**reply, "why": reason}
         return reply
 
     def is_remote_origin(self, tab_id: str) -> str | None:
@@ -285,24 +297,43 @@ class NetDispatcher:
             return [], []
         return cached[0], cached[1] or []
 
-    def _ask_guest(self, label: str, trace: _Trace, request: object, timeout_s: float) -> dict[str, Any] | None:
+    def _ask_guest(
+        self, label: str, trace: _Trace, request: object, timeout_s: float, misses: _GuestMisses | None = None
+    ) -> dict[str, Any] | None:
         hub = link.hub_for(self.home)
         if hub is None:
             return None
         try:
             reply = hub.call_guest(label, trace.peer, request, timeout_s)
-        except LinkError:
+        except LinkError as e:
+            if misses is not None:
+                misses.unanswered = misses.unanswered or isinstance(e, LinkUnanswered)
+                misses.unreachable = True
             return None
         body = reply.get("body")
-        return body if reply.get("ok") is True and isinstance(body, dict) else None  # pyright: ignore[reportUnknownVariableType]
+        if reply.get("ok") is True and isinstance(body, dict):
+            return body  # pyright: ignore[reportUnknownVariableType]
+        why = reply.get("why")
+        if misses is not None and isinstance(why, str) and why != "no-session" and _REASON.fullmatch(why):
+            misses.reason = why
+        return None
 
     def _send_to_guest(self, trace: _Trace, grant: PeerGrant, store: NetStore, request: object, to: str) -> dict[str, Any] | None:
         guests = self._guests(trace, grant)
         listed = [label for label in guests if any(s.id == to for s in self._guest_inventory(store, label)[0])]
+        misses = _GuestMisses()
         for label in listed + [label for label in guests if label not in listed]:
-            found = self._ask_guest(label, trace, request, GUEST_SEND_TIMEOUT_S)
+            found = self._ask_guest(label, trace, request, GUEST_SEND_TIMEOUT_S, misses)
             if found is not None:
                 return found
+        if misses.unanswered:
+            # The guest may hold the message, so a failed audit write must not turn this into a plain refusal.
+            trace.effect = True
+            raise _Refusal("guest-unanswered")
+        if misses.reason is not None:
+            raise _Refusal(misses.reason)
+        if misses.unreachable:
+            raise _Refusal("guest-unreachable")
         return None
 
     def _open_in_guest(

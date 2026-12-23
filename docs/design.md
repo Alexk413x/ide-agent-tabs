@@ -3995,6 +3995,18 @@ reply, and polls B for messages. A needs no `rexInbox`, no network setting and n
   failed. A message that is no valid `send` request is dropped and acknowledged. A dispatch that raises is
   retried up to 5 times. A message from a Rex host keeps the id its sender gave, so the reply the sender waits
   for matches it.
+- **Refused messages.** A makes one delivery attempt for each message and acknowledges it, whatever the answer.
+  When A refuses it, A sends the sending session a `Not delivered:` notice with the message id and the reason,
+  such as a full mailbox or no such session. When a linked WSL guest took the message and sent no reply, the notice
+  says `Delivery unconfirmed:` instead. A doesn't try the message again. A message with no sending session, such as
+  a notice, gets no notice.
+- **Notices.** A records each owed notice in `rex/owed/<host name>.json` before it acknowledges the message. After
+  the mail of a pull, A sends the host at most one notice request, over the same route as a send from A to B, which
+  holds up to 50 lines for one sender. A failed or refused request backs off every notice for that host for 1
+  minute, doubling to 15 minutes. After 5 failed tries, or a day after the message's send time, A drops the notice
+  and writes `notice-dropped` to the audit log. An owed notice doesn't keep a host active or change how often A
+  pulls it, so A sends it only while the host is active for another reason. An unanswered notice request holds the
+  one pull thread for up to 8 seconds.
 - **Limits.** A message from B arrives within about 3 to 15 seconds. B's Agent Tabs home must be the default
   folder, because A addresses it as `.ide-agent-tabs/` in B's home folder. A starts the loop with the server, so
   a `rexHosts` entry added later takes effect after a restart. A host with no inbox supports `open_tab`,

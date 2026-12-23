@@ -16,6 +16,7 @@ from ide_agent_tabs.messaging.store import MAX_SENT_PER_MINUTE, mail_to, stored_
 from ide_agent_tabs.net import dispatch, policy, wire
 from ide_agent_tabs.net.audit import LISTINGS_FILE, audit_path
 from ide_agent_tabs.net.dispatch import NetDispatcher, folder_problem, session_generation
+from ide_agent_tabs.net.link_host import LinkError, LinkUnanswered
 from ide_agent_tabs.net.origin import Caller, OriginChecker
 from ide_agent_tabs.net.outbound import FOLDER_NOT_ALLOWED, PEER_REFUSED, Outbound, OutboundError
 from ide_agent_tabs.net.policy import FolderGrant, PeerGrant, Policy
@@ -795,6 +796,33 @@ class SendTest(DispatchCase):
         self.assertTrue(reply["ok"], self.last_audit())
         self.assertEqual(reply["body"], {"id": request_id})
         self.assertEqual([m["id"] for m in mail_to(self.home, "local-1")], [request_id])
+
+    def send_to_a_guest(self, outcome: object, peer: str = "rex:office-pc") -> dict[str, Any]:
+        grant = self.peer_grant(device_id=peer, label="rexhost", member=True)
+        hub = mock.Mock()
+        hub.call_guest.side_effect = [outcome]
+        with (
+            mock.patch.object(dispatch.rex_inbox, "rex_grant_for", side_effect=lambda _home, p: grant if p == peer else None),
+            mock.patch.object(dispatch.link, "hub_for", return_value=hub),
+            mock.patch.object(self.dispatcher, "_guests", return_value=["guest-a"]),
+            mock.patch.object(self.dispatcher, "_guest_inventory", return_value=([], [])),
+        ):
+            return self.handle(self.send_request("local-1", "hi", request_id="m-0000000000000009"), peer=peer)
+
+    def test_a_refusal_of_a_pulled_message_says_why(self) -> None:
+        unanswered = self.send_to_a_guest(LinkUnanswered("silent"))
+        never_taken = self.send_to_a_guest(LinkError("not linked"))
+        full = self.send_to_a_guest({"ok": False, "why": "delivery-failed"})
+        absent = self.send_to_a_guest({"ok": False, "why": "no-session"})
+        self.assertEqual(
+            [r.get("why") for r in (unanswered, never_taken, full, absent)],
+            ["guest-unanswered", "guest-unreachable", "delivery-failed", "no-session"],
+        )
+
+    def test_a_refusal_that_goes_back_over_the_wire_carries_no_extra_key(self) -> None:
+        for peer in ("rex:" + "0123456789abcdef" * 2, PEER):
+            reply = self.send_to_a_guest(LinkUnanswered("silent"), peer=peer)
+            self.assertEqual(sorted(reply), ["ok", "re", "refused"], peer)
 
     def test_a_rex_message_forwarded_to_a_guest_is_stored_under_the_id_its_sender_gave(self) -> None:
         rex_peer = "rex:" + "0123456789abcdef" * 2
