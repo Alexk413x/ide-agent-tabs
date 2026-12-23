@@ -6,7 +6,6 @@
 
 ## Planned
 
-- Keep the Rex message id on a Windows guest. A message that a WSL guest receives gets a new id, so the sender's reply never matches. Decide whether a link peer may keep the id its sender gave. Done when a test sends a Rex message through the guest path and the stored id equals the request id.
 
 - Find out why the message store stays locked for more than 5 s on GitHub's Windows runners. Two tests fail at times with "the message store is busy; try again": `test_shared_stress` (run 50440639581, 2026-12-19 UTC: 58 failed calls, 0 messages lost; the re-run on the same commit passed) and `test_stress_processes` (run 50027658315, 2026-12-17). The cause is unknown; a slow disk that holds the write lock is one possibility. Done when a run records which process holds the lock and for how long, and the cause is fixed without a looser test.
 

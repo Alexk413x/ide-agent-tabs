@@ -822,6 +822,39 @@ class SendTest(DispatchCase):
         self.assertEqual((reply.get("retry"), reply.get("ok")), (True, False))
         self.assertEqual(mail_to(self.home, "local-1"), [])
 
+    def test_a_rex_message_forwarded_to_a_guest_is_stored_under_the_id_its_sender_gave(self) -> None:
+        rex_peer = "rex:" + "0123456789abcdef" * 2
+        rex_grant = self.peer_grant(device_id=rex_peer, label="rexhost", member=True)
+        real_live_session = dispatch.live_session
+        forwarding = {"on": False}
+        guest = self.make_dispatcher()
+
+        def call_guest(_label: str, peer: str, request: object, _timeout: float) -> dict[str, Any]:
+            forwarding["on"] = True
+            try:
+                return guest.handle(peer, request)
+            finally:
+                forwarding["on"] = False
+
+        hub = mock.Mock()
+        hub.call_guest.side_effect = call_guest
+        write_presence(self.home, "local-1")
+        with (
+            mock.patch.object(dispatch.rex_inbox, "rex_grant_for", side_effect=lambda _home, peer: rex_grant if peer == rex_peer else None),
+            mock.patch.object(
+                dispatch,
+                "live_session",
+                side_effect=lambda home, sid, alive, now: real_live_session(home, sid, alive, now) if forwarding["on"] else None,
+            ),
+            mock.patch.object(dispatch.link, "hub_for", return_value=hub),
+            mock.patch.object(self.dispatcher, "_guests", return_value=["guest-a"]),
+            mock.patch.object(self.dispatcher, "_guest_inventory", return_value=([], [])),
+        ):
+            reply = self.handle(self.send_request("local-1", "hi", request_id="m-0123456789abcdef"), peer=rex_peer)
+        self.assertTrue(reply["ok"], self.last_audit())
+        self.assertEqual(reply["body"], {"id": "m-0123456789abcdef"})
+        self.assertEqual([m["id"] for m in mail_to(self.home, "local-1")], ["m-0123456789abcdef"])
+
     def test_a_rex_send_to_a_guest_that_cannot_be_reached_asks_to_be_retried(self) -> None:
         rex_peer = "rex:" + "0123456789abcdef" * 2
         rex_grant = self.peer_grant(device_id=rex_peer, label="rexhost", member=True)
