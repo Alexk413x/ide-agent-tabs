@@ -42,7 +42,7 @@ SLOW_PULL_MS = 15_000
 QUIET_MS = 120_000
 FAILED_PULL_MS = 30_000
 SEEN_LIMIT = 500
-RETRIES = 5
+NOT_DELIVERED_AFTER_MS = 60 * 60 * 1000
 TICK_S = 1.0
 _MISSING = re.compile(r"not found|no such file|cannot find|does not exist", re.IGNORECASE)
 
@@ -287,6 +287,45 @@ class _Host:
         self.seen: list[str] | None = None
 
 
+NOTICE_PREFIX = "Not delivered:"
+
+
+def _recipient(request: dict[str, Any]) -> str | None:
+    body = request.get("body")
+    to = body.get("to") if isinstance(body, dict) else None  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
+    return to if isinstance(to, str) else None
+
+
+def _is_notice(request: dict[str, Any]) -> bool:
+    body = request.get("body")
+    text = body.get("text") if isinstance(body, dict) else None  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
+    return isinstance(text, str) and text.startswith(NOTICE_PREFIX)
+
+
+def _sent_ms(name: str) -> int:
+    return int(name[:13])
+
+
+def tell_sender_not_delivered(transport: RexTransport, log: Callable[[str], None]) -> Callable[[str, dict[str, Any], str], None]:
+    def tell(label: str, request: dict[str, Any], reason: str) -> None:
+        body = request.get("body")
+        sender = body.get("from") if isinstance(body, dict) else None  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
+        sender_id = sender.get("id") if isinstance(sender, dict) else None  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
+        if not isinstance(sender_id, str):
+            log(f"rex link: message {request.get('id')} from {label} has no sender to tell")
+            return
+        text = f"{NOTICE_PREFIX} message {request.get('id')} to {_recipient(request)} was refused ({reason})."
+        try:
+            reply = transport.request(label, "send", {"to": sender_id, "text": text, "replyTo": request.get("id")})
+        except Exception as e:  # noqa: BLE001 - the notice is best effort; the caller settles the message either way
+            log(f"rex link: cannot tell {label} that message {request.get('id')} was not delivered: {type(e).__name__}")
+            return
+        if reply.get("ok") is not True:
+            log(f"rex link: {label} refused the notice for message {request.get('id')}")
+
+    return tell
+
+
 class PullLoop:
     def __init__(
         self,
@@ -294,13 +333,15 @@ class PullLoop:
         hosts: Callable[[], Sequence[str]],
         dispatch: Callable[[str, dict[str, Any]], object],
         log: Callable[[str], None],
+        notify: Callable[[str, dict[str, Any], str], None] | None = None,
     ) -> None:
         self._transport = transport
         self._hosts = hosts
         self._dispatch = dispatch
         self._log = log
+        self._notify = notify
         self._state: dict[str, _Host] = {}
-        self._failures: dict[str, int] = {}
+        self._waiting: set[str] = set()
 
     def _now(self) -> int:
         return self._transport.now_ms()
@@ -309,7 +350,7 @@ class PullLoop:
         now = self._now()
         for label in self._hosts():
             key = rex_host_name(label)
-            if self._transport.blocked(label) or not self._transport.is_active(label):
+            if self._transport.blocked(label) or not (self._transport.is_active(label) or key in self._waiting):
                 self._state.pop(key, None)
                 continue
             state = self._state.setdefault(key, _Host(now))
@@ -366,33 +407,76 @@ class PullLoop:
         names = sorted(n for n in list_dir(os.path.join(folder, me)) if rexlink.MESSAGE_FILE.fullmatch(n))
         known = set(self._load_seen(key, state))
         fresh = 0
+        blocked: set[str] = set()
         for name in names:
-            if name not in known and self._deliver(key, state, os.path.join(folder, me, name), name):
+            if name not in known and self._deliver(label, key, state, os.path.join(folder, me, name), name, blocked):
                 fresh += 1
         if fresh:
             state.news_at = now
         known = set(self._load_seen(key, state))
+        if any(name not in known for name in names):
+            self._waiting.add(key)
+        else:
+            self._waiting.discard(key)
         if any(name in known for name in names):
             self._acknowledge(label, key, [name for name in names if name in known])
         state.next_at = now + self._interval(key, state, now)
         remove_tree(folder)
 
-    def _deliver(self, key: str, state: _Host, path: str, name: str) -> bool:
+    def _deliver(self, label: str, key: str, state: _Host, path: str, name: str, blocked: set[str]) -> bool:
+        # Returns True when the message is settled (delivered, or dropped with a notice) and remembered; False when it
+        # stays queued on the other machine. A message that waits blocks the later ones for the same recipient.
         try:
             request = rexlink.decode_message(read_text_if_exists(path) or "")
         except (rexlink.RexLinkError, OSError) as e:
             self._log(f"rex link: dropping an invalid message from {key}: {error_text(e)}")
             self._remember(key, state, name)
+            return True
+        to = _recipient(request)
+        if to in blocked:
             return False
         try:
-            self._dispatch(rexlink.peer_id(key), request)
-        except Exception as e:  # noqa: BLE001 - a failing dispatch retries on the next pull
-            failed = self._failures.get(name, 0) + 1
-            self._failures[name] = failed
+            reply = self._dispatch(rexlink.peer_id(key), request)
+        except Exception as e:  # noqa: BLE001 - any failure is retried until the message is one hour old
             self._log(f"rex link: delivering {name} from {key} failed: {type(e).__name__}")
-            if failed < RETRIES:
-                return False
-        self._failures.pop(name, None)
+            return self._give_up_or_wait(label, key, state, name, request, to, blocked, type(e).__name__, retry=True)
+        if not (isinstance(reply, dict) and reply.get("ok") is False):  # pyright: ignore[reportUnknownArgumentType]
+            self._remember(key, state, name)
+            return True
+        reason = reply.get("reason")
+        self._log(f"rex link: {name} from {key} was refused")
+        return self._give_up_or_wait(
+            label,
+            key,
+            state,
+            name,
+            request,
+            to,
+            blocked,
+            reason if isinstance(reason, str) else "refused",
+            retry=reply.get("retry") is True,
+        )
+
+    def _give_up_or_wait(
+        self,
+        label: str,
+        key: str,
+        state: _Host,
+        name: str,
+        request: dict[str, Any],
+        to: str | None,
+        blocked: set[str],
+        reason: str,
+        retry: bool,
+    ) -> bool:
+        if retry and self._now() - _sent_ms(name) < NOT_DELIVERED_AFTER_MS:
+            blocked.add(to or "")
+            return False
+        if self._notify is not None and not _is_notice(request):
+            try:
+                self._notify(label, request, reason)
+            except Exception as e:  # noqa: BLE001 - the notice is best effort; the message is settled either way
+                self._log(f"rex link: telling the sender of {name} failed: {type(e).__name__}")
         self._remember(key, state, name)
         return True
 
@@ -424,7 +508,8 @@ def start_pull_loop(
     if started_by_peer(home):
         log("rex link: not started, because a peer machine started this server")
         return None
-    loop = PullLoop(transport_for(home), lambda: configured_hosts(home), dispatch, log)
+    transport = transport_for(home)
+    loop = PullLoop(transport, lambda: configured_hosts(home), dispatch, log, tell_sender_not_delivered(transport, log))
 
     def run() -> None:
         while not stop.wait(TICK_S):

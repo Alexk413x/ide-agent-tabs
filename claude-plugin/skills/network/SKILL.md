@@ -25,7 +25,7 @@ Arguments: `$ARGUMENTS`
 - A session that another machine opened can't change network settings. These commands refuse with
   "refused: a session opened by another machine can't change this machine's network settings":
   `net folders add|remove`, `net networks add|remove`, `net discoverable on|off`, `net auto-update on|off`,
-  `net hub create|join|leave`, `net revoke` and `net grant`. When you see that refusal, tell the user to run
+  `net hub create|join|leave`, `net revoke`, `net grant`, `net rename`, `net tailscale on` and `net wsl on|off`. When you see that refusal, tell the user to run
   the command in their own session on that machine.
 
 In the commands below, `agent-tabs` stands for `"${CLAUDE_PLUGIN_ROOT}/mcp/launch/agent-tabs"`. In
@@ -170,10 +170,10 @@ Tailscale mode runs the same hub, joins and pinned TLS over the machine's Tailsc
 machines connect on any network. Ask the user before you switch modes. Every machine in a hub must use the same mode.
 
 - **Needs.** Tailscale installed, running and logged in on each machine, with all of the user's machines in one
-  Tailscale account. Tagged devices and devices shared in from another account are refused. Windows is the tested
-  setup. On macOS and Linux the command prints the ports to allow instead of changing a firewall.
-- **Turn it on.** Run `agent-tabs net tailscale on` on each machine. It checks Tailscale, shows what it will change and
-  asks for confirmation, like `net lan on`. It then sets `network` to `tailscale` and `bind` to the Tailscale address,
+  Tailscale account. Tagged devices and devices shared in from another account are refused. Windows and macOS are the
+  tested setups. On macOS and Linux the command prints the ports to allow instead of changing a firewall.
+- **Turn it on.** Have the user run `agent-tabs net tailscale on` in their own terminal on each machine. It checks Tailscale,
+  shows what it will change and asks for confirmation, like `net lan on`, and refuses without an interactive terminal. It then sets `network` to `tailscale` and `bind` to the Tailscale address,
   replaces the Windows firewall rule with one for the Tailscale interface and `100.64.0.0/10`, and restarts the
   listener. The Windows prompt for administrator rights appears once. `--at-login` registers the login task.
 - **Connect.** Run `agent-tabs net discoverable on` on one machine, then `net find` and `net hub join <device id>`
@@ -192,8 +192,8 @@ machines connect on any network. Ask the user before you switch modes. Every mac
   `net/listener.log` names the reason once a minute for each address. A join between machines in different modes
   refuses and names both modes.
 
-Two real Windows machines on Tailscale 1.104.7 are the only tested setup, and the reviewers haven't reviewed Tailscale
-mode. Tell the user that when they turn it on.
+Two real Windows machines on Tailscale 1.104.7, and a Mac that joined a hub in Tailscale mode, are the tested setups. The
+reviewers haven't reviewed Tailscale mode. Tell the user that when they turn it on.
 
 ## WSL
 

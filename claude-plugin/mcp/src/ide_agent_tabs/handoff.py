@@ -98,6 +98,25 @@ def takeover_prompt(r: Mapping[str, Any]) -> str:
     )
 
 
+OPENING = "opening"
+OPEN = "open"
+
+
+def _unfinished(r: Mapping[str, Any], now: float) -> bool:
+    if now > iso_ms(r["confirmBy"]):
+        return False
+    if r.get("state") == OPENING:
+        return True
+    return r["oldTab"] is not None and bool(r["closeAfter"]) and "confirmedAt" not in r
+
+
+_STOPPED = re.compile(r"stopped[.!]?", re.IGNORECASE)
+
+
+def _is_stopped(text: object) -> bool:
+    return isinstance(text, str) and _STOPPED.fullmatch(text.strip()) is not None
+
+
 def _parse_record(text: str | None) -> HandoffRecord | None:
     try:
         r = parse(text or "")
@@ -202,27 +221,46 @@ class Handoffs:
             raise ToolError(f"not a handoff id: {handoff_id}")
         created = int(self._now())
         brief = handoff_path(self.deps.home, handoff_id, "md")
-        write_new_private_file(brief, brief_markdown(handoff_id, old_session, iso(created), given))
         old_tab = self._own_tab(old_session)
         setting = self.close_after_setting()
         close_after = setting["closeAfter"]
         prompt = takeover_prompt(
             {"id": handoff_id, "brief": brief, "oldSession": old_session, "oldTab": old_tab, "closeAfter": close_after}
         )
-        opened = self._open_new_tab(given, prompt, brief)
-        new_tab = _new_tab_id(opened, brief)
         record: HandoffRecord = {
             "id": handoff_id,
             "brief": brief,
             "oldSession": old_session,
             "oldTab": old_tab,
-            "newTab": new_tab,
-            "newHost": opened.get("ide") if isinstance(opened.get("ide"), str) else None,
+            "newTab": "",
+            "newHost": None,
             "closeAfter": close_after,
+            "state": OPENING,
             "createdAt": iso(created),
             "confirmBy": iso(created + HANDOFF_TIMEOUT_MS),
         }
-        write_new_private_file(handoff_path(self.deps.home, handoff_id, "json"), stringify(record, 2))
+        with file_lock(os.path.join(self.deps.home, HANDOFFS_DIR, "start")):
+            blocker = self._unfinished_from(old_session)
+            if blocker is not None:
+                raise ToolError(
+                    f"handoff {blocker['id']} from this session is still unfinished; finish it, or wait until {blocker['confirmBy']}, "
+                    "before you start another"
+                )
+            write_new_private_file(brief, brief_markdown(handoff_id, old_session, iso(created), given))
+            write_new_private_file(handoff_path(self.deps.home, handoff_id, "json"), stringify(record, 2))
+        try:
+            opened = self._open_new_tab(given, prompt, brief)
+            new_tab = _new_tab_id(opened, brief)
+        except Exception:
+            self._discard_quietly(handoff_id)
+            raise
+        settled = {
+            "newTab": new_tab,
+            "newHost": opened.get("ide") if isinstance(opened.get("ide"), str) else None,
+            "state": OPEN,
+        }
+        self._settle(handoff_id, settled)
+        record = {**record, **settled}
         will_close = close_after and old_tab is not None
         if not will_close:
             self._mark_handed_off(old_session, new_tab)
@@ -239,6 +277,24 @@ class Handoffs:
         if setting.get("warning") is not None:
             result["warning"] = setting["warning"]
         return result
+
+    def _settle(self, handoff_id: str, changes: Mapping[str, Any]) -> None:
+        file = handoff_path(self.deps.home, handoff_id, "json")
+        with file_lock(file):
+            current = _parse_record(read_text_if_exists(file))
+            if current is None:
+                raise ToolError(f"handoff {handoff_id}: its record can't be read")
+            write_atomically(file, stringify({**current, **changes}, 2))
+
+    def _discard_quietly(self, handoff_id: str) -> None:
+        try:
+            os.remove(handoff_path(self.deps.home, handoff_id, "json"))
+        except OSError as e:
+            self._log(f"removing the record of handoff {handoff_id} failed: {e}")
+
+    def _unfinished_from(self, old_session: str) -> HandoffRecord | None:
+        now = self._now()
+        return next((r for r in self._records() if r["oldSession"] == old_session and _unfinished(r, now)), None)
 
     def _open_new_tab(self, given: Mapping[str, Any], prompt: str, brief: str) -> dict[str, Any]:
         request: dict[str, Any] = {"path": given["path"], "prompt": prompt}
@@ -277,10 +333,16 @@ class Handoffs:
             if m["from"]["id"] == r["newTab"] and created <= iso_ms(m["sentAt"]) <= deadline
         ]
         replies = [m for m in mail_to(self.deps.home, r["newTab"]) if m["from"]["id"] == r["oldSession"] and m.get("replyTo") is not None]
+        other: dict[str, Any] | None = None
         for takeover in takeovers:
-            stopped = next((m for m in replies if m["replyTo"] == takeover["id"]), None)
+            answers = [m for m in replies if m["replyTo"] == takeover["id"]]
+            stopped = next((m for m in answers if _is_stopped(m["text"])), None)
             if stopped is not None:
                 return {"takeover": takeover, "stopped": stopped}
+            if answers and other is None:
+                other = {"takeover": takeover, "other": answers[0]}
+        if other is not None:
+            return other
         return {"takeover": takeovers[0]} if takeovers else {}
 
     # A close_tab from the session that took over a handoff, aimed at the old session's tab, is refused until the
@@ -288,7 +350,12 @@ class Handoffs:
     def check_close(self, target: str | None, caller_id: str) -> None:
         if target is None:
             return
-        record = next((r for r in self._records() if r["newTab"] == caller_id and r["oldTab"] == target), None)
+        records = self._records()
+        now = self._now()
+        for r in records:
+            if r["oldTab"] == target and r.get("state") == OPENING and now <= iso_ms(r["confirmBy"]):
+                raise ToolError(f"handoff {r['id']} is still opening, so tab {target} stays open")
+        record = next((r for r in records if r["newTab"] == caller_id and r["oldTab"] == target), None)
         if record is None:
             return
         if not record["closeAfter"]:
@@ -302,8 +369,14 @@ class Handoffs:
                 f"so tab {target} stays open"
             )
         if stopped is None:
+            other = found.get("other")
+            if other is not None:
+                raise ToolError(
+                    f"handoff {record['id']}: {record['oldSession']} replied to message {takeover['id']} with text other than the word "
+                    f"stopped; read reply {other['id']} with wait_for_message and replyTo {takeover['id']}, then close only after it says stopped"
+                )
             raise ToolError(
-                f"handoff {record['id']}: {record['oldSession']} hasn't replied to message {takeover['id']} that it stopped; "
+                f"handoff {record['id']}: {record['oldSession']} hasn't replied to message {takeover['id']} with the word stopped; "
                 f"wait_for_message with replyTo {takeover['id']}, then close"
             )
         file = handoff_path(self.deps.home, record["id"], "json")

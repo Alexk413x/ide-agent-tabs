@@ -14,7 +14,7 @@ from ide_agent_tabs.messaging.db import MailError
 from ide_agent_tabs.messaging.sessions import update_presence
 from ide_agent_tabs.messaging.store import MAX_SENT_PER_MINUTE, mail_to, stored_for
 from ide_agent_tabs.net import dispatch, policy, wire
-from ide_agent_tabs.net.audit import audit_path
+from ide_agent_tabs.net.audit import LISTINGS_FILE, AuditError, audit_path
 from ide_agent_tabs.net.dispatch import NetDispatcher, folder_problem, session_generation
 from ide_agent_tabs.net.origin import Caller, OriginChecker
 from ide_agent_tabs.net.outbound import FOLDER_NOT_ALLOWED, PEER_REFUSED, Outbound, OutboundError
@@ -105,6 +105,13 @@ def sender(value: Any) -> dict[str, Any]:
     return {"from": value}
 
 
+def _read_lines(path: str) -> list[dict[str, Any]]:
+    if not os.path.exists(path):
+        return []
+    with open(path, encoding="utf-8") as f:
+        return [json.loads(line) for line in f.read().splitlines()]
+
+
 class DispatchCase(unittest.TestCase):
     def setUp(self) -> None:
         self.home = temp_home(self)
@@ -160,11 +167,13 @@ class DispatchCase(unittest.TestCase):
         return self.dispatcher.handle(peer, request)
 
     def audit_lines(self) -> list[dict[str, Any]]:
-        with open(audit_path(self.home), encoding="utf-8") as f:
-            return [json.loads(line) for line in f.read().splitlines()]
+        # Successful listings go to their own file, so the main log's lines come first and the listings after them.
+        return _read_lines(audit_path(self.home)) + _read_lines(os.path.join(os.path.dirname(audit_path(self.home)), LISTINGS_FILE))
 
     def last_audit(self) -> dict[str, Any]:
-        return self.audit_lines()[-1]
+        # The two files cannot be ordered by their lines alone, so the last line is the main log's, or a listing when the log is empty.
+        main = _read_lines(audit_path(self.home))
+        return main[-1] if main else self.audit_lines()[-1]
 
     def assertRefused(self, reply: dict[str, Any], request_id: str, reason: str | None = None) -> None:
         expected: dict[str, Any] = {"re": request_id, "ok": False, "refused": True}
@@ -773,6 +782,44 @@ class SendTest(DispatchCase):
             self.assertTrue(self.handle(self.named_request("local-1", {"id": "sess-a"}, f"a{i}", f"a{i}"))["ok"], i)
         self.assertRefused(self.handle(self.named_request("local-1", {"id": "sess-a"}, "a-over", "a-over")), "a-over", "delivery-failed")
         self.assertTrue(self.handle(self.named_request("local-1", {"id": "sess-b"}, "b0", "b0"))["ok"])
+
+    def test_a_rex_message_is_stored_under_the_id_its_sender_gave_and_acknowledged_with_it(self) -> None:
+        rex_peer = "rex:" + "0123456789abcdef" * 2
+        rex_grant = self.peer_grant(device_id=rex_peer, label="rexhost", member=True)
+        write_presence(self.home, "local-1")
+        request_id = "m-0123456789abcdef"
+        with mock.patch.object(
+            dispatch.rex_inbox, "rex_grant_for", side_effect=lambda _home, peer: rex_grant if peer == rex_peer else None
+        ):
+            reply = self.handle(self.send_request("local-1", "hi", request_id=request_id), peer=rex_peer)
+        self.assertTrue(reply["ok"], self.last_audit())
+        self.assertEqual(reply["body"], {"id": request_id})
+        self.assertEqual([m["id"] for m in mail_to(self.home, "local-1")], [request_id])
+
+    def test_a_rex_send_that_hits_a_limit_asks_to_be_retried_and_a_permanent_refusal_does_not(self) -> None:
+        rex_peer = "rex:" + "0123456789abcdef" * 2
+        rex_grant = self.peer_grant(device_id=rex_peer, label="rexhost", member=True, messages_per_minute=1)
+        write_presence(self.home, "local-1")
+        with mock.patch.object(
+            dispatch.rex_inbox, "rex_grant_for", side_effect=lambda _home, peer: rex_grant if peer == rex_peer else None
+        ):
+            self.assertTrue(self.handle(self.send_request("local-1", "one", request_id="m-0000000000000001"), peer=rex_peer)["ok"])
+            limited = self.handle(self.send_request("local-1", "two", request_id="m-0000000000000002"), peer=rex_peer)
+            too_long = self.handle(self.send_request("local-1", "x" * 40_000, request_id="m-0000000000000003"), peer=rex_peer)
+        self.assertEqual(limited.get("retry"), True)
+        self.assertEqual((too_long.get("retry"), too_long.get("ok")), (None, False))
+
+    def test_a_rex_request_that_the_audit_log_cannot_take_asks_to_be_retried(self) -> None:
+        rex_peer = "rex:" + "0123456789abcdef" * 2
+        rex_grant = self.peer_grant(device_id=rex_peer, label="rexhost", member=True)
+        write_presence(self.home, "local-1")
+        with (
+            mock.patch.object(dispatch.rex_inbox, "rex_grant_for", side_effect=lambda _home, peer: rex_grant if peer == rex_peer else None),
+            mock.patch.object(self.dispatcher._audit, "check", side_effect=AuditError("the audit log can't be written")),
+        ):
+            reply = self.handle(self.send_request("local-1", "hi", request_id="m-0000000000000004"), peer=rex_peer)
+        self.assertEqual((reply.get("retry"), reply.get("ok")), (True, False))
+        self.assertEqual(mail_to(self.home, "local-1"), [])
 
     def test_a_repeated_send_returns_the_first_reply_without_another_message(self) -> None:
         write_presence(self.home, "local-1")

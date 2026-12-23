@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 from typing import Any
 
-from ide_agent_tabs.net.audit import ADMITTED, REFUSED, Audit, AuditError, AuditRecord, audit_path
+from ide_agent_tabs.net.audit import ADMITTED, LISTINGS_FILE, REFUSED, Audit, AuditError, AuditRecord, audit_path
 from ide_agent_tabs.net.private_files import check_private
 from support import temp_home
 
@@ -87,6 +87,22 @@ class AuditTest(unittest.TestCase):
         self.assertEqual(kept[-1], "r11")
         self.assertEqual(kept, sorted(kept))
         self.assertLess(len(kept), 12)
+
+    def test_successful_listings_go_to_their_own_file_so_they_never_push_out_other_lines(self) -> None:
+        audit = Audit(self.home, lambda: self.now, max_bytes=600)
+        audit.write(record(request_id="open-1"))
+        for n in range(30):
+            audit.write(record(op="inventory", request_id=f"list-{n:02d}"))
+        self.assertEqual([r["id"] for r in lines(self.path)], ["open-1"])
+        listings = os.path.join(os.path.dirname(self.path), LISTINGS_FILE)
+        kept = [r["id"] for r in lines(listings + ".1")] + [r["id"] for r in lines(listings)]
+        self.assertEqual(kept[-1], "list-29")
+        self.assertLessEqual(os.path.getsize(listings), 600)
+
+    def test_refused_or_failed_inventory_lines_stay_in_the_main_file(self) -> None:
+        self.audit.write(record(op="inventory", decision=REFUSED, outcome="refused", reason="unknown-peer", request_id="no-1"))
+        self.audit.write(record(op="inventory", outcome="failed", reason="inventory-invalid", request_id="bad-1"))
+        self.assertEqual([r["id"] for r in lines(self.path)], ["no-1", "bad-1"])
 
     def test_the_default_limit_is_five_mebibytes(self) -> None:
         self.audit.write(record())

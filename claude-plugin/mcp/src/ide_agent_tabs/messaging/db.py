@@ -69,12 +69,14 @@ NETWORK_FS_TYPES = frozenset({"nfs", "nfs4", "cifs", "smb3", "smbfs", "9p"})
 
 
 class MailError(Exception):
-    pass
+    def __init__(self, message: str, temporary: bool = False) -> None:
+        super().__init__(message)
+        self.temporary = temporary
 
 
 class StoreBusyError(MailError):
     def __init__(self) -> None:
-        super().__init__("the message store is busy; try again")
+        super().__init__("the message store is busy; try again", temporary=True)
 
 
 def _message(e: BaseException) -> str:

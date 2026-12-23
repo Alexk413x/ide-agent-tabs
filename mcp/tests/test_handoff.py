@@ -155,6 +155,82 @@ class FlowTest(unittest.TestCase):
         with self.assertRaisesRegex(ToolError, "hasn't replied"):
             h.check_close(OLD, NEW)
 
+    def test_only_the_word_stopped_with_optional_final_punctuation_confirms_a_takeover(self) -> None:
+        home = temp_home(self)
+        old, fresh = old_and_new(self, home)
+        h, _opened = handoffs(home, old)
+        h.start(FIELDS)
+        takeover = fresh.send({"to": OLD, "text": "Taking over."})
+        old.send({"to": NEW, "text": "Wait, a test is still running.", "replyTo": takeover["id"]})
+        with self.assertRaisesRegex(ToolError, "text other than the word stopped"):
+            h.check_close(OLD, NEW)
+        old.send({"to": NEW, "text": "stopped", "replyTo": takeover["id"]})
+        h.check_close(OLD, NEW)
+
+    def test_a_crash_while_the_new_tab_opens_keeps_the_old_tab_refused(self) -> None:
+        home = temp_home(self)
+        old, _fresh = old_and_new(self, home)
+
+        def crash(_request: dict[str, Any]) -> dict[str, Any]:
+            raise SystemExit("crash while opening")
+
+        h, _opened = handoffs(home, old, open_tab=crash)
+        with self.assertRaises(SystemExit):
+            h.start(FIELDS)
+        with self.assertRaisesRegex(ToolError, "still opening"):
+            h.check_close(OLD, NEW)
+
+    def test_a_second_unfinished_hand_off_from_the_same_session_is_refused(self) -> None:
+        home = temp_home(self)
+        old, _fresh = old_and_new(self, home)
+        h, _opened = handoffs(home, old)
+        h.start(FIELDS)
+        second, _opened = handoffs(home, old, random_id=lambda: "h-0123456789ac")
+        with self.assertRaisesRegex(ToolError, "unfinished"):
+            second.start(FIELDS)
+
+    def test_a_stopped_to_a_later_takeover_confirms_after_an_earlier_takeover_drew_another_reply(self) -> None:
+        home = temp_home(self)
+        old, fresh = old_and_new(self, home)
+        h, _opened = handoffs(home, old)
+        h.start(FIELDS)
+        first = fresh.send({"to": OLD, "text": "Taking over."})
+        old.send({"to": NEW, "text": "one minute", "replyTo": first["id"]})
+        second = fresh.send({"to": OLD, "text": "Taking over again."})
+        old.send({"to": NEW, "text": "stopped", "replyTo": second["id"]})
+        h.check_close(OLD, NEW)
+
+    def test_a_session_outside_a_tab_can_start_another_handoff_once_the_first_is_open(self) -> None:
+        home = temp_home(self)
+        old = session(self, home, None, 351)
+        h, _opened = handoffs(home, old, env={})
+        h.start({"path": "/w/app", "brief": "## Goal\n\nKeep going."})
+        second, _opened = handoffs(home, old, env={}, random_id=lambda: "h-0123456789ac")
+        result = second.start({"path": "/w/app", "brief": "## Goal\n\nKeep going."})
+        self.assertEqual(result["handoff"], "h-0123456789ac")
+
+    def test_an_opening_record_stops_holding_the_old_tab_once_its_confirmation_window_has_passed(self) -> None:
+        home = temp_home(self)
+        old, _fresh = old_and_new(self, home)
+
+        def crash(_request: dict[str, Any]) -> dict[str, Any]:
+            raise SystemExit("crash while opening")
+
+        h, _opened = handoffs(home, old, open_tab=crash)
+        with self.assertRaises(SystemExit):
+            h.start(FIELDS)
+        later, _opened = handoffs(home, old, now=lambda: now_ms() + HANDOFF_TIMEOUT_MS + 60_000)
+        later.check_close(OLD, NEW)
+
+    def test_stopped_with_a_period_also_confirms(self) -> None:
+        home = temp_home(self)
+        old, fresh = old_and_new(self, home)
+        h, _opened = handoffs(home, old)
+        h.start(FIELDS)
+        takeover = fresh.send({"to": OLD, "text": "Taking over."})
+        old.send({"to": NEW, "text": "stopped.", "replyTo": takeover["id"]})
+        h.check_close(OLD, NEW)
+
     def test_a_tab_that_fails_to_open_closes_nothing_returns_the_error_and_keeps_the_brief(self) -> None:
         home = temp_home(self)
         old = session(self, home, OLD, 321)

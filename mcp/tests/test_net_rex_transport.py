@@ -5,6 +5,7 @@ import ntpath
 import os
 import threading
 import unittest
+from collections.abc import Callable
 from typing import Any
 from unittest import mock
 
@@ -15,6 +16,7 @@ from ide_agent_tabs.net.rex_transport import (
     FAILED_PULL_MS,
     FAST_PULL_MS,
     NO_INBOX_MS,
+    NOT_DELIVERED_AFTER_MS,
     QUIET_MS,
     SEEN_LIMIT,
     SLOW_PULL_MS,
@@ -25,6 +27,7 @@ from ide_agent_tabs.net.rex_transport import (
     host_label_for_peer,
     rex_copier,
     start_pull_loop,
+    tell_sender_not_delivered,
 )
 from ide_agent_tabs.processes import RunResult
 from ide_agent_tabs.tab_store import TabStore
@@ -335,18 +338,27 @@ class PullCase(TransportCase):
         self.delivered: list[tuple[str, dict[str, Any]]] = []
         self.logs: list[str] = []
         self.fail_dispatch: Exception | None = None
+        self.refuse: Callable[[dict[str, Any]], dict[str, Any]] | None = None
+        self.attempts: list[str] = []
+        self.notices: list[tuple[str, str, str]] = []
         self.loop = self.make_loop()
         self.rex_link.mark_active(REX_LABEL)
         self.count = 0
 
     def dispatch(self, peer: str, request: dict[str, Any]) -> dict[str, Any]:
+        self.attempts.append(request["id"])
         if self.fail_dispatch is not None:
             raise self.fail_dispatch
+        if self.refuse is not None:
+            return self.refuse(request)
         self.delivered.append((peer, request))
         return wire.ok_reply(request["id"], {"id": "m-0123456789abcdef"})
 
+    def notify(self, label: str, request: dict[str, Any], reason: str) -> None:
+        self.notices.append((label, request["id"], reason))
+
     def make_loop(self) -> PullLoop:
-        return PullLoop(self.rex_link, lambda: configured_hosts(self.home), self.dispatch, self.logs.append)
+        return PullLoop(self.rex_link, lambda: configured_hosts(self.home), self.dispatch, self.logs.append, self.notify)
 
     def message(self, text: str = "hi") -> str:
         self.count += 1
@@ -517,7 +529,61 @@ class PullTest(PullCase):
         self.assertEqual(sorted(self.acked()), sorted([bad, good]))
         self.assertTrue(any("invalid message" in line for line in self.logs))
 
-    def test_a_dispatch_that_raises_is_tried_again_and_dropped_after_five_failures(self) -> None:
+    def test_a_temporary_refusal_stays_queued_and_later_messages_to_the_same_recipient_wait(self) -> None:
+        self.message("one")
+        self.message("two")
+        self.refuse = lambda request: {**wire.refused_reply(request["id"]), "retry": True}
+        self.loop.tick()
+        self.assertEqual(len(self.attempts), 1)
+        self.assertFalse(os.path.exists(self.rex_b.path("ack", f"{self.me}.json")))
+        self.assertEqual(self.notices, [])
+        self.refuse = None
+        self.clock.at += FAST_PULL_MS
+        self.loop.tick()
+        self.assertEqual([request["body"]["text"] for _, request in self.delivered], ["one", "two"])
+        self.assertEqual(len(self.acked()), 2)
+
+    def test_a_permanent_refusal_is_acknowledged_and_the_sender_is_told_it_was_not_delivered(self) -> None:
+        self.message("bad")
+        self.refuse = lambda request: wire.refused_reply(request["id"])
+        self.loop.tick()
+        self.assertEqual(len(self.acked()), 1)
+        self.assertEqual(self.notices, [(REX_LABEL, self.attempts[0], "refused")])
+
+    def test_a_waiting_message_keeps_an_idle_host_pulled_until_it_becomes_not_delivered(self) -> None:
+        self.message("late")
+        self.refuse = lambda request: {**wire.refused_reply(request["id"]), "retry": True}
+        self.loop.tick()
+        start = self.clock.at
+        while self.clock.at - start < NOT_DELIVERED_AFTER_MS + SLOW_PULL_MS:
+            self.clock.at += SLOW_PULL_MS
+            self.loop.tick()
+        self.assertGreater(self.clock.at - start, ACTIVE_MS)
+        self.assertEqual(len(self.notices), 1)
+        self.assertEqual(len(self.acked()), 1)
+
+    def test_a_temporary_refusal_becomes_not_delivered_after_one_hour(self) -> None:
+        self.message("late")
+        self.refuse = lambda request: {**wire.refused_reply(request["id"]), "retry": True}
+        self.loop.tick()
+        self.assertEqual(self.notices, [])
+        self.clock.at += NOT_DELIVERED_AFTER_MS + 1_000
+        self.rex_link.mark_active(REX_LABEL)
+        self.loop.tick()
+        self.assertEqual(len(self.notices), 1)
+        self.assertEqual(len(self.acked()), 1)
+
+    def test_a_refused_not_delivered_notice_is_never_answered_with_another_notice(self) -> None:
+        self.rex_b.put_message(
+            self.me,
+            {"id": "m-0123456789abcdef", "op": "send", "body": {"to": "tab-a", "text": "Not delivered: x", "from": {"id": "tab-b"}}},
+            self.clock.at + 1,
+        )
+        self.refuse = lambda request: wire.refused_reply(request["id"])
+        self.loop.tick()
+        self.assertEqual((len(self.acked()), self.notices), (1, []))
+
+    def test_a_dispatch_that_raises_is_tried_again_until_it_succeeds(self) -> None:
         self.message()
         self.fail_dispatch = RuntimeError("busy")
         for _ in range(4):
@@ -529,12 +595,17 @@ class PullTest(PullCase):
         self.assertEqual(len(self.delivered), 1)
         self.assertEqual(len(self.acked()), 1)
 
-    def test_a_dispatch_that_keeps_raising_gives_up_on_the_message(self) -> None:
+    def test_a_dispatch_that_keeps_raising_is_reported_as_not_delivered_after_one_hour(self) -> None:
         self.message()
         self.fail_dispatch = RuntimeError("busy")
         for _ in range(5):
             self.loop.tick()
             self.clock.at += FAST_PULL_MS
+        self.assertEqual(self.notices, [])
+        self.clock.at += NOT_DELIVERED_AFTER_MS
+        self.rex_link.mark_active(REX_LABEL)
+        self.loop.tick()
+        self.assertEqual(len(self.notices), 1)
         self.assertEqual(len(self.acked()), 1)
         self.fail_dispatch = None
         self.loop.tick()
@@ -581,6 +652,31 @@ class AwayTest(PullCase):
         self.message()
         self.loop.tick()
         self.assertFalse(os.path.exists(os.path.join(self.home, "rex", "pull", REX_NAME)))
+
+
+class NotDeliveredTest(unittest.TestCase):
+    def test_the_notice_goes_to_the_sender_session_with_the_original_id_over_the_same_route_as_a_send(self) -> None:
+        request = {"id": "m-0123456789abcdef", "op": "send", "body": {"to": "tab-a", "text": "hi", "from": {"id": "tab-b"}}}
+        transport = mock.Mock()
+        transport.request.return_value = {"ok": True}
+        tell_sender_not_delivered(transport, lambda _line: None)(REX_LABEL, request, "rate-limit")
+        transport.request.assert_called_once_with(
+            REX_LABEL,
+            "send",
+            {
+                "to": "tab-b",
+                "text": "Not delivered: message m-0123456789abcdef to tab-a was refused (rate-limit).",
+                "replyTo": "m-0123456789abcdef",
+            },
+        )
+
+    def test_a_notice_that_cannot_be_sent_is_logged_and_does_not_raise(self) -> None:
+        request = {"id": "m-0123456789abcdef", "op": "send", "body": {"to": "tab-a", "text": "hi", "from": {"id": "tab-b"}}}
+        transport = mock.Mock()
+        transport.request.side_effect = RuntimeError("no inbox")
+        logs: list[str] = []
+        tell_sender_not_delivered(transport, logs.append)(REX_LABEL, request, "refused")
+        self.assertEqual(len(logs), 1)
 
 
 class StartTest(TransportCase):
