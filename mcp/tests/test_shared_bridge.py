@@ -29,6 +29,7 @@ from ide_agent_tabs.shared.bridge import (
     open_loopback,
     owner_is_self,
 )
+from ide_agent_tabs.shared.ancestry import LOOKUP_TIMEOUT_S
 from ide_agent_tabs.shared.headers import helper_headers, option_env
 from ide_agent_tabs.shared.peer import LocalEndpoint
 from ide_agent_tabs.shared.state import SERVICE, ServerState, ensure_token, health_proof, write_state
@@ -524,10 +525,10 @@ class OwnerFlagTest(unittest.TestCase):
 
 
 class HelperCwdHeaderTest(unittest.TestCase):
-    def headers(self, **kwargs: Any) -> dict[str, str]:
+    def headers(self, timeout_s: float = 0.1, **kwargs: Any) -> dict[str, str]:
         home = temp_home(self, "iat-cwd-header-")
         env = {"IDE_AGENT_TABS_HOME": home, "CLAUDE_PLUGIN_OPTION_SERVER_PORT": str(free_port())}
-        return helper_headers(env, home, 0.1, 0, launcher=os.path.join(home, "missing.py"), **kwargs)
+        return helper_headers(env, home, timeout_s, 0, launcher=os.path.join(home, "missing.py"), **kwargs)
 
     def test_a_given_header_replaces_the_working_folder(self) -> None:
         self.assertEqual(self.headers(cwd_header="/given%20x")["X-Agent-Tabs-Cwd"], "/given%20x")
@@ -536,8 +537,8 @@ class HelperCwdHeaderTest(unittest.TestCase):
         self.assertEqual(self.headers()["X-Agent-Tabs-Cwd"], quote(os.getcwd(), safe="/: \\"))
 
     def test_the_owner_is_the_nearest_agent_ancestor_unless_the_process_is_its_own_owner(self) -> None:
-        self.assertEqual(self.headers(owner_self=True)["X-Agent-Tabs-Pid"], str(os.getpid()))
-        self.assertNotEqual(self.headers().get("X-Agent-Tabs-Pid"), str(os.getpid()))
+        self.assertEqual(self.headers(LOOKUP_TIMEOUT_S, owner_self=True)["X-Agent-Tabs-Pid"], str(os.getpid()))
+        self.assertNotEqual(self.headers(LOOKUP_TIMEOUT_S).get("X-Agent-Tabs-Pid"), str(os.getpid()))
 
 
 class OutputTest(unittest.TestCase):
