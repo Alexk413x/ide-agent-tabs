@@ -14,7 +14,7 @@
 
 ## Done
 
-- 2026-12-23 14:20, branch `fix/reply-card`: a message that answers another renders as a peer card. Evidence: the new mod test failed before the pattern change and 125 mod tests pass after it.
+- 2026-12-23 13:52, branch `fix/reply-card`: a message that answers another renders as a peer card. Evidence: the new mod test failed before the pattern change and 125 mod tests pass after it.
 - 2026-12-23 13:47, PR #80: code graph refreshed. Evidence: 94 stale files to 0, 29 unmapped to 0, `kg_validate` clean; source read only, no tests run.
 - 2026-12-23 12:53, PR #79: hand-off waits for the stopped session, resume confirmation for expensive sessions, Rex message ids, read order, audit rotation. Evidence: `node scripts/check.mjs` exit 0 on macOS (3453 tests on Python 3.13 and 3.9, 124 mod, 180 IDE); the hosted macOS jobs never got a runner.
 - 2026-12-22 22:05, `97dbfef` (fix/known-bugs): `test_ide_launch.FallbackTest` budget raised from 0.2 s to 2.0 s, with the sync window at 60 ms. Cause: a sleep of 10 ms woke after about 200 ms on this machine, so the launch budget ended before the window was checked and the open returned the fallback, not pending (`KeyError: 'pending'`). Evidence: the unchanged test failed 15 to 27 of 20 to 40 runs at 0.2 s and 0 of 15 at 2.0 s; FallbackTest 10 of 10 passes; full `scripts/check.mjs` exits 0 (3.13: 3460 OK; 3.9: 3460 OK; mod 124; ide 180 pass).
