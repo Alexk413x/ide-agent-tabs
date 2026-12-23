@@ -25,7 +25,7 @@ Arguments: `$ARGUMENTS`
    goal, the files, what's out of bounds, and what to send back. Keep each session's files separate, so
    two agents never edit the same file. For a long handoff, write a file and send its path.
 4. Call `wait_for_message` with `replyTo` set to the message `id`. The default wait is 60 seconds and
-   the longest is 600 seconds, or 170 in Antigravity CLI (`agy`). On a timeout, tell the user and ask whether to keep waiting; don't resend.
+   the longest is 240 seconds over the shared server (600 over stdio), or 170 in Antigravity CLI (`agy`). On a timeout, tell the user and ask whether to keep waiting; don't resend.
 5. Check the answer before you act on it. The other session can be wrong.
 
 `send_message` returns `delivery`. `woken` means the other session was idle and got a notice line
