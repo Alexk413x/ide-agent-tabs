@@ -20,6 +20,7 @@ from ide_agent_tabs.net.rex_transport import (
     QUIET_MS,
     SEEN_LIMIT,
     SLOW_PULL_MS,
+    WAITING_GRACE_MS,
     CopyResult,
     NoInbox,
     PullLoop,
@@ -561,6 +562,30 @@ class PullTest(PullCase):
         self.assertGreater(self.clock.at - start, ACTIVE_MS)
         self.assertEqual(len(self.notices), 1)
         self.assertEqual(len(self.acked()), 1)
+
+    def test_a_restart_keeps_an_idle_host_pulled_until_its_waiting_message_becomes_not_delivered(self) -> None:
+        self.message("late")
+        self.refuse = lambda request: {**wire.refused_reply(request["id"]), "retry": True}
+        self.loop.tick()
+        self.clock.at += ACTIVE_MS + 1
+        restarted = self.make_loop()
+        start = self.clock.at
+        while self.clock.at - start < NOT_DELIVERED_AFTER_MS + SLOW_PULL_MS:
+            self.clock.at += SLOW_PULL_MS
+            restarted.tick()
+        self.assertEqual(len(self.notices), 1)
+        self.assertEqual(len(self.acked()), 1)
+
+    def test_a_waiting_host_is_no_longer_polled_once_the_hour_and_its_grace_have_passed(self) -> None:
+        self.message("late")
+        self.refuse = lambda request: {**wire.refused_reply(request["id"]), "retry": True}
+        self.loop.tick()
+        self.clock.at += NOT_DELIVERED_AFTER_MS + WAITING_GRACE_MS + SLOW_PULL_MS
+        before = self.pulls()
+        for _ in range(3):
+            self.clock.at += SLOW_PULL_MS
+            self.loop.tick()
+        self.assertEqual(self.pulls(), before)
 
     def test_a_temporary_refusal_becomes_not_delivered_after_one_hour(self) -> None:
         self.message("late")

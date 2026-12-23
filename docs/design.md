@@ -3996,7 +3996,7 @@ reply, and polls B for messages. A needs no `rexInbox`, no network setting and n
   limit, a full unread box, a full disk, a store that is busy) or a dispatch that raises stays queued on B, and later
   messages to the same session wait behind it. A refusal that can't clear is acknowledged at once, and so is one still
   refused an hour after its send time. Then the sender gets a `Not delivered:` message with the original id as its
-  `replyTo`, sent over the same route as a send from A to B. A notice is never answered with another notice. While a message waits, A keeps pulling B even when B has been idle for 30 minutes, so the one-hour rule still runs. A message from a Rex host keeps the id its sender gave, so
+  `replyTo`, sent over the same route as a send from A to B. A notice is never answered with another notice. While a message waits, A keeps pulling B even when B has been idle for 30 minutes, so the one-hour rule still runs. The waiting hosts are kept in `rex/waiting.json`, so a restart keeps them, and a host stops being pulled one minute after its oldest waiting message's hour. A message from a Rex host keeps the id its sender gave, so
   the reply the sender waits for matches it.
 - **Limits.** A message from B arrives within about 3 to 15 seconds. B's Agent Tabs home must be the default
   folder, because A addresses it as `.ide-agent-tabs/` in B's home folder. A starts the loop with the server, so

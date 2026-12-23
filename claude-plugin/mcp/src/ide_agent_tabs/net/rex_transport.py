@@ -41,6 +41,7 @@ FAST_PULL_MS = 3_000
 SLOW_PULL_MS = 15_000
 QUIET_MS = 120_000
 FAILED_PULL_MS = 30_000
+WAITING_GRACE_MS = 60_000
 SEEN_LIMIT = 500
 NOT_DELIVERED_AFTER_MS = 60 * 60 * 1000
 TICK_S = 1.0
@@ -341,7 +342,7 @@ class PullLoop:
         self._log = log
         self._notify = notify
         self._state: dict[str, _Host] = {}
-        self._waiting: set[str] = set()
+        self._waiting: dict[str, int] = self._load_waiting()
 
     def _now(self) -> int:
         return self._transport.now_ms()
@@ -350,12 +351,47 @@ class PullLoop:
         now = self._now()
         for label in self._hosts():
             key = rex_host_name(label)
-            if self._transport.blocked(label) or not (self._transport.is_active(label) or key in self._waiting):
+            if self._transport.blocked(label) or not (self._transport.is_active(label) or self._still_waiting(key, now)):
                 self._state.pop(key, None)
                 continue
             state = self._state.setdefault(key, _Host(now))
             if now >= state.next_at:
                 self._pull(label, key, state, now)
+
+    def _waiting_file(self) -> str:
+        return os.path.join(self._transport.home, rexlink.PREFIX, "waiting.json")
+
+    def _load_waiting(self) -> dict[str, int]:
+        try:
+            text = read_text_if_exists(self._waiting_file())
+            value = wire.parse_json(text.encode("utf-8")) if text is not None else None
+        except (wire.WireError, OSError):
+            return {}
+        if not isinstance(value, dict):
+            return {}
+        return {k: v for k, v in value.items() if isinstance(k, str) and isinstance(v, int)}  # pyright: ignore[reportUnknownVariableType]
+
+    def _note_waiting(self, key: str, waiting: list[str]) -> None:
+        before = self._waiting.get(key)
+        if waiting:
+            self._waiting[key] = min(_sent_ms(name) for name in waiting)
+        else:
+            self._waiting.pop(key, None)
+        if self._waiting.get(key) == before:
+            return
+        try:
+            write_atomically(self._waiting_file(), wire.encode(self._waiting))
+        except OSError as e:
+            self._log(f"rex link: cannot record the waiting messages: {error_text(e)}")
+
+    def _still_waiting(self, key: str, now: int) -> bool:
+        oldest = self._waiting.get(key)
+        if oldest is None:
+            return False
+        if now - oldest > NOT_DELIVERED_AFTER_MS + WAITING_GRACE_MS:
+            self._note_waiting(key, [])
+            return False
+        return True
 
     def _interval(self, key: str, state: _Host, now: int) -> int:
         news = max(state.news_at, self._transport.last_request_ms(key) or 0)
@@ -414,10 +450,7 @@ class PullLoop:
         if fresh:
             state.news_at = now
         known = set(self._load_seen(key, state))
-        if any(name not in known for name in names):
-            self._waiting.add(key)
-        else:
-            self._waiting.discard(key)
+        self._note_waiting(key, [name for name in names if name not in known])
         if any(name in known for name in names):
             self._acknowledge(label, key, [name for name in names if name in known])
         state.next_at = now + self._interval(key, state, now)
