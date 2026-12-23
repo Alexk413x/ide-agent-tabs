@@ -31,7 +31,8 @@ Arguments: `$ARGUMENTS`
 Call `open_tab` with `path`, and `agent` and `prompt` when given. Pass `ide` only when the user names an
 IDE or terminal. For an IDE, pass the name the user said, such as `Android Studio`, `vscode` or
 `pycharm`; the server finds it, starts it when it isn't running, and opens the tab there. For a
-terminal, or one of several windows of the same IDE, pass its id. To list the running IDEs and the
+terminal, or one of several windows of the same IDE, pass its id. If the IDE is still loading, the result has `pending: true`, and the tab opens there once it loads. Tell the
+user, and don't open the tab again. To list the running IDEs and the
 terminals with their ids, run:
 
 ```sh

@@ -30,6 +30,30 @@ class SendTest(unittest.TestCase):
         store.send_message(home, out("tab-b", "x" * store.MAX_TEXT_CHARS), T0)
         self.assertEqual(len(store.peek_unread(home, "tab-b", T0)[0]["text"]), store.MAX_TEXT_CHARS)
 
+    def test_a_given_message_id_is_kept_and_a_repeat_of_the_same_message_is_not_stored_twice(self) -> None:
+        home = temp_home(self)
+        given = "m-0123456789abcdef"
+        first = store.send_message(home, out("tab-b", "hello"), T0, message_id=given)
+        again = store.send_message(home, out("tab-b", "hello"), T0 + 1, message_id=given)
+        self.assertEqual((first["id"], again["id"]), (given, given))
+        self.assertEqual([m["id"] for m in store.peek_unread(home, "tab-b", T0 + 2)], [given])
+
+    def test_a_given_message_id_already_holding_other_content_is_refused(self) -> None:
+        home = temp_home(self)
+        given = "m-0123456789abcdef"
+        store.send_message(home, out("tab-b", "hello"), T0, message_id=given)
+        with self.assertRaisesRegex(MailError, "already used by a different message"):
+            store.send_message(home, out("tab-b", "other"), T0 + 1, message_id=given)
+        with self.assertRaisesRegex(MailError, "not a message id"):
+            store.send_message(home, out("tab-b", "x"), T0 + 2, message_id="../x")
+
+    def test_a_kept_id_is_stored_even_when_its_text_repeats_an_earlier_message(self) -> None:
+        home = temp_home(self)
+        first = store.send_message(home, out("tab-b", "ping"), T0, message_id="m-0123456789abcdef")
+        second = store.send_message(home, out("tab-b", "ping"), T0 + 1, message_id="m-0123456789abcd02")
+        self.assertEqual((first["id"], second["id"]), ("m-0123456789abcdef", "m-0123456789abcd02"))
+        self.assertNotIn("duplicate", second)
+
     def test_rate_limit_counts_the_last_minute_and_a_refused_send_uses_no_slot(self) -> None:
         home = temp_home(self)
         for i in range(store.MAX_SENT_PER_MINUTE):
@@ -88,6 +112,17 @@ class ReadTest(unittest.TestCase):
         self.assertEqual([len(first["messages"]), first["remaining"], first["unreadable"]], [1, 2, 0])
         self.assertEqual(first["messages"][0]["text"][0], "0")
         self.assertEqual(len(store.peek_unread(home, "tab-b", T0 + 10)), 2)
+
+    def test_a_read_stops_at_the_first_message_that_does_not_fit_so_a_small_later_one_waits(self) -> None:
+        home = temp_home(self)
+        store.send_message(home, out("tab-b", "a" * 20_000), T0)
+        store.send_message(home, out("tab-b", "b" * 25_000), T0 + 1)
+        store.send_message(home, out("tab-b", "c" * 1_000), T0 + 2)
+        first = store.take_batch(home, "tab-b", chars=store.MAX_READ_CHARS, now=T0 + 10)
+        self.assertEqual([m["text"][0] for m in first["messages"]], ["a"])
+        self.assertEqual(first["remaining"], 2)
+        second = store.take_batch(home, "tab-b", chars=store.MAX_READ_CHARS, now=T0 + 20)
+        self.assertEqual([m["text"][0] for m in second["messages"]], ["b", "c"])
 
     def test_a_filtered_take_leaves_the_skipped_messages_unread_in_order(self) -> None:
         home = temp_home(self)

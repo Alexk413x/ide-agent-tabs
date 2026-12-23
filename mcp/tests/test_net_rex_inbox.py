@@ -13,7 +13,7 @@ from ide_agent_tabs.clock import now_ms
 from ide_agent_tabs.messaging.db import MailError
 from ide_agent_tabs.messaging.store import mail_to
 from ide_agent_tabs.net import policy, rex_inbox, rexlink, wire
-from ide_agent_tabs.net.audit import audit_path
+from ide_agent_tabs.net.audit import LISTINGS_FILE, audit_path
 from ide_agent_tabs.net.dispatch import NetDispatcher
 from ide_agent_tabs.net.origin import Caller
 from ide_agent_tabs.net.outbound import FOLDER_REFUSAL, REMOTE_REPLY_REFUSAL, OutboundError
@@ -107,7 +107,15 @@ class RexCase(unittest.TestCase):
         return {"id": rid, "op": "open", "body": fields}
 
     def audit(self) -> list[dict[str, Any]]:
-        with open(audit_path(self.home), encoding="utf-8") as handle:
+        return self._lines(audit_path(self.home))
+
+    def listings(self) -> list[dict[str, Any]]:
+        return self._lines(os.path.join(os.path.dirname(audit_path(self.home)), LISTINGS_FILE))
+
+    def _lines(self, path: str) -> list[dict[str, Any]]:
+        if not os.path.exists(path):
+            return []
+        with open(path, encoding="utf-8") as handle:
             return [json.loads(line) for line in handle.read().splitlines()]
 
 
@@ -220,7 +228,7 @@ class RequestFileTest(RexCase):
 
     def test_every_request_is_audited_under_the_rex_peer(self) -> None:
         self.answer(inventory())
-        self.assertEqual([(row["peer"], row["op"], row["decision"]) for row in self.audit()], [(f"rex:{ID_A}", "inventory", "admitted")])
+        self.assertEqual([(row["peer"], row["op"], row["decision"]) for row in self.listings()], [(f"rex:{ID_A}", "inventory", "admitted")])
 
     def test_a_request_from_a_known_id_never_changes_its_label(self) -> None:
         self.answer(inventory("r1"), name="desk")

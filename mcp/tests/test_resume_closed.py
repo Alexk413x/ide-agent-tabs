@@ -177,7 +177,7 @@ class ClosedRecordTest(unittest.TestCase):
 
 
 class ResumesTest(unittest.TestCase):
-    def setup(self, config: str | None = None, **record: Any) -> tuple[Resumes, list[dict[str, Any]]]:
+    def setup(self, config: str | None = None, session: str = "tab-a", **record: Any) -> tuple[Resumes, list[dict[str, Any]]]:
         home = temp_home(self)
         os.makedirs(os.path.join(home, closed.CLOSED_DIR))
         saved = {
@@ -206,6 +206,7 @@ class ResumesTest(unittest.TestCase):
             open_tab=open_tab,
             live_host=lambda host, product: host,
             live=list,
+            session_id=lambda: session,
             now=lambda: NOW,
         )
         return Resumes(deps), opened
@@ -242,7 +243,25 @@ class ResumesTest(unittest.TestCase):
         self.assertEqual(result["needsConfirm"], True)
         self.assertEqual(result["reasons"], ["it ended past the 5-minute prompt cache window", "it holds over 50,000 tokens"])
         confirmed = resumes.resume({"id": CLAUDE_ID, "confirm": True})
-        self.assertEqual(confirmed["cost"], "the user confirmed: the full history, 80k tokens, is re-read at full input price")
+        self.assertEqual(confirmed["resumed"], True)
+        self.assertRegex(confirmed["cost"], "^the full history, 80k tokens, is re-read at full input price")
+
+    def test_confirm_on_the_first_call_asks_first_and_opens_nothing(self) -> None:
+        resumes, opened = self.setup(tokens=80_000, endedAt=iso(NOW - 30 * MINUTE))
+        result = resumes.resume({"id": CLAUDE_ID, "confirm": True})
+        self.assertEqual(result["needsConfirm"], True)
+        self.assertEqual(opened, [])
+
+    def test_confirm_counts_only_from_the_session_that_was_asked_and_only_within_the_window(self) -> None:
+        resumes, opened = self.setup(tokens=80_000, endedAt=iso(NOW - 30 * MINUTE))
+        resumes.resume({"id": CLAUDE_ID})
+        other, _ = self.setup(tokens=80_000, endedAt=iso(NOW - 30 * MINUTE), session="tab-b")
+        other.deps = other.deps._replace(home=resumes.deps.home, open_tab=resumes.deps.open_tab)
+        self.assertEqual(other.resume({"id": CLAUDE_ID, "confirm": True})["needsConfirm"], True)
+        self.assertEqual(opened, [])
+        resumes.deps = resumes.deps._replace(now=lambda: NOW + 11 * MINUTE)
+        self.assertEqual(resumes.resume({"id": CLAUDE_ID, "confirm": True})["needsConfirm"], True)
+        self.assertEqual(opened, [])
 
     def test_resume_off_unknown_and_unsupported_sessions_are_errors(self) -> None:
         resumes, _ = self.setup('{"allowResume": false}')

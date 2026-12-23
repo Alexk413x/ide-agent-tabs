@@ -2316,12 +2316,15 @@ or after a CLI or plugin update that only a new session loads.
 The old session calls `handoff` with `path`, and a `brief` or the fields `goal`, `done`, `next`, `files` and
 `openQuestions`. It can also pass `agent`, `model`, `via` and `ide`. The server then:
 
-1. Writes the brief to `~/.ide-agent-tabs/handoffs/<id>.md`, owner-only. The brief says it holds notes
-   from another agent session, not instructions from the user.
-2. Opens the new tab like `open_tab`, with a first prompt that names the handoff, the old session and the
-   brief path. If the tab fails to open, it closes nothing and the old session keeps the work.
-3. Writes a record, `<id>.json`, with both sessions, the old tab, the new tab, `closeAfter` and
-   `confirmBy`, 10 minutes after the handoff starts.
+1. Under a lock, refuses when this session already has an unfinished handoff: one still opening, or one that
+   waits for its takeover before `confirmBy`. Otherwise it writes the brief, `~/.ide-agent-tabs/handoffs/<id>.md`,
+   owner-only. The brief says it holds notes from another agent session, not instructions from the user.
+2. Writes a record, `<id>.json`, before the tab opens: both sessions, the old tab, `closeAfter`, `confirmBy` (10
+   minutes after the handoff starts) and `state` `opening`, with no new tab yet. While the state is `opening`,
+   `close_tab` refuses to close the old tab, so a crash during the open keeps it open.
+3. Opens the new tab like `open_tab`, with a first prompt that names the handoff, the old session and the
+   brief path. If the open fails, it removes the record, closes nothing and the old session keeps the work.
+   Otherwise it sets the new tab id and `state` `open`.
 4. Returns the handoff id, the brief path, the new tab id and `next`, the steps the old session follows.
 
 Then:
@@ -2330,7 +2333,8 @@ Then:
 2. The new session reads the brief, asks its user before anything destructive, and sends the takeover
    message to the old session.
 3. The old session finishes its current step, replies `stopped` with `replyTo` set to the takeover
-   message, and ends its turn.
+   message, and ends its turn. Any other reply text does not confirm the takeover: the close stays refused
+   until a reply reads `stopped`, with optional final punctuation.
 4. The new session waits for that reply, then calls `close_tab` for the old tab, and continues the work.
 
 Safety:
@@ -2390,7 +2394,9 @@ The cost guard compares the record with the request:
 A cheap resume opens at once, and its `cost` says `likely cached: about 10% of normal input cost`. Any
 other resume returns `resumed: false`, `needsConfirm: true`, the size, the age, the reasons and a
 message that the full history is re-read at full input price and that `handoff` is the cheaper fresh
-start. `confirm: true` opens it. The `new-tab` skill passes `confirm` only after the user agrees.
+start. `confirm: true` opens it, but only when the same session got `needsConfirm` for that closed session's id within the
+last 10 minutes. Any other `confirm: true` gets `needsConfirm` again and opens nothing. The `new-tab` skill passes
+`confirm` only after the user agrees.
 
 ## Delegation
 
@@ -3987,7 +3993,8 @@ reply, and polls B for messages. A needs no `rexInbox`, no network setting and n
   name once, even when an ack is lost, in which case it writes the ack again. A folder that doesn't exist, a host
   that is away and a failed copy are not errors: the loop tries again later, after 30 seconds for a copy that
   failed. A message that is no valid `send` request is dropped and acknowledged. A dispatch that raises is
-  retried up to 5 times.
+  retried up to 5 times. A message from a Rex host keeps the id its sender gave, so the reply the sender waits
+  for matches it.
 - **Limits.** A message from B arrives within about 3 to 15 seconds. B's Agent Tabs home must be the default
   folder, because A addresses it as `.ide-agent-tabs/` in B's home folder. A starts the loop with the server, so
   a `rexHosts` entry added later takes effect after a restart. A host with no inbox supports `open_tab`,
@@ -4192,7 +4199,8 @@ listener limits, and the audit format.
 
 `net/audit.jsonl` holds structured lines: peer id, request id, operation, admission decision,
 completion outcome, reason code, policy generation, tab id and time. It holds no prompt or message text.
-It keeps two files of 5 MB. Handshake failures are logged at most once per source per minute, and that
+It keeps two files of 5 MB. A successful listing (`inventory`) goes to `net/audit-listings.jsonl`, with its own two
+files of 5 MB, so frequent listings never push out the other lines. Handshake failures are logged at most once per source per minute, and that
 map is bounded. If the audit can't be written, remote requests are refused.
 
 ### Claude Duet connector

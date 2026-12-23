@@ -295,7 +295,9 @@ class StartIdeTest(unittest.TestCase):
 
 class FallbackTest(unittest.TestCase):
     def test_an_ide_that_never_registers_falls_back_in_the_background_to_the_callers_ide(self) -> None:
-        t = Setup(self, [STUDIO], timeout_s=0.2, caller_tab="caller-tab")
+        # The budget must be far longer than the 60 ms sync window: a loaded machine can take 200 ms to wake a sleep,
+        # and a 0.2 s budget then ends before the window is checked, so the fallback returns instead of pending.
+        t = Setup(self, [STUDIO], timeout_s=2.0, caller_tab="caller-tab")
         t.add_ide("vscode-caller", "Visual Studio Code", [t.other], tabs=["caller-tab"])
         result = t.service.open_tab({"path": t.work, "ide": "android studio"}, "background")
         self.assertIs(result["pending"], True)
