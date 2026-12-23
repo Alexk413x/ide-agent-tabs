@@ -16,6 +16,7 @@ from ide_agent_tabs.messaging.store import MAX_SENT_PER_MINUTE, mail_to, stored_
 from ide_agent_tabs.net import dispatch, policy, wire
 from ide_agent_tabs.net.audit import LISTINGS_FILE, AuditError, audit_path
 from ide_agent_tabs.net.dispatch import NetDispatcher, folder_problem, session_generation
+from ide_agent_tabs.net.link_host import LinkError
 from ide_agent_tabs.net.origin import Caller, OriginChecker
 from ide_agent_tabs.net.outbound import FOLDER_NOT_ALLOWED, PEER_REFUSED, Outbound, OutboundError
 from ide_agent_tabs.net.policy import FolderGrant, PeerGrant, Policy
@@ -818,6 +819,21 @@ class SendTest(DispatchCase):
             mock.patch.object(self.dispatcher._audit, "check", side_effect=AuditError("the audit log can't be written")),
         ):
             reply = self.handle(self.send_request("local-1", "hi", request_id="m-0000000000000004"), peer=rex_peer)
+        self.assertEqual((reply.get("retry"), reply.get("ok")), (True, False))
+        self.assertEqual(mail_to(self.home, "local-1"), [])
+
+    def test_a_rex_send_to_a_guest_that_cannot_be_reached_asks_to_be_retried(self) -> None:
+        rex_peer = "rex:" + "0123456789abcdef" * 2
+        rex_grant = self.peer_grant(device_id=rex_peer, label="rexhost", member=True)
+        hub = mock.Mock()
+        hub.call_guest.side_effect = LinkError("the guest is not linked")
+        with (
+            mock.patch.object(dispatch.rex_inbox, "rex_grant_for", side_effect=lambda _home, peer: rex_grant if peer == rex_peer else None),
+            mock.patch.object(dispatch.link, "hub_for", return_value=hub),
+            mock.patch.object(self.dispatcher, "_guests", return_value=["guest-a"]),
+            mock.patch.object(self.dispatcher, "_guest_inventory", return_value=([], [])),
+        ):
+            reply = self.handle(self.send_request("local-1", "hi", request_id="m-0000000000000005"), peer=rex_peer)
         self.assertEqual((reply.get("retry"), reply.get("ok")), (True, False))
         self.assertEqual(mail_to(self.home, "local-1"), [])
 

@@ -297,13 +297,17 @@ class NetDispatcher:
             return [], []
         return cached[0], cached[1] or []
 
-    def _ask_guest(self, label: str, trace: _Trace, request: object, timeout_s: float) -> dict[str, Any] | None:
+    def _ask_guest(
+        self, label: str, trace: _Trace, request: object, timeout_s: float, unreachable: list[str] | None = None
+    ) -> dict[str, Any] | None:
         hub = link.hub_for(self.home)
         if hub is None:
             return None
         try:
             reply = hub.call_guest(label, trace.peer, request, timeout_s)
         except LinkError:
+            if unreachable is not None:
+                unreachable.append(label)
             return None
         body = reply.get("body")
         return body if reply.get("ok") is True and isinstance(body, dict) else None  # pyright: ignore[reportUnknownVariableType]
@@ -311,10 +315,13 @@ class NetDispatcher:
     def _send_to_guest(self, trace: _Trace, grant: PeerGrant, store: NetStore, request: object, to: str) -> dict[str, Any] | None:
         guests = self._guests(trace, grant)
         listed = [label for label in guests if any(s.id == to for s in self._guest_inventory(store, label)[0])]
+        unreachable: list[str] = []
         for label in listed + [label for label in guests if label not in listed]:
-            found = self._ask_guest(label, trace, request, GUEST_SEND_TIMEOUT_S)
+            found = self._ask_guest(label, trace, request, GUEST_SEND_TIMEOUT_S, unreachable)
             if found is not None:
                 return found
+        if unreachable:
+            raise _Refusal("guest-unreachable", retry=True)
         return None
 
     def _open_in_guest(
