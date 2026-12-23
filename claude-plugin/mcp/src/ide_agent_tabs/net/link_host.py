@@ -34,6 +34,10 @@ class LinkError(Exception):
     pass
 
 
+class LinkUnanswered(LinkError):
+    """The guest took the request and sent no reply, so it may have acted on it."""
+
+
 def guest_peer_id(label: str) -> str:
     return LINK_PREFIX + label
 
@@ -64,6 +68,7 @@ class _Call:
         self.peer = peer
         self.request = request
         self.done = threading.Event()
+        self.taken = False
         self.reply: dict[str, Any] | None = None
 
 
@@ -248,6 +253,7 @@ class LinkHub:
                     calls = list(guest.queue)
                     guest.queue.clear()
                     for call in calls:
+                        call.taken = True
                         guest.pending[call.id] = call
                     return {"requests": [{"id": c.id, "peer": c.peer, "request": c.request} for c in calls]}
                 left = deadline - self._clock()
@@ -330,5 +336,6 @@ class LinkHub:
                 guest.pending.pop(call.id, None)
                 if call in guest.queue:
                     guest.queue.remove(call)
-            raise LinkError(f"the WSL guest {label} did not answer")
+            failure = LinkUnanswered if call.taken else LinkError
+            raise failure(f"the WSL guest {label} did not answer")
         return call.reply

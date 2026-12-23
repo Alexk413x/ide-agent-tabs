@@ -2,12 +2,13 @@
 
 ## In progress
 
-- `fix/known-bugs`: eight known bugs. Rex refused messages stay queued, and the sender gets a notice after one hour; a kept Rex id is stored as sent; the hand-off stopped check and record order; resume confirm; audit listings file; drift-audit skill text.
+- `fix/known-bugs`: eight known bugs. Rex refused messages stay queued, and the sender gets a notice after one hour; a kept Rex id is stored as sent; the hand-off stopped check and record order; resume confirm; audit listings file; drift-audit skill text. Review fixes: a failed "Not delivered" notice is retried, a waiting Rex host stays polled until its messages settle, a WSL guest's temporary refusal stays queued, an unanswered guest delivery is reported as unconfirmed, and a user message that starts like a notice is reported.
 
 ## Planned
 
-
 - Find out why the message store stays locked for more than 5 s on GitHub's Windows runners. Two tests fail at times with "the message store is busy; try again": `test_shared_stress` (run 50440639581, 2026-12-19 UTC: 58 failed calls, 0 messages lost; the re-run on the same commit passed) and `test_stress_processes` (run 50027658315, 2026-12-17). The cause is unknown; a slow disk that holds the write lock is one possibility. Done when a run records which process holds the lock and for how long, and the cause is fixed without a looser test.
+- A Rex host's message to a session in a WSL guest is refused for good when the guest's own `rexHosts` doesn't list that host: the guest has no grant for the peer (`unknown-peer`). Done when a test with a linked guest that has no `rexHosts` delivers the message, or the design says the guest needs the entry.
+- The Rex inbox drops the `retry` flag: `wire.parse_reply` rejects the key, so `rexlink.encode_reply` writes a plain refusal. The calling machine can't tell a full mailbox from a closed session, and retries a refused notice for a day. Done when a refused reply carries `retry` through the inbox and an older caller still reads it.
 
 
 ## Done

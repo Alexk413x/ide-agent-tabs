@@ -3993,11 +3993,23 @@ reply, and polls B for messages. A needs no `rexInbox`, no network setting and n
   name once, even when an ack is lost, in which case it writes the ack again. A folder that doesn't exist, a host
   that is away and a failed copy are not errors: the loop tries again later, after 30 seconds for a copy that
   failed. A message that is no valid `send` request is dropped and acknowledged. A refusal that can clear (a rate
-  limit, a full unread box, a full disk, a store that is busy) or a dispatch that raises stays queued on B, and later
-  messages to the same session wait behind it. A refusal that can't clear is acknowledged at once, and so is one still
-  refused an hour after its send time. Then the sender gets a `Not delivered:` message with the original id as its
-  `replyTo`, sent over the same route as a send from A to B. A notice is never answered with another notice. While a message waits, A keeps pulling B even when B has been idle for 30 minutes, so the one-hour rule still runs. The waiting hosts are kept in `rex/waiting.json`, so a restart keeps them, and a host stops being pulled one minute after its oldest waiting message's hour. A message from a Rex host keeps the id its sender gave, so
-  the reply the sender waits for matches it.
+  limit, a full unread box, a full disk, a store that is busy, or a linked WSL guest that doesn't answer or asks
+  for a retry) or a dispatch that raises stays queued on B, and later messages to the same session wait behind it. A
+  refusal that can't clear is acknowledged at once, and so is one still refused an hour after its send time. Then
+  the sender gets a `Not delivered:` message with the original id as its `replyTo`, sent over the same route as a
+  send from A to B. A message from a Rex host keeps the id its sender gave, so the reply the sender waits for
+  matches it.
+- **Unconfirmed delivery.** When a WSL guest takes a `send` request and sends no reply, the guest may have stored
+  the message. A keeps that message queued, whatever later attempts answer, until one succeeds. An hour after the
+  send time the sender gets a `Delivery unconfirmed:` message in place of `Not delivered:`.
+- **Notices.** A records a notice in `rex/held/<host name>.json`, with the unconfirmed names, before it
+  acknowledges the message. A notice that times out or is refused is sent again after 1 minute, doubling to 15
+  minutes, until 24 hours after the message's send time. One failed notice ends the notices of that pull, and a
+  notice that times out doesn't mark the host as having no inbox. Each retry has the same message id, so B stores
+  one copy. A notice names no sender session, and a message without one is never answered with a notice.
+- **Waiting hosts.** While a message waits or a notice is owed, A keeps pulling B even when B has been idle for
+  30 minutes. That reason to pull ends 24 hours after the message's send time, when B deletes its file. The
+  waiting hosts are kept in `rex/waiting.json`, so a restart keeps them.
 - **Limits.** A message from B arrives within about 3 to 15 seconds. B's Agent Tabs home must be the default
   folder, because A addresses it as `.ide-agent-tabs/` in B's home folder. A starts the loop with the server, so
   a `rexHosts` entry added later takes effect after a restart. A host with no inbox supports `open_tab`,

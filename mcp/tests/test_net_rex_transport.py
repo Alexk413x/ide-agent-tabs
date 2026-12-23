@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import json
 import ntpath
 import os
@@ -9,8 +10,14 @@ from collections.abc import Callable
 from typing import Any
 from unittest import mock
 
-from ide_agent_tabs.net import rexlink, wire
+from ide_agent_tabs.messaging.db import query
+from ide_agent_tabs.messaging.store import MAX_UNREAD, mail_to, send_message
+from ide_agent_tabs.net import dispatch as dispatch_module
+from ide_agent_tabs.net import rex_inbox, rexlink, wire
+from ide_agent_tabs.net import rex_transport as rex_transport_module
 from ide_agent_tabs.net.client import NetClientError
+from ide_agent_tabs.net.dispatch import NetDispatcher
+from ide_agent_tabs.net.link_host import LINK_VERSION, LinkHub
 from ide_agent_tabs.net.rex_transport import (
     ACTIVE_MS,
     FAILED_PULL_MS,
@@ -20,7 +27,6 @@ from ide_agent_tabs.net.rex_transport import (
     QUIET_MS,
     SEEN_LIMIT,
     SLOW_PULL_MS,
-    WAITING_GRACE_MS,
     CopyResult,
     NoInbox,
     PullLoop,
@@ -34,7 +40,9 @@ from ide_agent_tabs.processes import RunResult
 from ide_agent_tabs.tab_store import TabStore
 from ide_agent_tabs.terminals import rex as rex_driver
 from ide_agent_tabs.terminals.driver import TerminalContext
-from outbound_support import REX_EXE, REX_LABEL, REX_NAME, RexNetCase, reply_ok
+from outbound_support import REX_EXE, REX_LABEL, REX_NAME, RexNetCase, reply_ok, write_config
+from support import temp_home
+from test_net_dispatch import HELP, FakeService, write_presence
 
 REMOTE_ID = "00000000-0000-4000-8000-000000000042"
 
@@ -355,8 +363,9 @@ class PullCase(TransportCase):
         self.delivered.append((peer, request))
         return wire.ok_reply(request["id"], {"id": "m-0123456789abcdef"})
 
-    def notify(self, label: str, request: dict[str, Any], reason: str) -> None:
+    def notify(self, label: str, request: dict[str, Any], reason: str) -> bool:
         self.notices.append((label, request["id"], reason))
+        return True
 
     def make_loop(self) -> PullLoop:
         return PullLoop(self.rex_link, lambda: configured_hosts(self.home), self.dispatch, self.logs.append, self.notify)
@@ -576,15 +585,34 @@ class PullTest(PullCase):
         self.assertEqual(len(self.notices), 1)
         self.assertEqual(len(self.acked()), 1)
 
-    def test_a_waiting_host_is_no_longer_polled_once_the_hour_and_its_grace_have_passed(self) -> None:
+    def test_a_message_still_waiting_long_after_its_hour_is_reported_once_the_host_answers_again(self) -> None:
         self.message("late")
         self.refuse = lambda request: {**wire.refused_reply(request["id"]), "retry": True}
         self.loop.tick()
-        self.clock.at += NOT_DELIVERED_AFTER_MS + WAITING_GRACE_MS + SLOW_PULL_MS
+        self.clock.at += NOT_DELIVERED_AFTER_MS + 2 * ACTIVE_MS
+        self.loop.tick()
+        self.assertEqual(len(self.notices), 1)
+        self.assertEqual(len(self.acked()), 1)
         before = self.pulls()
         for _ in range(3):
             self.clock.at += SLOW_PULL_MS
             self.loop.tick()
+        self.assertEqual(self.pulls(), before)
+
+    def test_a_host_that_stays_away_is_pulled_for_a_day_after_the_waiting_message_and_no_longer(self) -> None:
+        self.message("late")
+        self.refuse = lambda request: {**wire.refused_reply(request["id"]), "retry": True}
+        self.loop.tick()
+        self.rex_b.down = True
+        self.clock.at += 23 * 60 * 60 * 1000
+        before = self.pulls()
+        self.loop.tick()
+        self.assertEqual(self.pulls(), before + 1)
+        self.clock.at += 60 * 60 * 1000 + SLOW_PULL_MS
+        before = self.pulls()
+        for _ in range(3):
+            self.loop.tick()
+            self.clock.at += FAILED_PULL_MS
         self.assertEqual(self.pulls(), before)
 
     def test_a_temporary_refusal_becomes_not_delivered_after_one_hour(self) -> None:
@@ -601,12 +629,22 @@ class PullTest(PullCase):
     def test_a_refused_not_delivered_notice_is_never_answered_with_another_notice(self) -> None:
         self.rex_b.put_message(
             self.me,
-            {"id": "m-0123456789abcdef", "op": "send", "body": {"to": "tab-a", "text": "Not delivered: x", "from": {"id": "tab-b"}}},
+            {
+                "id": "m-0123456789abcdef",
+                "op": "send",
+                "body": {"to": "tab-a", "text": "Not delivered: x", "replyTo": "m-00000000000000aa"},
+            },
             self.clock.at + 1,
         )
         self.refuse = lambda request: wire.refused_reply(request["id"])
         self.loop.tick()
         self.assertEqual((len(self.acked()), self.notices), (1, []))
+
+    def test_a_refused_message_from_a_session_that_starts_like_a_notice_is_still_reported(self) -> None:
+        self.message("Not delivered: the parcel from yesterday, please check")
+        self.refuse = lambda request: wire.refused_reply(request["id"])
+        self.loop.tick()
+        self.assertEqual(self.notices, [(REX_LABEL, self.attempts[0], "refused")])
 
     def test_a_dispatch_that_raises_is_tried_again_until_it_succeeds(self) -> None:
         self.message()
@@ -635,6 +673,357 @@ class PullTest(PullCase):
         self.fail_dispatch = None
         self.loop.tick()
         self.assertEqual(self.delivered, [])
+
+
+DAY_MS = 24 * 60 * 60 * 1000
+
+
+def failing_held_writes() -> Any:
+    write = rex_transport_module.write_atomically
+
+    def fail_for_held(path: str, content: str | bytes) -> None:
+        if os.path.basename(os.path.dirname(path)) == "held":
+            raise OSError("the disk is full")
+        write(path, content)
+
+    return mock.patch.object(rex_transport_module, "write_atomically", fail_for_held)
+
+
+class NoticeRetryTest(PullCase):
+    def setUp(self) -> None:
+        super().setUp()
+        # Takes every request and answers none, so each notice times out.
+        self.rex_b.responder = lambda _sender, _request: None
+
+    def make_loop(self) -> PullLoop:
+        tell = tell_sender_not_delivered(self.rex_link, self.logs.append)
+        return PullLoop(self.rex_link, lambda: configured_hosts(self.home), self.dispatch, self.logs.append, tell)
+
+    def message(self, text: str = "hi") -> str:
+        self.count += 1
+        request = {"id": f"m-{self.count:016x}", "op": "send", "body": {"to": "tab-a", "text": text, "from": {"id": "tab-b"}}}
+        return self.rex_b.put_message(self.me, request, self.clock.at + self.count)
+
+    def refuse_text(self, text: str) -> None:
+        def refuse(request: dict[str, Any]) -> dict[str, Any]:
+            if request["body"]["text"] == text:
+                return wire.refused_reply(request["id"])
+            self.delivered.append((f"rex:{REX_NAME}", request))
+            return wire.ok_reply(request["id"], {"id": "m-0123456789abcdef"})
+
+        self.refuse = refuse
+
+    def notices_at_b(self) -> list[dict[str, Any]]:
+        return [r for r in self.rex_b.requests if r["op"] == "send"]
+
+    def run_for(self, ms: int, step: int = SLOW_PULL_MS) -> None:
+        end = self.clock.at + ms
+        while self.clock.at < end:
+            self.clock.at += step
+            self.rex_link.mark_active(REX_LABEL)
+            self.loop.tick()
+
+    def test_a_notice_that_times_out_does_not_stall_the_other_messages_of_the_host(self) -> None:
+        self.refuse_text("bad")
+        self.message("bad")
+        self.loop.tick()
+        self.message("good")
+        self.clock.at += FAST_PULL_MS
+        self.loop.tick()
+        self.assertEqual([r["body"]["text"] for _p, r in self.delivered], ["good"])
+        self.assertFalse(self.rex_link.blocked(REX_LABEL))
+
+    def test_a_notice_that_times_out_is_sent_again_until_the_host_takes_it(self) -> None:
+        self.refuse_text("bad")
+        self.message("bad")
+        self.loop.tick()
+        self.rex_b.responder = reply_ok({"id": "m-0123456789abcdef"})
+        before = len(self.notices_at_b())
+        self.run_for(20 * 60_000)
+        self.assertEqual(len(self.notices_at_b()), before + 1)
+        self.assertTrue(self.notices_at_b()[-1]["body"]["text"].startswith("Not delivered:"))
+        self.assertEqual(len(self.attempts), 1)
+
+    def test_a_notice_that_the_host_refuses_is_sent_again(self) -> None:
+        self.refuse_text("bad")
+        self.rex_b.responder = lambda _sender, request: wire.refused_reply(request["id"])
+        self.message("bad")
+        self.loop.tick()
+        self.rex_b.responder = reply_ok({"id": "m-0123456789abcdef"})
+        before = len(self.notices_at_b())
+        self.run_for(20 * 60_000)
+        self.assertEqual(len(self.notices_at_b()), before + 1)
+
+    def test_a_notice_that_is_still_owed_survives_a_restart(self) -> None:
+        self.refuse_text("bad")
+        self.message("bad")
+        self.loop.tick()
+        self.clock.at += ACTIVE_MS + 1
+        self.rex_b.responder = reply_ok({"id": "m-0123456789abcdef"})
+        before = len(self.notices_at_b())
+        self.loop = self.make_loop()
+        self.loop.tick()
+        self.assertEqual(len(self.notices_at_b()), before + 1)
+        self.assertEqual(len(self.attempts), 1)
+
+    def test_every_retry_of_a_notice_is_the_same_request_so_the_host_stores_it_once(self) -> None:
+        self.refuse_text("bad")
+        self.message("bad")
+        self.loop.tick()
+        self.run_for(10 * 60_000)
+        self.assertGreater(len(self.notices_at_b()), 1)
+        self.assertEqual(len({r["id"] for r in self.notices_at_b()}), 1)
+        self.assertRegex(self.notices_at_b()[0]["id"], r"^m-[0-9a-f]{16}$")
+        self.assertEqual(len({json.dumps(r, sort_keys=True) for r in self.notices_at_b()}), 1)
+
+    def test_one_failed_notice_ends_the_notices_of_that_pull(self) -> None:
+        self.refuse = lambda request: wire.refused_reply(request["id"])
+        for n in range(3):
+            self.message(str(n))
+        self.loop.tick()
+        self.assertEqual(len(self.notices_at_b()), 1)
+        self.run_for(10 * 60_000)
+        self.assertEqual(len({r["body"]["replyTo"] for r in self.notices_at_b()}), 3)
+
+    def test_a_notice_whose_reply_was_lost_is_stored_once_on_the_other_machine(self) -> None:
+        b_home = temp_home(self, "iat-b-")
+        with open(os.path.join(b_home, "config.json"), "w", encoding="utf-8") as f:
+            json.dump({"rexInbox": True}, f)
+        write_presence(b_home, "tab-b")
+        other = NetDispatcher(b_home, FakeService, self.clock, self.logs.append, claude_help=lambda: HELP, alive=lambda _pid: True)
+        self.addCleanup(lambda: other._store and other._store.close())
+        rex_inbox.assign_label(b_home, self.me, "a-machine")
+        lost: list[str] = []
+
+        def answer(sender: str, request: dict[str, Any]) -> dict[str, Any] | None:
+            reply = other.handle("rex:" + sender, request)
+            if lost:
+                return reply
+            lost.append(request["id"])
+            return None
+
+        self.rex_b.responder = answer
+        self.refuse_text("bad")
+        self.message("bad")
+        self.loop.tick()
+        self.run_for(10 * 60_000)
+        self.assertEqual(len(self.notices_at_b()), 2)
+        self.assertEqual(len(mail_to(b_home, "tab-b")), 1)
+
+    def test_a_notice_that_cannot_be_recorded_leaves_the_message_on_the_other_machine(self) -> None:
+        self.refuse_text("bad")
+        self.message("bad")
+        with failing_held_writes():
+            for _ in range(2):
+                with contextlib.suppress(OSError):
+                    self.loop.tick()
+                self.clock.at += FAST_PULL_MS
+        self.assertFalse(os.path.exists(self.rex_b.path("ack", f"{self.me}.json")))
+        self.loop.tick()
+        self.assertEqual(len(self.acked()), 1)
+        before = len(self.notices_at_b())
+        self.loop = self.make_loop()
+        self.clock.at += SLOW_PULL_MS
+        self.loop.tick()
+        self.assertEqual(len(self.notices_at_b()), before + 1)
+
+    def test_an_owed_notice_is_dropped_a_day_after_its_message_was_sent(self) -> None:
+        self.refuse_text("bad")
+        self.message("bad")
+        self.loop.tick()
+        self.clock.at += DAY_MS + 1
+        before = (len(self.notices_at_b()), self.pulls())
+        for _ in range(3):
+            self.loop.tick()
+            self.clock.at += SLOW_PULL_MS
+        self.assertEqual((len(self.notices_at_b()), self.pulls()), before)
+
+
+class GuestPullCase(PullCase):
+    """This machine is a Windows host with linked WSL guests, and its own dispatcher takes the pulled messages."""
+
+    GUESTS = ("wsl-u",)
+    SESSION = "a" * 16
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.guest_homes: dict[str, str] = {}
+        self.guests: dict[str, NetDispatcher] = {}
+        self.host = self.make_dispatcher(self.home)
+        self.hub = LinkHub(self.home, self.host.handle, self.logs.append)
+        patch = mock.patch.object(dispatch_module.link, "hub_for", lambda home: self.hub if home == self.home else None)
+        patch.start()
+        self.addCleanup(patch.stop)
+        for label in self.GUESTS:
+            home = temp_home(self, "iat-guest-")
+            write_config(home, network="lan", bind="192.168.1.10")
+            with open(os.path.join(home, "config.json"), encoding="utf-8") as f:
+                config = json.load(f)
+            config["rexHosts"] = [REX_LABEL]
+            with open(os.path.join(home, "config.json"), "w", encoding="utf-8") as f:
+                json.dump(config, f)
+            self.guest_homes[label] = home
+            self.guests[label] = self.make_dispatcher(home)
+            self.link(label)
+        self.loop = self.make_loop()
+
+    def make_dispatcher(self, home: str) -> NetDispatcher:
+        dispatcher = NetDispatcher(home, FakeService, self.clock, self.logs.append, claude_help=lambda: HELP, alive=lambda _pid: True)
+        self.addCleanup(lambda: dispatcher._store and dispatcher._store.close())
+        return dispatcher
+
+    def make_loop(self) -> PullLoop:
+        dispatch = self.host.handle if hasattr(self, "host") else self.dispatch
+        return PullLoop(self.rex_link, lambda: configured_hosts(self.home), dispatch, self.logs.append, self.notify)
+
+    def link(self, label: str) -> None:
+        reply = self.hub.handle({"op": "hello", "guest": label, "session": self.SESSION, "version": "x", "link": LINK_VERSION})
+        self.assertEqual(reply.get("ok"), True, reply)
+
+    def unlink(self, label: str) -> None:
+        self.hub.handle({"op": "bye", "guest": label, "session": self.SESSION})
+
+    def pull_while_the_guest_serves(self, label: str = "wsl-u", vanish: bool = False) -> None:
+        def serve() -> None:
+            got = self.hub.handle({"op": "poll", "guest": label, "session": self.SESSION, "wait": 10})
+            for call in got.get("requests", []):
+                reply = self.guests[label].handle(call["peer"], call["request"])
+                if vanish:
+                    self.unlink(label)
+                else:
+                    self.hub.handle({"op": "reply", "guest": label, "session": self.SESSION, "id": call["id"], "reply": reply})
+
+        thread = threading.Thread(target=serve)
+        thread.start()
+        self.loop.tick()
+        thread.join(20)
+        self.assertFalse(thread.is_alive())
+
+    def guest_message(self, text: str = "hi") -> str:
+        self.count += 1
+        request = {"id": f"m-{self.count:016x}", "op": "send", "body": {"to": "guest-1", "text": text, "from": {"id": "tab-b"}}}
+        return self.rex_b.put_message(self.me, request, self.clock.at + self.count)
+
+    def guest_mail(self, label: str = "wsl-u") -> list[str]:
+        return [m["text"] for m in mail_to(self.guest_homes[label], "guest-1")]
+
+    def acknowledged(self) -> bool:
+        return os.path.exists(self.rex_b.path("ack", f"{self.me}.json"))
+
+    def pass_time(self, ms: int = SLOW_PULL_MS) -> None:
+        self.clock.at += ms
+        self.rex_link.mark_active(REX_LABEL)
+
+
+class GuestRefusalTest(GuestPullCase):
+    def test_a_guest_with_a_full_unread_box_keeps_the_message_queued(self) -> None:
+        home = self.guest_homes["wsl-u"]
+        write_presence(home, "guest-1")
+        for n in range(MAX_UNREAD):
+            send_message(home, {"from": {"id": f"s{n}", "agent": "x", "path": ""}, "to": "guest-1", "text": str(n)})
+        self.guest_message("waits")
+        self.pull_while_the_guest_serves()
+        self.assertEqual((self.notices, self.acknowledged()), ([], False))
+        query(home, lambda db: db.run("UPDATE messages SET state = 'read'"))
+        self.pass_time()
+        self.pull_while_the_guest_serves()
+        self.assertEqual((self.guest_mail()[-1], self.notices, self.acknowledged()), ("waits", [], True))
+
+
+class TwoGuestRefusalTest(GuestPullCase):
+    GUESTS = ("wsl-a", "wsl-b")
+
+    def test_a_guest_that_asks_to_retry_outweighs_a_guest_that_has_no_such_session(self) -> None:
+        home = self.guest_homes["wsl-a"]
+        write_presence(home, "guest-1")
+        for n in range(MAX_UNREAD):
+            send_message(home, {"from": {"id": f"s{n}", "agent": "x", "path": ""}, "to": "guest-1", "text": str(n)})
+        self.guest_message()
+
+        def serve(label: str) -> None:
+            got = self.hub.handle({"op": "poll", "guest": label, "session": self.SESSION, "wait": 10})
+            for call in got.get("requests", []):
+                reply = self.guests[label].handle(call["peer"], call["request"])
+                self.hub.handle({"op": "reply", "guest": label, "session": self.SESSION, "id": call["id"], "reply": reply})
+
+        threads = [threading.Thread(target=serve, args=(label,)) for label in self.GUESTS]
+        for thread in threads:
+            thread.start()
+        self.loop.tick()
+        for thread in threads:
+            thread.join(20)
+        self.assertEqual((self.notices, self.acknowledged()), ([], False))
+
+
+class UnconfirmedGuestTest(GuestPullCase):
+    def setUp(self) -> None:
+        super().setUp()
+        write_presence(self.guest_homes["wsl-u"], "guest-1")
+
+    def deliver_and_vanish(self) -> None:
+        self.guest_message("sent once")
+        self.pull_while_the_guest_serves(vanish=True)
+        self.assertEqual(self.guest_mail(), ["sent once"])
+        self.pass_time()
+        self.loop.tick()
+
+    def test_a_delivery_nobody_confirmed_waits_while_the_guest_is_away(self) -> None:
+        self.deliver_and_vanish()
+        self.assertEqual((self.notices, self.acknowledged()), ([], False))
+
+    def test_after_the_hour_the_delivery_is_reported_as_unconfirmed(self) -> None:
+        self.deliver_and_vanish()
+        self.pass_time(NOT_DELIVERED_AFTER_MS)
+        self.loop.tick()
+        self.assertEqual([reason for _label, _id, reason in self.notices], ["unconfirmed"])
+        self.assertTrue(self.acknowledged())
+
+    def test_a_restart_remembers_that_the_delivery_was_not_confirmed(self) -> None:
+        self.deliver_and_vanish()
+        self.loop = self.make_loop()
+        self.pass_time()
+        self.loop.tick()
+        self.assertEqual((self.notices, self.acknowledged()), ([], False))
+        self.pass_time(NOT_DELIVERED_AFTER_MS)
+        self.loop.tick()
+        self.assertEqual([reason for _label, _id, reason in self.notices], ["unconfirmed"])
+
+    def test_a_guest_that_comes_back_confirms_the_delivery_without_a_second_copy(self) -> None:
+        self.deliver_and_vanish()
+        self.link("wsl-u")
+        self.pass_time()
+        self.pull_while_the_guest_serves()
+        self.assertEqual((self.guest_mail(), self.notices, self.acknowledged()), (["sent once"], [], True))
+
+    def test_an_unconfirmed_mark_that_cannot_be_written_is_written_on_the_next_pull(self) -> None:
+        self.guest_message("sent once")
+        with failing_held_writes(), contextlib.suppress(OSError):
+            self.pull_while_the_guest_serves(vanish=True)
+        self.pass_time()
+        self.loop.tick()
+        self.loop = self.make_loop()
+        self.pass_time()
+        self.loop.tick()
+        self.assertEqual((self.notices, self.acknowledged()), ([], False))
+
+    def test_the_dispatcher_marks_the_refusal_of_an_unanswered_guest_as_unconfirmed(self) -> None:
+        self.guest_message("sent once")
+        replies: list[dict[str, Any]] = []
+        handle = self.host.handle
+
+        def record(peer: str, request: object) -> dict[str, Any]:
+            replies.append(handle(peer, request))
+            return replies[-1]
+
+        self.loop = PullLoop(self.rex_link, lambda: configured_hosts(self.home), record, self.logs.append, self.notify)
+        self.pull_while_the_guest_serves(vanish=True)
+        self.assertEqual([(r["ok"], r.get("retry"), r.get("unconfirmed")) for r in replies], [(False, True, True)])
+
+    def test_a_guest_that_never_took_the_request_leaves_it_not_delivered(self) -> None:
+        self.unlink("wsl-u")
+        self.guest_message()
+        self.loop.tick()
+        self.assertEqual([reason for _label, _id, reason in self.notices], ["refused"])
 
 
 class AwayTest(PullCase):
@@ -685,22 +1074,39 @@ class NotDeliveredTest(unittest.TestCase):
         transport = mock.Mock()
         transport.request.return_value = {"ok": True}
         tell_sender_not_delivered(transport, lambda _line: None)(REX_LABEL, request, "rate-limit")
-        transport.request.assert_called_once_with(
-            REX_LABEL,
-            "send",
-            {
-                "to": "tab-b",
-                "text": "Not delivered: message m-0123456789abcdef to tab-a was refused (rate-limit).",
-                "replyTo": "m-0123456789abcdef",
-            },
+        ((label, op, body), options) = transport.request.call_args
+        self.assertEqual(transport.request.call_count, 1)
+        self.assertEqual(
+            (label, op, body),
+            (
+                REX_LABEL,
+                "send",
+                {
+                    "to": "tab-b",
+                    "text": "Not delivered: message m-0123456789abcdef to tab-a was refused (rate-limit).",
+                    "replyTo": "m-0123456789abcdef",
+                },
+            ),
         )
+        self.assertEqual(sorted(options), ["remember_timeout", "request_id"])
+        self.assertIs(options["remember_timeout"], False)
+        self.assertRegex(options["request_id"], r"^m-[0-9a-f]{16}$")
+
+    def test_an_unconfirmed_delivery_never_claims_that_the_message_was_not_delivered(self) -> None:
+        request = {"id": "m-0123456789abcdef", "op": "send", "body": {"to": "tab-a", "from": {"id": "tab-b"}}}
+        transport = mock.Mock()
+        transport.request.return_value = {"ok": True}
+        tell_sender_not_delivered(transport, lambda _line: None)(REX_LABEL, request, "unconfirmed")
+        text = transport.request.call_args.args[2]["text"]
+        self.assertTrue(text.startswith("Delivery unconfirmed: message m-0123456789abcdef to tab-a"), text)
+        self.assertNotIn("Not delivered", text)
 
     def test_a_notice_that_cannot_be_sent_is_logged_and_does_not_raise(self) -> None:
         request = {"id": "m-0123456789abcdef", "op": "send", "body": {"to": "tab-a", "text": "hi", "from": {"id": "tab-b"}}}
         transport = mock.Mock()
         transport.request.side_effect = RuntimeError("no inbox")
         logs: list[str] = []
-        tell_sender_not_delivered(transport, logs.append)(REX_LABEL, request, "refused")
+        self.assertIs(tell_sender_not_delivered(transport, logs.append)(REX_LABEL, request, "refused"), False)
         self.assertEqual(len(logs), 1)
 
 

@@ -25,6 +25,7 @@ SERVICE_OPS = ("open", "close", "send", "inventory")
 SENDER_ID = re.compile(r"[0-9a-f]{32}")
 SENDER_NAME = re.compile(r"[a-z0-9-]{1,32}")
 REQUEST_FILE = re.compile(rf"(?P<id>{wire.REQUEST_ID.pattern})\.json")
+QUEUE_KEPT_MS = 24 * 60 * 60 * 1000
 MESSAGE_FILE = re.compile(rf"[0-9]{{13}}-{wire.REQUEST_ID.pattern}\.json")
 
 

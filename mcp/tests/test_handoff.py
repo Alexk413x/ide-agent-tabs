@@ -189,6 +189,21 @@ class FlowTest(unittest.TestCase):
         with self.assertRaisesRegex(ToolError, "unfinished"):
             second.start(FIELDS)
 
+    def test_a_second_hand_off_is_refused_while_the_first_is_still_opening(self) -> None:
+        home = temp_home(self)
+        old = session(self, home, None, 351)
+
+        def crash(_request: dict[str, Any]) -> dict[str, Any]:
+            raise SystemExit("crash while opening")
+
+        h, _opened = handoffs(home, old, env={}, open_tab=crash)
+        with self.assertRaises(SystemExit):
+            h.start({"path": "/w/app", "brief": "## Goal\n\nKeep going."})
+        second, opened = handoffs(home, old, env={}, random_id=lambda: "h-0123456789ac")
+        with self.assertRaisesRegex(ToolError, "unfinished"):
+            second.start({"path": "/w/app", "brief": "## Goal\n\nKeep going."})
+        self.assertEqual(opened, [])
+
     def test_a_stopped_to_a_later_takeover_confirms_after_an_earlier_takeover_drew_another_reply(self) -> None:
         home = temp_home(self)
         old, fresh = old_and_new(self, home)
