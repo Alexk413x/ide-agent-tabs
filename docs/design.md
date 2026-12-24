@@ -3500,8 +3500,9 @@ admitted.
   `guest-unreachable`. Later messages from that machine to the same session wait behind it, so they arrive in order.
   Messages to other sessions go on. This covers pulled messages only: a machine that pushes
   to the inbox gets the refusal at once. A session that started after that last inventory is refused as before.
-- **Versions.** The relay runs from the host's install. With a host or a guest on 0.14.12 or earlier, the guest
-  still needs its own `rexHosts` entry, and a reply takes the guest's own route.
+- **Versions.** The relay runs from the host's install. With a host, a guest or a relay on 0.14.12 or earlier, the
+  guest still needs its own `rexHosts` entry, and a reply takes the guest's own route. A running relay keeps the code
+  it started with, also after the host updates; the guest starts a new one when its shared server restarts.
 
 - **Peers on the guest.** The guest holds no `policy.json`. It asks the host for the member list every 15 s and builds its
   peers from it: each hub member with the host's label and limits, plus the host as `windows` (`windows-host` when a
