@@ -2121,6 +2121,8 @@ including each native peer name, goes to `next(e)` unchanged.
   hint, and an **Open in Agent Tabs** button that opens the pane on that message's detail, under the
   sender's messages. It returns `next(e)` when `isExpanded`, so ctrl+o shows the whole message, and for
   every other row, including the person's own prompts (`composer`, `bridge`) and other plugins'.
+  Claude Code 2.1.358 does not run this hook on a row that the mod's own `$.prompt.submit` creates, so
+  a delivered message shows as text in the delivery frame, not as a card. `plans/TASKS.md` tracks it.
 - A `ui.render` hook on `AbovePrompt` draws one line while the session has unread mail:
   `✉ <n> new from <name>, <name>, <name>, …` (senders newest first, by row name) and an **Open** button
   that opens the pane on the detail of the newest unread message, under its sender, read or not by the
