@@ -405,9 +405,14 @@ class PullLoop:
         return state.seen
 
     def _remember(self, key: str, state: _Host, name: str) -> None:
-        seen = [*self._load_seen(key, state), name][-SEEN_LIMIT:]
-        write_atomically(self._seen_file(key), wire.encode(seen))
-        state.seen = seen
+        seen = self._load_seen(key, state)
+        seen.append(name)
+        del seen[:-SEEN_LIMIT]
+        try:
+            write_atomically(self._seen_file(key), wire.encode(seen))
+        except OSError as e:
+            # Kept in memory: the name was handled, and the messages after it must still arrive.
+            self._log(f"rex link: cannot save the seen list for {key}: {error_text(e)}")
 
     def _pull(self, label: str, key: str, state: _Host, now: int) -> bool:
         # False means the host did not answer, so nothing else is sent to it now.

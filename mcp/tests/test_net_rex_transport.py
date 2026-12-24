@@ -736,16 +736,51 @@ class NoticeTest(NoticeCase):
         self.assertIn(rid, self.told())
         self.assertEqual(refusals, [rid])
 
-    def test_a_message_delivered_after_a_crash_owes_no_notice_for_its_earlier_refusal(self) -> None:
+    def test_a_seen_list_that_cannot_be_written_stops_no_later_mail(self) -> None:
         write = rex_transport_module.write_atomically
 
         def fail_for_seen(path: str, content: str | bytes) -> None:
             if os.path.basename(os.path.dirname(path)) == "seen":
-                raise OSError("the process stopped here")
+                raise PermissionError("not the owner")
+            write(path, content)
+
+        for text in ("one", "two", "three"):
+            self.message(text)
+        with mock.patch.object(rex_transport_module, "write_atomically", fail_for_seen):
+            self.loop.tick()
+            self.run_for(60_000)
+        self.assertEqual([r["body"]["text"] for _p, r in self.delivered], ["one", "two", "three"])
+        self.assertEqual(len(self.acked()), 3)
+
+    def test_owed_notices_that_cannot_be_saved_before_a_send_delay_no_pull(self) -> None:
+        write = rex_transport_module.write_atomically
+
+        def fail_for_a_batch(path: str, content: str | bytes) -> None:
+            if os.path.basename(os.path.dirname(path)) == "owed" and "batch" in str(content):
+                raise OSError("the disk is full")
+            write(path, content)
+
+        self.refused()
+        with mock.patch.object(rex_transport_module, "write_atomically", fail_for_a_batch):
+            self.loop.tick()
+            before = self.pulls()
+            self.clock.at += SLOW_PULL_MS
+            self.loop.tick()
+        self.assertEqual((self.pulls() - before, self.notices()), (1, []))
+
+    def test_a_message_delivered_after_a_crash_owes_no_notice_for_its_earlier_refusal(self) -> None:
+        write = rex_transport_module.write_atomically
+
+        class Stopped(BaseException):
+            pass
+
+        def stop_at_seen(path: str, content: str | bytes) -> None:
+            if os.path.basename(os.path.dirname(path)) == "seen":
+                raise Stopped
             write(path, content)
 
         rid = self.refused()
-        with mock.patch.object(rex_transport_module, "write_atomically", fail_for_seen):
+        with mock.patch.object(rex_transport_module, "write_atomically", stop_at_seen), self.assertRaises(Stopped):
             self.loop.tick()
         accepted: list[str] = []
 

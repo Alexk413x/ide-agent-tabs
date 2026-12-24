@@ -4001,7 +4001,8 @@ reply, and polls B for messages. A needs no `rexInbox`, no network setting and n
   the message and sent no reply, the notice says `Delivery unconfirmed:` instead. A doesn't try the message
   again. A message with no sending session, such as a notice, gets no notice. A machine that stops before it
   records a delivery delivers the message again; a message that is already stored under that id is accepted, also
-  after its session closed.
+  after its session closed. A linked WSL guest keeps its own messages: when the stop was after the guest stored one
+  and the guest isn't linked again at the next pull, the sender gets a notice for a message that arrived.
 - **Notices.** A records each owed notice in `rex/owed/<host name>.json` before it acknowledges the message.
   After the mail of a pull, A sends the host at most one notice request, over the same route as a send from A to
   B, which holds up to 50 lines for one sender. A retry holds the same lines and the same id. Before a retry, A
