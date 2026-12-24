@@ -17,6 +17,7 @@
 
 ## Done
 
+- 2026-12-24 09:40, branch `fix/proof-order`: the forgotten-proof test waits for the server to record the first request. Evidence: CI run 51616319172 failed on `macos-latest, 3.9` with the two checks logged ahead of the first request; with that record delayed, the old test fails and the new one passes. Its macOS jobs in attempt 2 got no runner, for which GitHub names macOS capacity limits.
 - 2026-12-24 08:25, branch `fix/test-race`: the interpreter test waits for its child process to answer. Evidence: CI run 51609891568 failed on `ubuntu-latest, 3.13`; Linux showed an empty command line right after the start in 27 of 3000 tries.
 - 2026-12-24 07:40, live round from a Mac to a session in a WSL guest on 0.14.13, without the guest listing the Mac. Evidence: `m-af38fc877b410843` drew a card in the guest under the Mac's host label; the reply `m-3965d620e8d15983` showed on the Mac under `<guest id>@<Windows host label>`. The message stayed queued until the Windows host contacted the Mac, as `docs/design.md` says for an idle host.
 - 2026-12-24 07:15, release 0.14.13 (7e19892). Evidence: CI run 51596602860 passed on attempt 2 (GitHub assigned no runner to `python (macos-latest, 3.13)` in attempt 1); release run 51603085177. A Windows session start replaced the 0.14.10 listener with 0.14.13.

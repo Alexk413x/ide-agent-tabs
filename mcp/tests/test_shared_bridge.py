@@ -636,9 +636,12 @@ class LocalProofTest(unittest.TestCase):
         server = self.local_server(True)
         transport = Transport(self.home, self.port, lambda _h, _p: LocalEndpoint(self.path, os.getpid()))
         self.post(transport).close()
+        deadline = time.monotonic() + 10
+        # The server records each connection on its own thread, so wait for this request before the next proof.
+        while len(server.seen) < 2 and time.monotonic() < deadline:
+            time.sleep(0.01)
         transport.forget()
         self.post(transport).close()
-        deadline = time.monotonic() + 10
         while len(server.seen) < 4 and time.monotonic() < deadline:
             time.sleep(0.01)
         self.assertEqual([s.request_line.split()[1] for s in server.seen], ["/health", "/mcp", "/health", "/mcp"])
