@@ -14,9 +14,11 @@
 
 - The session hook's listener upgrade can miss a launch that another machine still has in progress: `started_by_peer` passes no folder and the tab is recorded only after it opens. Done when a test with an in-progress launch shows the hook starts nothing.
 - Listener starts that run at once can each report a result: a loser says "did not start" while the winner is still writing its file. Done when two concurrent `net lan start` runs report one outcome.
+- The network listener's TLS handshake and pairing still call `select()`, which refuses a descriptor of 1024 or higher. Done when a test runs a handshake on a descriptor above 1024.
 
 ## Done
 
+- 2026-12-24 07:10, branch `fix/fd-limit`: the shared server notices a dropped request on any descriptor. `select()` refuses a descriptor of 1024 or higher, and the watcher then stopped seeing every drop. Evidence: `DropWatchTest` fails with `select()` and passes without it; the full test run had reached the limit and failed `test_a_dropped_request_cancels_its_tool_call`.
 - 2026-12-24 04:45, branch `fix/listener-upgrade`: a session start runs `net lan upgrade`, which replaces a network listener of an older version and keeps it when a replacement couldn't start. Before, the listener kept the old code until the next logon or `net` command. Evidence: `test_start_hook` and `UpgradeTest` fail when the guarded step is removed; on a Windows machine the start checks pass read-only against a running 0.14.10 listener. Two review rounds found more paths that left no listener; each has a test now. Ships with the next version.
 - 2026-12-24 04:25, branch `docs/names`: tests and the design doc use placeholder machine names. Evidence: `git grep` for the machine names finds nothing outside the built archives.
 - 2026-12-24 03:35, branch `fix/peer-card`: a delivered message draws as a card in a terminal. Evidence: captures of live tab sessions on Sonnet 5.6 (WSL, Claude Code 2.1.358) show the card for one message, for a batch of two, for a body past the cut, and after a resume; the model replied to each and did not follow an instruction placed behind a `</system-reminder>` tag in a body; 131 mod tests pass. Ships with the next version.

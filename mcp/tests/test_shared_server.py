@@ -15,6 +15,7 @@ from ide_agent_tabs.clock import now_iso
 from ide_agent_tabs.messaging.sessions import read_presence, update_presence
 from ide_agent_tabs.shared import ancestry
 from ide_agent_tabs.shared.ancestry import Lookup, ProcessInfo
+from ide_agent_tabs.shared.front import DropWatch
 from ide_agent_tabs.shared.host import Binding, BoundSession
 from ide_agent_tabs.shared.hub import UNOWNED_IDLE_S, Identity, derived_id, root_path, session_key
 from ide_agent_tabs.shared.server import IDLE_EXIT_MS, SharedServer
@@ -375,6 +376,32 @@ class FrontTest(unittest.TestCase):
         self.assertEqual(request(self.port, "/end", headers=token, body='{"pid":1.5}').status, 400)
         self.assertEqual(request(self.port, "/end", headers={}, body='{"pid":5}').status, 403)
         self.assertEqual(request(self.port, "/end", headers=token, body='{"pid":5}').json, {"ended": 0})
+
+
+@unittest.skipIf(sys.platform == "win32", "Windows limits the number of sockets in a select, not their values")
+class DropWatchTest(unittest.TestCase):
+    def test_a_drop_is_seen_on_a_descriptor_above_the_select_limit(self) -> None:
+        assert sys.platform != "win32"
+        import resource
+
+        high = 1100
+        soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+        if soft <= high:
+            if hard != resource.RLIM_INFINITY and hard <= high:
+                self.skipTest("the descriptor limit can't be raised high enough")
+            resource.setrlimit(resource.RLIMIT_NOFILE, (high + 1, hard))
+            self.addCleanup(resource.setrlimit, resource.RLIMIT_NOFILE, (soft, hard))
+        low, client = socket.socketpair()
+        os.dup2(low.fileno(), high)
+        low.close()
+        server = socket.socket(fileno=high)
+        watch = DropWatch()
+        self.addCleanup(server.close)
+        self.addCleanup(watch.close)
+        cancel = threading.Event()
+        watch.watch(server, cancel)
+        client.close()
+        self.assertTrue(cancel.wait(5))
 
 
 class LifecycleTest(unittest.TestCase):
