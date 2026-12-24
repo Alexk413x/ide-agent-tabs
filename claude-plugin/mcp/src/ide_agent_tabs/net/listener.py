@@ -177,11 +177,28 @@ def interpreter_of(pid: int) -> str | None:
         if image is None or os.path.basename(image).lower() not in names:
             return None
     else:
+        # Any process can set its argv[0], so another user's could name a file for the session hook to run.
+        if not _runs_as_this_user(pid):
+            return None
         image = _program_of(pid)
         # A leftover pid can belong to another program by now.
         if image is None or not os.path.basename(image).lower().startswith("python"):
             return None
     return image if os.path.isabs(image) and os.path.isfile(image) else None
+
+
+def _runs_as_this_user(pid: int) -> bool:
+    if sys.platform == "win32":
+        return False
+    try:
+        return os.stat(f"/proc/{pid}").st_uid == os.getuid()
+    except OSError:
+        pass
+    try:
+        done = run("ps", ["-o", "uid=", "-p", str(pid)], timeout=5)
+    except (OSError, TimeoutError):
+        return False
+    return done.stdout.strip() == str(os.getuid())
 
 
 # argv[0], not /proc/<pid>/exe, which would leave a venv for its base interpreter.

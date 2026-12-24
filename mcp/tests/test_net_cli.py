@@ -951,6 +951,14 @@ class UpgradeTest(CliTestCase):
             with self.subTest(read=read.__name__):
                 self.assertEqual(os.path.realpath(read(python) or ""), os.path.realpath(sys.executable))
         self.assertIsNone(listener.interpreter_of(child("sleep", "30")))
+        mine = os.stat(self.a).st_uid
+        with mock.patch.object(listener.os, "getuid", return_value=mine + 1):
+            self.assertIsNone(listener.interpreter_of(python))
+        for uid, owned in ((mine, True), (mine + 1, False)):
+            with self.subTest(uid=uid):
+                no_proc = mock.patch.object(listener.os, "stat", side_effect=OSError)
+                with no_proc, mock.patch.object(listener.os, "getuid", return_value=uid):
+                    self.assertEqual(listener._runs_as_this_user(python), owned)  # pyright: ignore[reportPrivateUsage]
 
     def test_an_upgrade_under_a_python_without_tls_1_3_logs_why_and_stops_nothing(self) -> None:
         self.old_listener()
