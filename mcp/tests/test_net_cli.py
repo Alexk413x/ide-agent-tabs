@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 from typing import Any
@@ -28,6 +29,7 @@ from ide_agent_tabs.net.pairing import Limits
 from ide_agent_tabs.net.policy import NetworkConfig, PeerGrant, Policy, load_policy, policy_path, save_policy
 from ide_agent_tabs.net.private_files import check_private
 from ide_agent_tabs.net.store import NetStore, db_path
+from ide_agent_tabs.processes import spawn_detached
 from net_support import HAS_OPENSSL, OPENSSL, HomesCase, cert_of, device_of, make_root, reset_peers
 
 RUNNING_PYTHON = "/running/python"
@@ -80,6 +82,7 @@ class Harness:
             "stop_wait_s": 2.0,
             "upgrade_stop_wait_s": 2.0,
             "upgrade_retry_wait_s": 0.0,
+            "upgrade_start_wait_s": 2.0,
             "start_blocker": lambda _home: None,
             "interpreter_of": lambda _pid: RUNNING_PYTHON,
             "spawn_with": self._spawn_with,
@@ -105,11 +108,12 @@ class Harness:
         self.write_listener_file(home)
         return os.getpid()
 
-    def _spawn_with(self, home: str, server_port: int, interpreter: str) -> int | None:
+    def _spawn_with(self, home: str, server_port: int, interpreter: str) -> Any:
         self.interpreters.append(interpreter)
         if len(self.interpreters) <= self.failed_spawns:
             return None
-        return self._spawn(home, server_port)
+        self._spawn(home, server_port)
+        return mock.Mock(**{"poll.return_value": None})
 
     def write_listener_file(self, home: str, **changes: Any) -> None:
         info: dict[str, Any] = {
@@ -817,6 +821,8 @@ class UpgradeTest(CliTestCase):
     def setUp(self) -> None:
         super().setUp()
         Path(self.a, "config.json").write_text(json.dumps({"network": {"network": "lan", "bind": "10.0.0.5"}}))
+        for left in (listener_file(self.a), stop_file(self.a), Path(self.a, "net", "upgrade.lock")):
+            left.unlink(missing_ok=True)
 
     def old_listener(self) -> None:
         self.h.write_listener_file(self.a, version="0.0.1", build="old")
@@ -885,11 +891,59 @@ class UpgradeTest(CliTestCase):
                 self.assertEqual(harness.interpreters, [RUNNING_PYTHON, RUNNING_PYTHON, sys.executable][: min(failed + 1, 3)])
                 self.assertEqual(len(harness.notices), notices)
 
-    def test_a_second_upgrade_at_the_same_time_does_nothing(self) -> None:
+    def test_a_second_upgrade_does_nothing_while_the_first_still_holds_its_lock(self) -> None:
         self.old_listener()
-        with file_lock(str(Path(self.a, "net", "upgrade"))):
-            self.assertEqual(self.h.run("lan", "upgrade"), 0, self.h.errors)
-        self.assertEqual((self.h.interpreters, self.stop_file_waits()), ([], False))
+        lock = Path(self.a, "net", "upgrade.lock")
+        lock.parent.mkdir(exist_ok=True)
+        lock.write_text("")
+        for age in (0, 60):
+            with self.subTest(age=age):
+                os.utime(lock, (time.time() - age, time.time() - age))
+                self.assertEqual(self.h.run("lan", "upgrade"), 0, self.h.errors)
+                self.assertEqual((self.h.interpreters, self.stop_file_waits()), ([], False))
+
+    def test_a_listener_replaced_during_the_checks_is_not_stopped(self) -> None:
+        def replaced_meanwhile(_home: str) -> None:
+            harness.write_listener_file(self.a, pid=os.getppid())
+
+        harness = Harness(self, self.a, start_blocker=replaced_meanwhile)
+        harness.write_listener_file(self.a, version="0.0.1")
+        with mock.patch.object(cli, "request_stop") as asked:
+            self.assertEqual(harness.run("lan", "upgrade"), 0, harness.errors)
+        asked.assert_not_called()
+        self.assertEqual(harness.interpreters, [])
+
+    def test_a_replacement_that_exits_is_seen_at_once_and_tried_again(self) -> None:
+        children: list[subprocess.Popen[bytes]] = []
+
+        def exits(_home: str, _port: int, _interpreter: str) -> subprocess.Popen[bytes]:
+            children.append(spawn_detached([sys.executable, "-I", "-S", "-c", "raise SystemExit(1)"], None))
+            return children[-1]
+
+        harness = Harness(self, self.a, spawn_with=exits, upgrade_start_wait_s=30.0)
+        harness.write_listener_file(self.a, version="0.0.1")
+        stopped = harness.answer_stop()
+        began = time.monotonic()
+        self.assertEqual(harness.run("lan", "upgrade"), 1)
+        stopped.join(2)
+        self.assertEqual(len(children), 3)
+        self.assertLess(time.monotonic() - began, 20)
+
+    def test_on_windows_only_a_python_image_is_reused(self) -> None:
+        python = Path(self.a, "python.exe")
+        python.write_text("")
+        for image, found in ((str(python), str(python)), (__file__, None), (None, None)):
+            with self.subTest(image=image):
+                lookup = mock.patch("ide_agent_tabs.winapi.process_image", return_value=image)
+                with lookup, mock.patch.object(cli.sys, "platform", "win32"):
+                    self.assertEqual(cli._interpreter_of(1), found)
+
+    def test_in_tailscale_mode_an_address_that_is_not_ready_blocks_the_start(self) -> None:
+        transport = mock.Mock()
+        transport.require_ready.side_effect = InterfaceError("Tailscale does not answer")
+        config = NetworkConfig(network="tailscale", bind="100.64.0.5")
+        options = Options(config=config, transport=transport, address_present=lambda _bind: True)
+        self.assertEqual(Listener(self.a, options).start_blocker(), "Tailscale does not answer")
 
     def test_the_start_checks_find_what_would_refuse_a_listener(self) -> None:
         def blocker(present: bool, public: bool | None) -> str | None:

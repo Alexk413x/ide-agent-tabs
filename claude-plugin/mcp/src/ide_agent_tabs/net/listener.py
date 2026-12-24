@@ -640,6 +640,11 @@ class Listener:
             return "the bind address is not assigned to a local interface"
         if not self._bind_check()(config.bind):
             return f"the bind address is not {self._bind_rule()}"
+        if self._mode == "tailscale":
+            try:
+                self._transport.require_ready(config.bind, True)
+            except InterfaceError as error:
+                return str(error)
         try:
             load_identity(self._home)
         except NetClientError as error:
