@@ -3,7 +3,7 @@ from __future__ import annotations
 import io
 import json
 import os
-import select
+import selectors
 import socket
 import socketserver
 import sys
@@ -134,10 +134,12 @@ def ok(request_id: Any, result: Any = None) -> tuple[int, bytes]:
 
 def wait_for_eof(conn: socket.socket, gate: threading.Event, timeout: float = 20.0) -> bool:
     deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline and not gate.is_set():
-        readable, _, _ = select.select([conn], [], [], 0.05)
-        if readable and conn.recv(1, socket.MSG_PEEK) == b"":
-            return True
+    # Not select.select: the full test run holds enough descriptors to put a socket above its limit of 1023.
+    with selectors.DefaultSelector() as selector:
+        selector.register(conn, selectors.EVENT_READ)
+        while time.monotonic() < deadline and not gate.is_set():
+            if selector.select(0.05) and conn.recv(1, socket.MSG_PEEK) == b"":
+                return True
     return False
 
 
