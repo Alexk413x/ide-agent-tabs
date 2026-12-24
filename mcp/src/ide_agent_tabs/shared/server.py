@@ -127,6 +127,8 @@ class SharedServer:
             use_port(port)
 
     def health(self) -> dict[str, Any]:
+        from ..net import tls
+
         health: dict[str, Any] = {
             "service": SERVICE,
             "version": self.version,
@@ -137,6 +139,8 @@ class SharedServer:
         }
         if self.build is not None:
             health["build"] = self.build
+        if tls.runtime_problem() is not None:
+            health["netTls"] = False
         return health
 
     def touch(self) -> None:

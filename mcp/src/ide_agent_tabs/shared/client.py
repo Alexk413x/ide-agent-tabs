@@ -10,6 +10,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any, NamedTuple
 
 from ..jsjson import is_number, js_ordered, parse, stringify
+from ..liveness import pid_alive
 from ..version import compare_versions
 from .state import HEADER_CHALLENGE, PROOF_SINCE, SERVICE, ServerState, new_token, proof_matches, read_state, read_token
 
@@ -272,6 +273,21 @@ def start_server(command: Sequence[str], home: str, env: Mapping[str, str] | Non
     return child.pid
 
 
+# The server connects to other machines, so a starter whose Python lacks TLS 1.3, as Apple's does, hands it to the
+# listener's.
+def server_python(home: str) -> str:
+    try:
+        from ..net import tls
+
+        if tls.runtime_problem() is None:
+            return sys.executable
+        from ..net.listener import tls_python
+
+        return tls_python(home) or sys.executable
+    except ImportError:
+        return sys.executable
+
+
 class Ensured(NamedTuple):
     started: bool
     health: dict[str, Any] | None = None
@@ -291,6 +307,8 @@ def ensure_server(
 ) -> Ensured:
     deadline = time.monotonic() + wait_ms / 1000
     started = False
+    child: int | None = None
+    spare: Sequence[str] | None = None
     while True:
         found = probe(port)
         other = found.kind == "other" or found.health is None and found.kind == "ours"
@@ -305,8 +323,14 @@ def ensure_server(
             if token is not None:
                 return Ensured(started, health, token)
         if not started and (found.kind == "free" or stale):
-            start_server(command, home, env)
+            python = server_python(home) if command[0] == sys.executable else command[0]
+            spare = None if python == command[0] else command
+            child = start_server([python, *command[1:]], home, env)
             started = True
+        # The other Python can be broken; the caller's own still serves this machine.
+        elif spare is not None and (found.kind == "free" or stale) and (child is None or not pid_alive(child)):
+            start_server(spare, home, env)
+            spare = None
         if time.monotonic() >= deadline:
             if health is not None:
                 token = verified_token(home, port, found)
