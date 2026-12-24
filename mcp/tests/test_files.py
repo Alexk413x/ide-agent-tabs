@@ -6,6 +6,7 @@ import sys
 import threading
 import time
 import unittest
+from unittest import mock
 
 from ide_agent_tabs import files
 from ide_agent_tabs.home import agent_tabs_home
@@ -42,6 +43,21 @@ class AtomicWriteTest(unittest.TestCase):
         self.assertIsNone(files.read_text_if_exists(os.path.join(home, "missing")))
         files.write_atomically(os.path.join(home, "f"), "text")
         self.assertEqual(files.read_text_if_exists(os.path.join(home, "f")), "text")
+
+    def test_a_read_that_fails_leaves_no_descriptor_open(self) -> None:
+        home = temp_home(self)
+        opened: list[int] = []
+        real = files.open_shared_read
+
+        def recording(path: str) -> int:
+            opened.append(real(path))
+            return opened[-1]
+
+        with mock.patch.object(files, "open_shared_read", recording), self.assertRaises(OSError):
+            files.read_bytes(home)
+        for fd in opened:
+            with self.assertRaises(OSError):
+                os.fstat(fd)
 
     def test_remove_stale_files_keeps_fresh_and_unmatched(self) -> None:
         home = temp_home(self)

@@ -141,7 +141,7 @@ class Relay:
             failing_since = None
             for item in requests:  # pyright: ignore[reportUnknownVariableType]
                 if isinstance(item, dict):
-                    self._write({"t": "req", "id": item.get("id"), "peer": item.get("peer"), "request": item.get("request")})  # pyright: ignore[reportUnknownMemberType]
+                    self._write({**item, "t": "req"})
         self._stop.set()
         # The main thread blocks reading the guest's pipe, so only ending the process makes the guest see end of file
         # and start a new relay.

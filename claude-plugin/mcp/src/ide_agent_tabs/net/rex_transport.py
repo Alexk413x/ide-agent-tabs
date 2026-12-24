@@ -45,6 +45,8 @@ QUIET_MS = 120_000
 FAILED_PULL_MS = 30_000
 SEEN_LIMIT = 500
 RETRIES = 5
+HOLD_MS = 180_000
+HELD_RETRY_MS = 10_000
 NOTICE_TRIES = 5
 NOTICE_LINES = 50
 # Notices share the host's 60 requests a minute with the sends of its sessions.
@@ -318,11 +320,16 @@ class _Host:
         self.next_at = 0
         self.news_at = now
         self.failing = False
-        self.seen: list[str] | None = None
 
 
 def _text_of(value: object) -> str | None:
     return value if isinstance(value, str) else None
+
+
+class _Held(NamedTuple):
+    first: int
+    due: int
+    to: str
 
 
 def _notice_line(entry: dict[str, Any]) -> str:
@@ -354,6 +361,9 @@ class PullLoop:
         self._notice_backoff: dict[str, tuple[int, int]] = {}
         self._unrecorded: dict[tuple[str, str], tuple[dict[str, Any], str]] = {}
         self._broken: dict[str, int] = {}
+        self._held: dict[tuple[str, str], _Held] = {}
+        self._seen: dict[str, list[str]] = {}
+        self._unread: set[str] = set()
         self._audit = Audit(transport.home, transport.now_ms)
 
     def _now(self) -> int:
@@ -391,23 +401,34 @@ class PullLoop:
     def _seen_file(self, key: str) -> str:
         return os.path.join(self._transport.home, rexlink.PREFIX, "seen", f"{key}.json")
 
-    def _load_seen(self, key: str, state: _Host) -> list[str]:
-        if state.seen is None:
+    def _load_seen(self, key: str) -> list[str]:
+        if key in self._seen and key not in self._unread:
+            return self._seen[key]
+        try:
             text = read_text_if_exists(self._seen_file(key))
-            found: list[str] = []
-            try:
-                value = wire.parse_json(text.encode("utf-8")) if text is not None else None
-            except wire.WireError:
-                value = None
-            if isinstance(value, list):
-                found = [n for n in value if isinstance(n, str) and rexlink.MESSAGE_FILE.fullmatch(n)]  # pyright: ignore[reportUnknownVariableType]
-            state.seen = found[-SEEN_LIMIT:]
-        return state.seen
+        except OSError as e:
+            if key not in self._unread:
+                self._log(f"rex link: cannot read the seen list for {key}: {error_text(e)}")
+            self._unread.add(key)
+            return self._seen.setdefault(key, [])
+        try:
+            value = wire.parse_json(text.encode("utf-8")) if text is not None else None
+        except wire.WireError:
+            value = None
+        found: list[str] = []
+        if isinstance(value, list):
+            found = [n for n in value if isinstance(n, str) and rexlink.MESSAGE_FILE.fullmatch(n)]  # pyright: ignore[reportUnknownVariableType]
+        self._unread.discard(key)
+        self._seen[key] = (found + [n for n in self._seen.get(key, []) if n not in found])[-SEEN_LIMIT:]
+        return self._seen[key]
 
-    def _remember(self, key: str, state: _Host, name: str) -> None:
-        seen = self._load_seen(key, state)
+    def _remember(self, key: str, name: str) -> None:
+        seen = self._load_seen(key)
         seen.append(name)
         del seen[:-SEEN_LIMIT]
+        if key in self._unread:
+            # Saved over a file that can't be read, the list would lose the names in it.
+            return
         try:
             write_atomically(self._seen_file(key), wire.encode(seen))
         except OSError as e:
@@ -437,29 +458,44 @@ class PullLoop:
             return got.missing
         state.failing = False
         names = sorted(n for n in list_dir(os.path.join(folder, me)) if rexlink.MESSAGE_FILE.fullmatch(n))
-        known = set(self._load_seen(key, state))
+        for gone in [held for held in self._held if held[0] == key and held[1] not in names]:
+            del self._held[gone]
+        known = set(self._load_seen(key))
         fresh = 0
+        # The recipients of a held message: a later message to one of them must not arrive before it.
+        waiting: set[str] = set()
         for name in names:
-            if name not in known and self._deliver(key, state, os.path.join(folder, me, name), name):
+            if name not in known and self._deliver(key, os.path.join(folder, me, name), name, waiting):
                 fresh += 1
         if fresh:
             state.news_at = now
-        known = set(self._load_seen(key, state))
+        known = set(self._load_seen(key))
         if any(name in known for name in names):
             self._acknowledge(label, key, [name for name in names if name in known])
         state.next_at = now + self._interval(key, state, now)
         remove_tree(folder)
         return True
 
-    def _deliver(self, key: str, state: _Host, path: str, name: str) -> bool:
+    def _deliver(self, key: str, path: str, name: str, waiting: set[str]) -> bool:
         if (key, name) in self._unrecorded:
             # Not dispatched again: each dispatch of a refused message counts against the host's rate.
-            return self._settle(key, state, name, *self._unrecorded[key, name])
+            return self._settle(key, name, *self._unrecorded[key, name])
+        # A refusal recorded before a stop is void while the message still waits to be dispatched again.
+        self._forget_notice(key, name)
+        held = self._held.get((key, name))
+        if held is not None and (held.to in waiting or self._now() < held.due):
+            waiting.add(held.to)
+            return False
         try:
             request = rexlink.decode_message(read_text_if_exists(path) or "")
         except (rexlink.RexLinkError, OSError) as e:
             self._log(f"rex link: dropping an invalid message from {key}: {error_text(e)}")
-            self._remember(key, state, name)
+            self._remember(key, name)
+            return False
+        body = request.get("body")
+        to = str(body.get("to")) if isinstance(body, dict) else ""  # pyright: ignore[reportUnknownMemberType, reportUnknownArgumentType]
+        if to in waiting:
+            self._held[key, name] = _Held(self._now() if held is None else held.first, self._now(), to)
             return False
         reply: object
         try:
@@ -469,16 +505,36 @@ class PullLoop:
             self._failures[name] = failed
             self._log(f"rex link: delivering {name} from {key} failed: {type(e).__name__}")
             if failed < RETRIES:
+                if held is not None:
+                    waiting.add(to)
                 return False
             reply = {"ok": False, "why": "internal"}
         self._failures.pop(name, None)
         if isinstance(reply, dict) and reply.get("ok") is False:  # pyright: ignore[reportUnknownMemberType]
-            return self._settle(key, state, name, request, _text_of(reply.get("why")) or "refused")  # pyright: ignore[reportUnknownMemberType]
-        self._forget_notice(key, name)
-        self._remember(key, state, name)
+            why = _text_of(reply.get("why")) or "refused"  # pyright: ignore[reportUnknownMemberType]
+            if why == "guest-away":
+                if self._keep_holding(key, name, to):
+                    waiting.add(to)
+                    return False
+                why = "guest-unreachable"
+            self._held.pop((key, name), None)
+            return self._settle(key, name, request, why)
+        self._held.pop((key, name), None)
+        self._remember(key, name)
         return True
 
-    def _settle(self, key: str, state: _Host, name: str, request: dict[str, Any], why: str) -> bool:
+    def _keep_holding(self, key: str, name: str, to: str) -> bool:
+        now = self._now()
+        held = self._held.get((key, name))
+        first = now if held is None else held.first
+        if now - first >= HOLD_MS:
+            return False
+        if held is None:
+            self._log(f"rex link: holding {name} from {key} until the WSL guest links")
+        self._held[key, name] = _Held(first, now + HELD_RETRY_MS, to)
+        return True
+
+    def _settle(self, key: str, name: str, request: dict[str, Any], why: str) -> bool:
         # Recorded before the seen list: once the message is acknowledged, this record is all that is left of it.
         try:
             self._owe(key, name, request, why)
@@ -488,11 +544,10 @@ class PullLoop:
             self._unrecorded[key, name] = (request, why)
             return False
         self._unrecorded.pop((key, name), None)
-        self._remember(key, state, name)
+        self._remember(key, name)
         return True
 
     def _forget_notice(self, key: str, name: str) -> None:
-        # A refusal recorded before a crash is wrong once the same message is delivered.
         try:
             owed = self._owed_for(key)
             if name in owed:

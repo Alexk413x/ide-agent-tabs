@@ -313,7 +313,7 @@ def _ensure_hub(home: str, dispatch: Callable[[str, object], dict[str, Any]], lo
         return hub
 
 
-def sync(home: str, dispatch: Callable[[str, object], dict[str, Any]], log: Callable[[str], None]) -> None:
+def sync(home: str, dispatch: Callable[..., dict[str, Any]], log: Callable[[str], None]) -> None:
     key = _key(home)
     wanted = is_guest(home)
     with _lock:

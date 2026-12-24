@@ -888,6 +888,105 @@ class NoticeTest(NoticeCase):
         self.assertEqual((self.told(), len(self.acked())), ({rid}, 1))
 
 
+class SeenUnreadableTest(NoticeCase):
+    def seen_path(self) -> str:
+        return os.path.join(self.home, "rex", "seen", f"{REX_NAME}.json")
+
+    def texts(self) -> list[str]:
+        return [r["body"]["text"] for _p, r in self.delivered]
+
+    def test_a_seen_list_that_cannot_be_read_delivers_the_mail_once_and_logs_the_cause(self) -> None:
+        os.makedirs(self.seen_path())
+        self.message("one")
+        self.loop.tick()
+        self.assertEqual(self.texts(), ["one"])
+        self.message("two")
+        self.run_for(60_000)
+        self.assertEqual(self.texts(), ["one", "two"])
+        self.assertEqual(len(self.acked()), 2)
+        self.assertEqual(len([line for line in self.logs if "cannot read the seen list" in line]), 1)
+
+    def test_an_inactive_host_forgets_no_name_while_the_list_cannot_be_read(self) -> None:
+        os.makedirs(self.seen_path())
+        self.message("one")
+        self.loop.tick()
+        self.clock.at += ACTIVE_MS + 1
+        self.loop.tick()
+        self.rex_link.mark_active(REX_LABEL)
+        self.run_for(60_000)
+        self.assertEqual(self.texts(), ["one"])
+
+    def test_a_list_that_can_be_read_again_keeps_the_names_it_held(self) -> None:
+        earlier = rexlink.message_name(1, "m-0000000000000099")
+        os.makedirs(os.path.dirname(self.seen_path()), exist_ok=True)
+        with open(self.seen_path(), "w", encoding="utf-8") as f:
+            json.dump([earlier], f)
+        read = rex_transport_module.read_text_if_exists
+
+        def fail_for_seen(path: str) -> str | None:
+            if os.path.basename(os.path.dirname(path)) == "seen":
+                raise PermissionError("in use")
+            return read(path)
+
+        first = self.message("one")
+        with mock.patch.object(rex_transport_module, "read_text_if_exists", fail_for_seen):
+            self.loop.tick()
+        self.assertEqual(self.seen(), [earlier])
+        second = self.message("two")
+        self.run_for(30_000)
+        self.assertEqual(self.seen(), [earlier, first, second])
+        self.assertEqual(self.texts(), ["one", "two"])
+
+
+class Stopped(BaseException):
+    pass
+
+
+class RedeliveryNoticeTest(NoticeCase):
+    """A stop after a refusal is recorded and before the message is in the seen list delivers it again."""
+
+    def refuse_then_stop(self, error: BaseException) -> None:
+        self.refused()
+        with mock.patch.object(PullLoop, "_remember", side_effect=error):
+            try:
+                self.loop.tick()
+            except Stopped:
+                pass
+        self.assertEqual(self.notices(), [])
+        self.loop = self.make_loop()
+
+    def accept(self, peer: str, request: dict[str, Any]) -> dict[str, Any]:
+        self.delivered.append((peer, request))
+        return wire.ok_reply(request["id"], {"id": "m-0123456789abcdef"})
+
+    def test_a_refusal_followed_by_a_delivery_tells_the_sender_nothing(self) -> None:
+        for error in (OSError("the disk is full"), Stopped()):
+            with self.subTest(error=type(error).__name__):
+                self.dispatch = NoticeCase.dispatch.__get__(self)
+                self.loop = self.make_loop()
+                self.refuse_then_stop(error)
+                self.dispatch = self.accept
+                self.loop = self.make_loop()
+                self.run_for(5 * 60_000)
+                self.assertEqual(self.notices(), [])
+
+    def test_a_redelivery_that_raises_tells_the_sender_nothing_while_it_is_tried_again(self) -> None:
+        self.refuse_then_stop(Stopped())
+        raised: list[str] = []
+
+        def raise_once(peer: str, request: dict[str, Any]) -> dict[str, Any]:
+            if not raised:
+                raised.append(request["id"])
+                raise RuntimeError("the store is busy")
+            return self.accept(peer, request)
+
+        self.dispatch = raise_once
+        self.loop = self.make_loop()
+        self.run_for(5 * 60_000)
+        self.assertEqual(len(self.delivered), 1)
+        self.assertEqual(self.notices(), [])
+
+
 class AwayTest(PullCase):
     def test_a_folder_that_does_not_exist_is_normal_and_logs_nothing(self) -> None:
         self.loop.tick()
