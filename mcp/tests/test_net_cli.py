@@ -476,20 +476,20 @@ class RevokeAndOffTest(CliTestCase):
         self.trust_b()
         before = load_policy(self.a).peers[0]
         self.h.confirmed.clear()
-        self.assertEqual(self.h.run("rename", "laptop", "marbles-xps"), 0, self.h.errors)
+        self.assertEqual(self.h.run("rename", "laptop", "work-laptop"), 0, self.h.errors)
         self.assertEqual(self.h.confirmed, [])
         after = load_policy(self.a).peers[0]
-        self.assertEqual(after.label, "marbles-xps")
+        self.assertEqual(after.label, "work-laptop")
         self.assertEqual(
             (after.device_id, after.address, after.folders, after.agents), (before.device_id, before.address, before.folders, before.agents)
         )
         self.assertTrue(peer_cert_path(self.a, self.b_id).exists())
-        self.assertIn("marbles-xps", self.h.text)
+        self.assertIn("work-laptop", self.h.text)
 
     def test_rename_refuses_a_session_that_another_machine_opened_and_changes_nothing(self) -> None:
         self.trust_b()
         remote = Harness(self, self.a, is_remote_origin=lambda _home: True)
-        self.assertEqual(remote.run("rename", "laptop", "marbles-xps"), 1)
+        self.assertEqual(remote.run("rename", "laptop", "work-laptop"), 1)
         self.assertEqual(remote.err, [f"error: {cli.NETWORK_SETTINGS_REFUSAL}"])
         self.assertEqual(load_policy(self.a).peers[0].label, "laptop")
 
