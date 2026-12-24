@@ -3664,7 +3664,9 @@ LAN mode stays the minimal option for one home or office network, with nothing e
   version, records no version, or names a script that no longer exists, so the task starts the updated
   listener after a plugin update. They leave a launcher of the same or a newer version in place, and they
   refuse to rewrite it when other users can change the install folder. A `net` command prints the change
-  on stderr and logs `launcher` in `net/cli.log`; the hook is silent. Registration verifies that the task definition, interpreter, launcher and their
+  on stderr and logs `launcher` in `net/cli.log`; the hook is silent. When a listener of an older version still runs,
+  the SessionStart hook also starts `net lan start` in the background, so the update doesn't wait for the
+  next logon. It does nothing in a session that another machine opened. Registration verifies that the task definition, interpreter, launcher and their
   parent folders can't be changed by other unprivileged users, and refuses otherwise. The task uses a
   fixed private working folder and a receiver-built environment.
 - The task invokes `net lan start`, which rechecks current policy and the D5 startup checks; it never

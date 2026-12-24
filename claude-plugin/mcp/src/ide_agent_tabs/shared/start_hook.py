@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 import contextlib
-from collections.abc import Mapping
+import os
+import sys
+from collections.abc import Callable, Mapping
 
-from ..home import agent_tabs_home
+from ..home import HOME_ENV, agent_tabs_home
 from ..jsjson import parse
-from ..processes import read_stdin
-from ..version import PACKAGE_VERSION
+from ..processes import read_stdin, spawn_detached, terminal_environment
+from ..version import PACKAGE_VERSION, compare_versions
 from .client import ensure_server, notify_end, server_command
 from .state import DEFAULT_PORT, PORT_OPTION_ENV, parse_port
 
@@ -28,7 +30,30 @@ def _sync_login_launcher(home: str) -> None:
         sync_launcher(home)
 
 
-def run(event: str, env: Mapping[str, str], launcher: str, stdin: bytes | None = None, version: str = PACKAGE_VERSION) -> str | None:
+def _restart_older_listener(home: str, port: int, env: Mapping[str, str], launcher: str, version: str, spawn: Callable[..., object]) -> None:
+    from ..net.listener import live_listener
+
+    info = live_listener(home)
+    if info is None or (info.version is not None and compare_versions(info.version, version) >= 0):
+        return
+    from ..net.rex_inbox import started_by_peer
+
+    if started_by_peer(home):
+        return
+    script = os.path.join(os.path.dirname(launcher), "agent_tabs.py")
+    child = {**terminal_environment(env), HOME_ENV: home, PORT_OPTION_ENV: str(port)}
+    with contextlib.suppress(OSError):
+        spawn([sys.executable, "-I", "-S", script, "net", "lan", "start"], child, os.path.expanduser("~"))
+
+
+def run(
+    event: str,
+    env: Mapping[str, str],
+    launcher: str,
+    stdin: bytes | None = None,
+    version: str = PACKAGE_VERSION,
+    spawn: Callable[..., object] = spawn_detached,
+) -> str | None:
     port = parse_port(env.get(PORT_OPTION_ENV)) or DEFAULT_PORT
     home = agent_tabs_home(env)
     if event == "SessionEnd":
@@ -42,4 +67,5 @@ def run(event: str, env: Mapping[str, str], launcher: str, stdin: bytes | None =
         return None
     ensured = ensure_server(server_command(launcher, port), port, home, version, env=env)
     _sync_login_launcher(home)
+    _restart_older_listener(home, port, env, launcher, version, spawn)
     return None if ensured.problem is None else f"Agent Tabs: {ensured.problem}."
