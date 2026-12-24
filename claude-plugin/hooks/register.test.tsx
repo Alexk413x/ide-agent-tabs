@@ -174,6 +174,9 @@ type WorldOptions = {
   submit?: (text: string) => boolean
   noRows?: boolean
   text?: string
+  ids?: string[]
+  denyRow?: (id: string) => boolean
+  onTake?: () => Promise<unknown>
   listing?: string
   rows?: Row[]
   effort?: string
@@ -298,6 +301,7 @@ function world(on: On, options: WorldOptions = {}) {
   })
   on('session.append', (_$, e, next) => {
     if (options.noRows) return { deny: 'no rows' }
+    if (options.denyRow?.((e.message as { data?: { id: string } }).data?.id ?? '')) return { deny: 'no rows' }
     const text = (e.message.content as { text?: string }[]).map(c => c.text ?? '').join('')
     rows.push({ name: (e.message as { name?: string }).name, data: (e.message as { data?: unknown }).data, text })
     return next(e)
@@ -340,8 +344,9 @@ function world(on: On, options: WorldOptions = {}) {
       case 'send':
         return options.sendError ? fail(options.sendError) : ok({ id: 'm-1111111111111111', to: e.args.to, delivery: 'queued' })
       case 'take':
+        await options.onTake?.()
         mail.held = mail.unread.splice(0)
-        return ok(mail.held.length ? { claim: 'c-1', messages: mail.held.map(() => (options.text === undefined ? MESSAGE : { ...MESSAGE, text: options.text })) } : { claim: null, messages: [] })
+        return ok(mail.held.length ? { claim: 'c-1', messages: mail.held.map((_, i) => ({ ...MESSAGE, id: options.ids?.[i] ?? MESSAGE.id, text: options.text ?? MESSAGE.text })) } : { claim: null, messages: [] })
       case 'ack':
         mail.read.push(...mail.held.splice(0))
         return ok({ claim: e.args.claim, read: 1 })
@@ -721,6 +726,43 @@ describe('inbound mail', () => {
     await w.clock.advance(2_000)
     expect(w.rows).toHaveLength(0)
     expect(w.submitted).toEqual([FRAMED])
+    expect(w.ops('ack')).toHaveLength(1)
+  })
+
+  test('a turn that starts during delivery gets no row, and the message arrives after it', async ($, on) => {
+    let interrupt = true
+    const w = world(on, {
+      tab: 'tab-c',
+      unread: ['1-m-0123456789abcdef.json'],
+      onTake: async () => {
+        if (!interrupt) return
+        interrupt = false
+        await $.turn.start({ text: 'typed by the person', turnId: 't1' })
+      },
+    })
+    await start($)
+    await w.clock.advance(2_000)
+    expect(w.rows).toHaveLength(0)
+    expect(w.submitted).toHaveLength(0)
+    expect(w.ops('release')).toHaveLength(1)
+    await $.turn.complete({ answer: 'done', durationMs: 5, isAborted: false, turnId: 't1', reason: 'answer' })
+    await w.clock.settle()
+    expect(w.rows).toHaveLength(1)
+    expect(w.submitted).toEqual([NOTICE])
+    expect(w.ops('ack')).toHaveLength(1)
+  })
+
+  test('in a batch, a message whose row is refused goes in full in the prompt', async ($, on) => {
+    const ids = ['m-000000000000000a', 'm-000000000000000b', 'm-000000000000000c']
+    const w = world(on, { tab: 'tab-c', unread: ids.map((id, i) => `${i}-${id}.json`), ids, denyRow: id => id === ids[1] })
+    await start($)
+    await w.clock.advance(2_000)
+    const carded = w.rows.map(r => (r.data as { id: string }).id)
+    expect(carded).toContain(ids[0]!)
+    expect(carded).not.toContain(ids[1]!)
+    expect(w.submitted).toHaveLength(1)
+    for (const id of carded) expect(w.submitted[0]).toContain(`${id} from w-1a`)
+    for (const id of ids.filter(id => !carded.includes(id))) expect(w.submitted[0]).toContain(FRAMED.replace('m-0123456789abcdef', id))
     expect(w.ops('ack')).toHaveLength(1)
   })
 })

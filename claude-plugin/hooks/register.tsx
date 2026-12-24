@@ -850,6 +850,11 @@ async function boot($: EngineInterface): Promise<AgentTabsSelf | null> {
   return me
 }
 
+async function isIdle($: EngineInterface): Promise<boolean> {
+  const { value: state = 'idle' } = await $.state.get(activityRef)
+  return state === 'idle'
+}
+
 // Claude Code skips a mod's ui.render hook on the row its own $.prompt.submit creates, so the card is a row of its own.
 async function appendCards($: EngineInterface, mails: readonly Mail[]): Promise<Mail[]> {
   const done: Mail[] = []
@@ -858,6 +863,8 @@ async function appendCards($: EngineInterface, mails: readonly Mail[]): Promise<
     const shown = new Set(Array.isArray(rows) ? rows.map(r => (r.data as Card | undefined)?.id) : [])
     for (const mail of mails) {
       if (!shown.has(mail.m.id)) {
+        // A row appended during a turn joins that turn's next request.
+        if (!(await isIdle($))) break
         const content = [{ type: 'text' as const, text: inNote(frame(mail.m, mail.name)) }]
         const row = await $.session.append({ message: { type: 'user', content, name: 'ide-agent-tabs.mail', data: card(mail) } })
         if (row.deny !== undefined) continue
@@ -876,6 +883,10 @@ async function deliver($: EngineInterface, me: AgentTabsSelf): Promise<boolean> 
   const rows = await sessions($, me.server)
   const mails = taken.messages.map(m => ({ m, name: rows.find(r => r.id === m.from.id)?.name ?? m.from.id }))
   const carded = await appendCards($, mails)
+  if (!carded.length && !(await isIdle($))) {
+    await callMod($, me.server, { op: 'release', claim: taken.claim }).catch(quiet($, 'release', undefined))
+    return true
+  }
   const framed = mails.filter(mail => !carded.includes(mail)).map(mail => frame(mail.m, mail.name))
   const text = [...(carded.length ? [notice(carded)] : []), ...framed].join('\n\n---\n\n')
   let submitted = false
