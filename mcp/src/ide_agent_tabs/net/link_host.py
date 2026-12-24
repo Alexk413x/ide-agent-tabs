@@ -8,7 +8,9 @@ from collections import deque
 from collections.abc import Callable, Mapping
 from typing import Any
 
+from ..messaging.db import MailError
 from .policy import PeerGrant, PolicyError, load_network_config, load_policy
+from .rexlink import is_rex_peer
 from .transport import network_enabled
 
 LINK_VERSION = 1
@@ -32,6 +34,10 @@ Forward = Callable[..., "dict[str, Any]"]
 
 class LinkError(Exception):
     pass
+
+
+class LinkUnanswered(LinkError):
+    """The guest took the request and sent no reply, so it may have acted on it."""
 
 
 def guest_peer_id(label: str) -> str:
@@ -59,12 +65,18 @@ def member_grant(device_id: str, label: str, limits: Mapping[str, Any] | None = 
 
 
 class _Call:
-    def __init__(self, call_id: str, peer: str, request: object) -> None:
+    def __init__(self, call_id: str, peer: str, request: object, rex_label: str | None = None) -> None:
         self.id = call_id
         self.peer = peer
         self.request = request
+        self.rex_label = rex_label
         self.done = threading.Event()
         self.reply: dict[str, Any] | None = None
+        self.taken = False
+
+    def wire(self) -> dict[str, Any]:
+        sent = {"id": self.id, "peer": self.peer, "request": self.request}
+        return sent if self.rex_label is None else {**sent, "rex": self.rex_label}
 
 
 class _Guest:
@@ -249,7 +261,8 @@ class LinkHub:
                     guest.queue.clear()
                     for call in calls:
                         guest.pending[call.id] = call
-                    return {"requests": [{"id": c.id, "peer": c.peer, "request": c.request} for c in calls]}
+                        call.taken = True
+                    return {"requests": [c.wire() for c in calls]}
                 left = deadline - self._clock()
                 if left <= 0:
                     return {"requests": []}
@@ -306,6 +319,10 @@ class LinkHub:
         timeout_s = (
             float(timeout) if isinstance(timeout, (int, float)) and not isinstance(timeout, bool) and 0 < timeout <= 120 else CALL_TIMEOUT_S
         )
+        if is_rex_peer(peer):
+            if op != "send":
+                raise LinkError("a guest reaches a Rex machine only to send a message")
+            return {"reply": self._send_to_rex(peer, body, request_id)}  # pyright: ignore[reportUnknownArgumentType]
         from .client import NetClientError, send_request
 
         try:
@@ -313,13 +330,32 @@ class LinkHub:
         except NetClientError as error:
             raise LinkError(str(error)) from error
 
+    def _send_to_rex(self, peer: str, body: Mapping[str, Any], request_id: str) -> dict[str, Any]:
+        from .client import NetClientError
+        from .outbound import OutboundError
+        from .rex_inbox import send_for_guest
+
+        try:
+            return send_for_guest(self.home, peer, body, request_id)
+        except (NetClientError, OutboundError, MailError, OSError) as error:
+            raise LinkError(str(error)) from error
+
+    # The guest trusts this label and admits the message without its own rexHosts entry, so it comes only from this
+    # host's consent for the peer, never from anything in the request.
+    def _rex_label(self, peer: str, request: object) -> str | None:
+        if not is_rex_peer(peer) or not isinstance(request, dict) or request.get("op") != "send":  # pyright: ignore[reportUnknownMemberType]
+            return None
+        from .rex_inbox import forwarded_label
+
+        return forwarded_label(self.home, peer)
+
     def call_guest(self, label: str, peer: str, request: object, timeout_s: float = CALL_TIMEOUT_S) -> dict[str, Any]:
         now = self._clock()
         with self._lock:
             guest = self._guests.get(label)
         if guest is None or now - guest.seen > CONNECTED_S:
             raise LinkError(f"the WSL guest {label} is not linked")
-        call = _Call(secrets.token_hex(8), peer, request)
+        call = _Call(secrets.token_hex(8), peer, request, self._rex_label(peer, request))
         with guest.ready:
             if len(guest.queue) + len(guest.pending) >= MAX_QUEUED:
                 raise LinkError(f"the WSL guest {label} has too many requests waiting")
@@ -330,5 +366,6 @@ class LinkHub:
                 guest.pending.pop(call.id, None)
                 if call in guest.queue:
                     guest.queue.remove(call)
-            raise LinkError(f"the WSL guest {label} did not answer")
+            failure = LinkUnanswered if call.taken else LinkError
+            raise failure(f"the WSL guest {label} did not answer")
         return call.reply

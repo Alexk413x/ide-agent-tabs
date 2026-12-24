@@ -5,7 +5,7 @@ import math
 import os
 import pathlib
 import re
-import select
+import selectors
 import socket
 import socketserver
 import sys
@@ -129,6 +129,14 @@ def _bearer(value: str | None, expected: str) -> bool:
     return hmac.compare_digest(token.encode("utf-8"), expected.encode("utf-8"))
 
 
+# Not select.select: on Linux and macOS it refuses any descriptor of 1024 or higher.
+def _readable(socks: Sequence[socket.socket], timeout_s: float) -> list[socket.socket]:
+    with selectors.DefaultSelector() as selector:
+        for sock in socks:
+            selector.register(sock, selectors.EVENT_READ)
+        return [cast(socket.socket, key.fileobj) for key, _ in selector.select(timeout_s)]
+
+
 # A client that drops its connection while a tool call runs cancels the call.
 # One thread watches every open call's socket for the end of the stream.
 class DropWatch:
@@ -162,7 +170,7 @@ class DropWatch:
                 self._stop.wait(_WATCH_POLL_S)
                 continue
             try:
-                readable, _, _ = select.select(socks, [], [], _WATCH_POLL_S)
+                readable = _readable(socks, _WATCH_POLL_S)
             except (OSError, ValueError):
                 self._stop.wait(_WATCH_POLL_S)
                 continue

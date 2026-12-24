@@ -3,6 +3,23 @@
 Each entry names the Claude Code plugin version (`claude-plugin/.claude-plugin/plugin.json`) and the
 bundled IDE versions when they change. Tags are `ide-agent-tabs--v<version>`.
 
+## 0.14.13
+
+Plugin and MCP server 0.14.13. The IDE packages stay at VS Code 0.1.41 and JetBrains 0.4.23.
+
+### Changed
+
+- A session start replaces a network listener that runs an older version, when a replacement can start.
+
+### Fixed
+
+- A delivered message draws as a card in a Claude Code session.
+- A Rex machine can message a session in a WSL guest without the guest listing it, and the reply shows under
+  the name that the sender addressed.
+- A message that arrives before a WSL guest links is held and delivered in order.
+- A Rex sender gets a notice when the other machine refuses a message, and no notice for one that arrives.
+- A dropped request is noticed also on a high file descriptor.
+
 ## 0.14.12
 
 Plugin and MCP server 0.14.12. The IDE packages stay at VS Code 0.1.41 and JetBrains 0.4.23.

@@ -21,7 +21,7 @@ NO_HOST_RETRY_S = 30.0
 MAX_WORKERS = 8
 MAX_LINE = 1024 * 1024
 
-Ingress = Callable[[str, object], "dict[str, Any]"]
+Ingress = Callable[..., "dict[str, Any]"]
 Spawn = Callable[..., "subprocess.Popen[bytes]"]
 
 
@@ -230,12 +230,13 @@ class LinkClient:
             threading.Thread(target=self._serve, args=(dict(message),), name="agent-tabs-wsl-link-req", daemon=True).start()
 
     def _serve(self, message: dict[str, Any]) -> None:
-        peer = message.get("peer")
+        peer, rex_label = message.get("peer"), message.get("rex")
+        through_host = (rex_label,) if isinstance(rex_label, str) else ()
         reply: dict[str, Any] = {"ok": False}
         with self._workers:
             if isinstance(peer, str):
                 try:
-                    reply = self._ingress(peer, message.get("request"))
+                    reply = self._ingress(peer, message.get("request"), *through_host)
                 except Exception as error:  # noqa: BLE001 - the host gets a refusal, never a missing reply
                     self._log(f"net: WSL link: a request from the host failed: {type(error).__name__}")
         self._write({"t": "res", "id": message.get("id"), "reply": reply})

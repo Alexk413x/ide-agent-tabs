@@ -420,6 +420,10 @@ class NetStore:
             )
         )
 
+    def inventory_peers(self, prefix: str) -> list[str]:
+        rows = self._locked(lambda: self._all("SELECT peer FROM inventory"))
+        return [str(row["peer"]) for row in rows if str(row["peer"]).startswith(prefix)]
+
     def get_inventory(self, peer: str) -> tuple[str, int] | None:
         row = self._locked(lambda: self._one("SELECT sessions_json, fetched_ms FROM inventory WHERE peer = ?", peer))
         return None if row is None else (row["sessions_json"], int(row["fetched_ms"]))

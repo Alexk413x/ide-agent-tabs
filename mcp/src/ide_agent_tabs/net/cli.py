@@ -44,14 +44,18 @@ from .identity import der_from_pem, format_digest, parse_device_id
 from .interfaces import InterfaceError, InterfaceInfo, interface_for
 from .listener import (
     Build,
+    Listener,
     ListenerInfo,
+    Options,
     append_log,
     installed_build,
+    is_older,
     live_listener,
     log_file,
     read_listener,
     request_stop,
     stale_reason,
+    stop_file,
 )
 from .login_task import LoginTaskError
 from .migration import ERRORS as MIGRATION_ERRORS
@@ -145,16 +149,44 @@ def _launcher() -> str:
 
 
 def _spawn_listener(home: str, server_port: int, launcher: str | None = None) -> int | None:
+    child = _launch_listener(home, server_port, launcher)
+    return None if child is None else child.pid
+
+
+def _launch_listener(
+    home: str, server_port: int, launcher: str | None = None, interpreter: str | None = None
+) -> subprocess.Popen[bytes] | None:
     script = launcher or _launcher()
-    if not os.path.isabs(sys.executable) or not os.path.isfile(script):
+    python = interpreter or sys.executable
+    if not os.path.isabs(python) or not os.path.isfile(script):
         return None
     env = terminal_environment(os.environ)
     env["IDE_AGENT_TABS_HOME"] = home
     try:
-        child = spawn_detached([sys.executable, "-I", "-S", script, "--server-port", str(server_port)], env, os.path.expanduser("~"))
+        return spawn_detached([python, "-I", "-S", script, "--server-port", str(server_port)], env, os.path.expanduser("~"))
     except OSError:
         return None
-    return child.pid
+
+
+def _spawn_with(home: str, server_port: int, interpreter: str) -> subprocess.Popen[bytes] | None:
+    return _launch_listener(home, server_port, interpreter=interpreter)
+
+
+def _start_blocker(home: str) -> str | None:
+    return Listener(home, Options()).start_blocker()
+
+
+# The Windows firewall rule admits one interpreter, so a restarted listener keeps the running one's.
+def _interpreter_of(pid: int) -> str | None:
+    if sys.platform != "win32":
+        return sys.executable
+    from ..winapi import process_image
+
+    image = process_image(pid)
+    # A leftover pid can belong to another program by now.
+    if image is None or os.path.basename(image).lower() not in ("python.exe", "pythonw.exe"):
+        return None
+    return image if os.path.isfile(image) else None
 
 
 def _server_launcher() -> str:
@@ -205,6 +237,9 @@ def _apply_tailscale_firewall(bind: str, scope: str, alias: str) -> str:
     return firewall.apply_listener_rule(bind, scope, alias, profile=firewall.PROFILE_ANY)
 
 
+UPGRADE_LOCK_STALE_MS = 10 * 60_000
+
+
 @dataclass
 class Services:
     home: str
@@ -233,6 +268,14 @@ class Services:
     server_port: int = SERVER_DEFAULT_PORT
     start_wait_s: float = 20.0
     stop_wait_s: float = 5.0
+    # A running listener can spend two 15 s PowerShell calls before it reads a stop request.
+    upgrade_stop_wait_s: float = 45.0
+    upgrade_retry_wait_s: float = 5.0
+    # Longer than a listener's own start limits: 120 s for Tailscale and two 15 s PowerShell calls.
+    upgrade_start_wait_s: float = 180.0
+    start_blocker: Callable[[str], str | None] = _start_blocker
+    interpreter_of: Callable[[int], str | None] = _interpreter_of
+    spawn_with: Callable[[str, int, str], subprocess.Popen[bytes] | None] = _spawn_with
     cwd: Callable[[], str] = os.getcwd
     new_hub_id: Callable[[], str] = lambda: os.urandom(16).hex()
     network_id: Callable[[str], str | None] = current_network_id
@@ -847,6 +890,86 @@ def _cmd_start(svc: Services, args: Sequence[str]) -> int:
     return 0 if started else 1
 
 
+def _cmd_upgrade(svc: Services, args: Sequence[str]) -> int:
+    make_parser("lan upgrade").parse_args(args)
+    require_tls()
+    from ..sync import try_lock
+
+    # Not file_lock: it takes over a lock after 10 s, and an upgrade holds this one for minutes.
+    lock = str(net_dir_for(svc.home) / "upgrade.lock")
+    if not try_lock(lock, UPGRADE_LOCK_STALE_MS):
+        return 0
+    try:
+        return _upgrade_listener(svc)
+    finally:
+        remove_file(lock)
+
+
+# Runs unattended, so it stops the old listener only when a replacement can be expected to start.
+def _upgrade_listener(svc: Services) -> int:
+    version = svc.build().version
+    info = live_listener(svc.home)
+    if info is None or not is_older(info, version):
+        return 0
+    blocker = svc.start_blocker(svc.home)
+    python = svc.interpreter_of(info.pid)
+    if blocker is not None or python is None:
+        svc.record("lan-upgrade", ok=0, kept=blocker or "the running interpreter is unknown")
+        return 1
+    # The checks take seconds, so another command can have replaced the listener meanwhile.
+    current = live_listener(svc.home)
+    if current is None or current.pid != info.pid:
+        return 0
+    if not _stop_for_upgrade(svc, info.pid):
+        svc.record("lan-upgrade", ok=0, kept="the listener did not stop")
+        return 1
+    started = _respawn(svc, python, version)
+    svc.record("lan-upgrade", ok=int(started))
+    if not started:
+        svc.notify("The network listener did not restart after the update; run agent-tabs net lan start")
+    return 0 if started else 1
+
+
+def _stop_for_upgrade(svc: Services, pid: int) -> bool:
+    def gone() -> bool:
+        return not pid_alive(pid) or read_listener(svc.home) is None
+
+    request_stop(svc.home)
+    if _wait_for(gone, svc.upgrade_stop_wait_s):
+        return True
+    try:
+        os.remove(stop_file(svc.home))
+    except FileNotFoundError:
+        return _wait_for(gone, svc.upgrade_stop_wait_s)
+    except OSError:
+        pass
+    return gone()
+
+
+def _respawn(svc: Services, python: str, version: str) -> bool:
+    for attempt, interpreter in enumerate((python, python, sys.executable)):
+        if attempt:
+            time.sleep(svc.upgrade_retry_wait_s)
+        child = svc.spawn_with(svc.home, svc.server_port, interpreter)
+        if child is None:
+            continue
+        if _listening(svc, child, version):
+            return True
+        if child.poll() is None:
+            return False
+    return False
+
+
+# poll() reaps an exited child, which pid_alive would report as running.
+def _listening(svc: Services, child: subprocess.Popen[bytes], version: str) -> bool:
+    def up() -> bool:
+        info = live_listener(svc.home)
+        return info is not None and not is_older(info, version)
+
+    _wait_for(lambda: up() or child.poll() is not None, svc.upgrade_start_wait_s)
+    return up()
+
+
 def _cmd_stop(svc: Services, args: Sequence[str]) -> int:
     make_parser("lan stop").parse_args(args)
     stopped = _stop_listener(svc)
@@ -1426,7 +1549,7 @@ def _cmd_folders(svc: Services, args: Sequence[str]) -> int:
 
 
 def _cmd_lan(svc: Services, args: Sequence[str]) -> int:
-    handlers: dict[str, Handler] = {"setup": _cmd_setup, "on": _cmd_on, "start": _cmd_start, "stop": _cmd_stop}
+    handlers: dict[str, Handler] = {"setup": _cmd_setup, "on": _cmd_on, "start": _cmd_start, "stop": _cmd_stop, "upgrade": _cmd_upgrade}
     return _dispatch(handlers, "agent-tabs net lan: expected setup, on, start or stop", svc, args)
 
 

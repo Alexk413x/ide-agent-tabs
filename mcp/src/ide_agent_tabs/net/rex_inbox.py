@@ -15,8 +15,8 @@ from ..clock import now_ms as current_ms
 from ..files import read_text_if_exists, remove_file, write_atomically
 from ..jev.settings import CONFIG_FILE
 from ..messaging.db import MailError
-from ..profiles import resolve_settings
-from . import link, rexlink, wire
+from ..profiles import resolve_settings, rex_host_name
+from . import link, rexlink, wire, wsl
 from .link_host import member_grant
 from .policy import PeerGrant, PolicyError
 from .private_files import PrivateFileError, check_private, ensure_private_dir
@@ -31,7 +31,7 @@ ACK_EVERY_MS = 5_000
 HOUSEKEEPING_EVERY_MS = 60_000
 FRESH_MS = 5_000
 OUT_MAX_AGE_MS = 10 * 60_000
-TO_MAX_AGE_MS = 24 * 3_600_000
+TO_MAX_AGE_MS = rexlink.QUEUE_KEPT_MS
 MAX_QUEUED = 200
 MAX_PEERS = 64
 MAX_PER_TICK = 32
@@ -148,6 +148,20 @@ def assign_label(home: str, sender_id: str, name: str) -> str | None:
         return label
 
 
+# An inbox machine chooses its own name, so the label a guest sees must not read as the host or as a machine from
+# the host's rexHosts, whose names the guest can't know.
+def forwarded_label(home: str, peer: str) -> str | None:
+    label = rex_peer_label(home, peer)
+    if label is None or rexlink.is_pulled_host(peer):
+        return label
+    from .rex_transport import configured_hosts
+
+    pulled = {wsl.HOST_LABEL, *(rex_host_name(host) for host in configured_hosts(home))}
+    if label not in pulled:
+        return label
+    return _free_label(label, rexlink.peer_key(peer), pulled | set(_load_peers(home).values()) | _network_labels(home))
+
+
 def rex_peer_label(home: str, peer: str) -> str | None:
     if not rexlink.is_rex_peer(peer):
         return None
@@ -188,6 +202,20 @@ def queue_for_rex_peer(home: str, label: str, request: Mapping[str, Any], now_ms
     name = rexlink.message_name(now_ms(), str(request.get("id")))
     write_atomically(os.path.join(folder, name), rexlink.encode_message(request))
     return wire.ok_reply(str(request["id"]), {"id": request["id"]})
+
+
+def send_for_guest(home: str, peer: str, body: Mapping[str, Any], request_id: str) -> dict[str, Any]:
+    from .outbound import OutboundError
+
+    grant = rex_grant_for(home, peer)
+    if grant is None:
+        raise OutboundError("the Windows host does not reach that machine through Rex")
+    if not rexlink.is_pulled_host(peer):
+        return queue_send(home, grant, "send", body)
+    from .rex_transport import configured_hosts, transport_for
+
+    host = next(h for h in configured_hosts(home) if rex_host_name(h) == rexlink.peer_key(peer))
+    return transport_for(home).request(host, "send", dict(body), request_id=request_id)
 
 
 def queue_send(home: str, peer: PeerGrant, op: str, body: Mapping[str, Any], now_ms: Callable[[], int] = current_ms) -> dict[str, Any]:

@@ -23,6 +23,7 @@ def kernel32() -> Any:
     k.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
     k.GetExitCodeProcess.argtypes = (wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD))
     k.CloseHandle.argtypes = (wintypes.HANDLE,)
+    k.QueryFullProcessImageNameW.argtypes = (wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD))
     k.CreateFileW.restype = wintypes.HANDLE
     k.CreateFileW.argtypes = (
         wintypes.LPCWSTR,
@@ -95,3 +96,20 @@ def read_app_exec_link(path: str) -> str | None:
         return None
     strings = data[12:].decode("utf-16-le", "replace").split("\0")
     return strings[2] if len(strings) > 2 and strings[2] else None
+
+
+def process_image(pid: int) -> str | None:
+    assert sys.platform == "win32"
+    import ctypes
+    from ctypes import wintypes
+
+    k = kernel32()
+    handle = k.OpenProcess(0x1000, False, pid)
+    if not handle:
+        return None
+    try:
+        size = wintypes.DWORD(32768)
+        buffer = ctypes.create_unicode_buffer(size.value)
+        return buffer.value if k.QueryFullProcessImageNameW(handle, 0, buffer, ctypes.byref(size)) else None
+    finally:
+        k.CloseHandle(handle)

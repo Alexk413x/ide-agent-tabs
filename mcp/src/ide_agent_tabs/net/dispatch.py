@@ -4,6 +4,7 @@ import contextlib
 import hashlib
 import json
 import os
+import re
 import sqlite3
 import stat
 import sys
@@ -16,11 +17,12 @@ from typing import Any, Callable, Protocol
 from ..liveness import pid_alive
 from ..messaging.db import MailError
 from ..messaging.sessions import Presence, is_session_id, live_session
-from ..messaging.store import MESSAGE_ID, send_message
-from . import link, rex_inbox, wire
+from ..messaging.store import MESSAGE_ID, MailboxFullError, holds_remote_message, send_message
+from ..profiles import rex_host_name
+from . import host_route, link, rex_inbox, wire, wsl
 from .audit import ADMITTED, REFUSED, Audit, AuditError, AuditRecord
 from .hubsync import HubRefusal, HubSync
-from .link_host import LinkError, guest_peer_id, is_link_peer
+from .link_host import HOST_PEER, LinkError, LinkUnanswered, guest_peer_id, is_link_peer, member_grant
 from .outbound import is_inside, live_presences, shell_safe_folder
 from .policy import (
     FolderGrant,
@@ -33,7 +35,7 @@ from .policy import (
     model_ok,
 )
 from .remote_launch import RemoteLaunchError, claude_help_text, plan_remote_open
-from .rexlink import is_rex_peer
+from .rexlink import MAX_NAME_CHARS, QUEUE_KEPT_MS, SENDER_NAME, is_pulled_host, is_rex_peer, peer_key
 from .store import COMPLETED, ConflictError, NetStore, NetStoreError, Reservation, db_path
 from .transport import network_enabled
 
@@ -45,6 +47,7 @@ GUEST_INVENTORY_MAX_AGE_MS = 150_000
 MINUTE_MS = 60_000
 HOUR_MS = 3_600_000
 MAX_NOTICES = 256
+_REASON = re.compile(r"[a-z-]{1,40}")
 
 
 class TabService(Protocol):
@@ -56,10 +59,18 @@ class TabService(Protocol):
 
 
 class _Refusal(Exception):
-    def __init__(self, reason: str, outcome: str = "refused") -> None:
+    def __init__(self, reason: str, outcome: str = "refused", why: str | None = None) -> None:
         super().__init__(reason)
         self.reason = reason
         self.outcome = outcome
+        self.why = why
+
+
+@dataclass
+class _GuestMisses:
+    unanswered: bool = False
+    unreachable: bool = False
+    reason: str | None = None
 
 
 @dataclass
@@ -72,6 +83,7 @@ class _Trace:
     outcome: str = "completed"
     admitted: bool = False
     effect: bool = False
+    through_host: bool = False
 
 
 def _sender_labels(grant: PeerGrant, body: wire.OpenBody | wire.SendBody) -> tuple[str, str | None]:
@@ -168,7 +180,8 @@ class NetDispatcher:
         self._refused_opens: dict[str, deque[int]] = {}
         self._hub_sync = hub_sync
 
-    def handle(self, peer: str, request: object) -> dict[str, Any]:
+    # through_host is the Windows host's label for a Rex machine whose message it admitted. Only the WSL link client passes it.
+    def handle(self, peer: str, request: object, through_host: str | None = None) -> dict[str, Any]:
         trace = _Trace(peer if isinstance(peer, str) else "", raw_request_id(request))  # pyright: ignore[reportUnnecessaryIsInstance]
         reply_id = fallback_request_id(request)
         try:
@@ -178,10 +191,11 @@ class NetDispatcher:
             return wire.refused_reply(reply_id)
         reply: dict[str, Any]
         reason = "ok"
+        why: str | None = None
         try:
-            reply = wire.ok_reply(reply_id, self._process(trace, request))
+            reply = wire.ok_reply(reply_id, self._process(trace, request, through_host))
         except _Refusal as r:
-            reason, trace.outcome = r.reason, r.outcome
+            reason, trace.outcome, why = r.reason, r.outcome, r.why
             reply = wire.refused_reply(reply_id, r.reason)
         except Exception as e:  # noqa: BLE001 - any internal failure becomes the generic refusal
             self._log(f"net: {trace.op or 'request'} failed: {type(e).__name__}")
@@ -204,6 +218,9 @@ class NetDispatcher:
             self._log(f"net: {e}")
             if not trace.effect:
                 return wire.refused_reply(reply_id)
+        # For the pull loop's notice. A reply that goes back over the wire can't carry the key.
+        if reply.get("ok") is False and is_pulled_host(trace.peer):
+            reply = {**reply, "why": why or reason}
         return reply
 
     def is_remote_origin(self, tab_id: str) -> str | None:
@@ -239,12 +256,14 @@ class NetDispatcher:
         store.close()
         return self._open_store()
 
-    def _process(self, trace: _Trace, request: object) -> dict[str, Any]:
+    def _process(self, trace: _Trace, request: object, through_host: str | None) -> dict[str, Any]:
         config = link.load_config(self.home)
         if not network_enabled(config) and not is_rex_peer(trace.peer):
             raise _Refusal("network-off")
+        forwarded = self._forwarded_label(trace.peer, request, through_host)
+        trace.through_host = forwarded is not None
         try:
-            policy = self._policy(trace.peer)
+            policy = self._policy(trace.peer) if forwarded is None else Policy(peers=(member_grant(trace.peer, forwarded),))
         except PolicyError:
             raise _Refusal("policy-invalid") from None
         trace.generation = policy.generation
@@ -274,6 +293,60 @@ class NetDispatcher:
         rex = rex_inbox.rex_grant_for(self.home, peer)
         return link.effective_policy(self.home) if rex is None else Policy(peers=(rex,))
 
+    def _forwarded_label(self, peer: str, request: object, through_host: str | None) -> str | None:
+        # The trust a guest places in its host covers delivering one message, never another operation.
+        if through_host is None or not is_rex_peer(peer) or not isinstance(request, dict) or request.get("op") != "send":  # pyright: ignore[reportUnknownMemberType]
+            return None
+        if SENDER_NAME.fullmatch(through_host) is None or not link.is_guest(self.home):
+            return None
+        # A machine that pushes to the host chooses its own name, so here it reads as no other peer. A name from the
+        # host's rexHosts is the user's choice, and a hub member with that name is the same machine.
+        chosen = not is_pulled_host(peer)
+        peers = link.effective_policy(self.home).peers
+        taken = {wsl.HOST_LABEL, *(p.label for p in peers if chosen or p.device_id == HOST_PEER)}
+        if chosen:
+            from .rex_transport import configured_hosts
+
+            taken.update(rex_host_name(host) for host in configured_hosts(self.home))
+            taken.update(rex_inbox.known_peers(self.home).values())
+        if through_host not in taken:
+            return through_host
+        # Suffixed with the sender's own id, so two senders can't arrive at one label and share a reply route.
+        sender = peer_key(peer) if chosen else "rex"
+        for length in (6, 12, len(sender)):
+            suffix = f"-{sender[:length]}"
+            found = through_host[: MAX_NAME_CHARS - len(suffix)].rstrip("-") + suffix
+            if found not in taken:
+                return found
+        return None
+
+    def _note_route(self, trace: _Trace, label: str, to: str, body: wire.SendBody, presence: Presence | None) -> None:
+        if body.from_id is None or not is_rex_peer(trace.peer) or not link.is_guest(self.home):
+            return
+        try:
+            if trace.through_host:
+                generation = None if presence is None else session_generation(presence)
+                host_route.remember(self.home, to, generation or "", label, trace.peer, body.from_id, body.from_name or "", self._now_ms())
+            else:
+                host_route.forget(self.home, to, label, body.from_id, self._now_ms())
+        except OSError as e:
+            self._log(f"net: recording how to reply failed: {type(e).__name__}")
+
+    def _guest_away(self, store: NetStore, session: str) -> bool:
+        config = link.load_config(self.home)
+        if link.is_guest(self.home) or not network_enabled(config) or not config.wsl_link:
+            return False
+        listing: list[str] = []
+        for peer in store.inventory_peers(guest_peer_id("")):
+            cached = store.inventory(peer)
+            if cached is not None and self._now_ms() - cached[2] <= QUEUE_KEPT_MS and any(s.id == session for s in cached[0]):
+                listing.append(peer)
+        if not listing:
+            return False
+        hub = link.hub_for(self.home)
+        linked = set() if hub is None else {guest_peer_id(label) for label in hub.connected()}
+        return any(peer not in linked for peer in listing)
+
     def _guests(self, trace: _Trace, grant: PeerGrant) -> list[str]:
         if not grant.member or is_link_peer(trace.peer) or link.hub_for(self.home) is None:
             return []
@@ -285,24 +358,43 @@ class NetDispatcher:
             return [], []
         return cached[0], cached[1] or []
 
-    def _ask_guest(self, label: str, trace: _Trace, request: object, timeout_s: float) -> dict[str, Any] | None:
+    def _ask_guest(
+        self, label: str, trace: _Trace, request: object, timeout_s: float, misses: _GuestMisses | None = None
+    ) -> dict[str, Any] | None:
         hub = link.hub_for(self.home)
         if hub is None:
             return None
         try:
             reply = hub.call_guest(label, trace.peer, request, timeout_s)
-        except LinkError:
+        except LinkError as e:
+            if misses is not None:
+                misses.unanswered = misses.unanswered or isinstance(e, LinkUnanswered)
+                misses.unreachable = True
             return None
         body = reply.get("body")
-        return body if reply.get("ok") is True and isinstance(body, dict) else None  # pyright: ignore[reportUnknownVariableType]
+        if reply.get("ok") is True and isinstance(body, dict):
+            return body  # pyright: ignore[reportUnknownVariableType]
+        why = reply.get("why")
+        if misses is not None and isinstance(why, str) and why != "no-session" and _REASON.fullmatch(why):
+            misses.reason = why
+        return None
 
     def _send_to_guest(self, trace: _Trace, grant: PeerGrant, store: NetStore, request: object, to: str) -> dict[str, Any] | None:
         guests = self._guests(trace, grant)
         listed = [label for label in guests if any(s.id == to for s in self._guest_inventory(store, label)[0])]
+        misses = _GuestMisses()
         for label in listed + [label for label in guests if label not in listed]:
-            found = self._ask_guest(label, trace, request, GUEST_SEND_TIMEOUT_S)
+            found = self._ask_guest(label, trace, request, GUEST_SEND_TIMEOUT_S, misses)
             if found is not None:
                 return found
+        if misses.unanswered:
+            # The guest may hold the message, so a failed audit write must not turn this into a plain refusal.
+            trace.effect = True
+            raise _Refusal("guest-unanswered")
+        if misses.reason is not None:
+            raise _Refusal(misses.reason)
+        if misses.unreachable:
+            raise _Refusal("guest-unreachable")
         return None
 
     def _open_in_guest(
@@ -575,7 +667,7 @@ class NetDispatcher:
             return str(send_message(self.home, out, limit_sender=one_session, message_id=message_id)["id"])
         except (MailError, OSError) as e:
             self._log(f"net: delivering a message failed: {type(e).__name__}")
-            raise _Refusal(reason, "failed") from None
+            raise _Refusal(reason, "failed", "mailbox-full" if isinstance(e, MailboxFullError) else None) from None
 
     def _close(
         self, trace: _Trace, policy: Policy, grant: PeerGrant, request_id: str, request: object, body: wire.CloseBody
@@ -649,6 +741,13 @@ class NetDispatcher:
             trace.admitted = True
             trace.outcome = "replayed"
             return dict(known[1])
+        # A Rex sender names its message id in the request and waits for that id, so the stored message keeps it.
+        kept = request_id if is_rex_peer(peer) and MESSAGE_ID.fullmatch(request_id) is not None else None
+        # A machine that stopped before it recorded a delivery sends the message again, maybe after the session closed.
+        if kept is not None and holds_remote_message(self.home, kept, body.to, body.text):
+            trace.admitted = True
+            trace.outcome = "replayed"
+            return {"id": kept}
         store = self._open_store()
         now = self._now_ms()
         legacy = f"{grant.label}-remote"
@@ -666,6 +765,9 @@ class NetDispatcher:
         if not allowed:
             raise _Refusal("target-not-granted")
         if presence is None and not owned:
+            # Before the guests are asked and the rate is counted: the pull loop sends a held message again.
+            if is_pulled_host(peer) and self._guest_away(store, body.to):
+                raise _Refusal("guest-away")
             if not self._guests(trace, grant):
                 raise _Refusal("no-session")
             if not self._rate_allows(peer, grant.messages_per_minute):
@@ -681,8 +783,7 @@ class NetDispatcher:
             raise _Refusal("rate-limit")
         trace.admitted = True
         trace.effect = True
-        # A Rex sender names its message id in the request and waits for that id, so the stored message keeps it.
-        kept = request_id if is_rex_peer(peer) and MESSAGE_ID.fullmatch(request_id) is not None else None
+        self._note_route(trace, grant.label, body.to, body, presence)
         reply = {"id": self._deliver(sender, body.to, body.text, body.reply_to, "delivery-failed", sender_name, sender != legacy, kept)}
         self._remember(peer, request_id, digest, reply)
         return reply
