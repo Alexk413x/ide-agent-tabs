@@ -18,6 +18,7 @@ from ..liveness import pid_alive
 from ..messaging.db import MailError
 from ..messaging.sessions import Presence, is_session_id, live_session
 from ..messaging.store import MESSAGE_ID, MailboxFullError, holds_remote_message, send_message
+from ..profiles import rex_host_name
 from . import host_route, link, rex_inbox, wire, wsl
 from .audit import ADMITTED, REFUSED, Audit, AuditError, AuditRecord
 from .hubsync import HubRefusal, HubSync
@@ -303,6 +304,11 @@ class NetDispatcher:
         chosen = not is_pulled_host(peer)
         peers = link.effective_policy(self.home).peers
         taken = {wsl.HOST_LABEL, *(p.label for p in peers if chosen or p.device_id == HOST_PEER)}
+        if chosen:
+            from .rex_transport import configured_hosts
+
+            taken.update(rex_host_name(host) for host in configured_hosts(self.home))
+            taken.update(rex_inbox.known_peers(self.home).values())
         found, number = through_host, 1
         while found in taken:
             suffix = "-rex" if number == 1 else f"-rex-{number}"

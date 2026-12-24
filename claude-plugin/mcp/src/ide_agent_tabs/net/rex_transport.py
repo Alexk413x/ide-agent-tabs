@@ -326,6 +326,12 @@ def _text_of(value: object) -> str | None:
     return value if isinstance(value, str) else None
 
 
+class _Held(NamedTuple):
+    first: int
+    due: int
+    to: str
+
+
 def _notice_line(entry: dict[str, Any]) -> str:
     about = f"message {entry['id'][:128]} to {entry['to'][:128]}"
     if entry["why"] == "guest-unanswered":
@@ -355,7 +361,7 @@ class PullLoop:
         self._notice_backoff: dict[str, tuple[int, int]] = {}
         self._unrecorded: dict[tuple[str, str], tuple[dict[str, Any], str]] = {}
         self._broken: dict[str, int] = {}
-        self._held: dict[tuple[str, str], tuple[int, int]] = {}
+        self._held: dict[tuple[str, str], _Held] = {}
         self._seen: dict[str, list[str]] = {}
         self._unread: set[str] = set()
         self._audit = Audit(transport.home, transport.now_ms)
@@ -456,8 +462,10 @@ class PullLoop:
             del self._held[gone]
         known = set(self._load_seen(key))
         fresh = 0
+        # The recipients of a held message: a later message to one of them must not arrive before it.
+        waiting: set[str] = set()
         for name in names:
-            if name not in known and self._deliver(key, os.path.join(folder, me, name), name):
+            if name not in known and self._deliver(key, os.path.join(folder, me, name), name, waiting):
                 fresh += 1
         if fresh:
             state.news_at = now
@@ -468,18 +476,24 @@ class PullLoop:
         remove_tree(folder)
         return True
 
-    def _deliver(self, key: str, path: str, name: str) -> bool:
+    def _deliver(self, key: str, path: str, name: str, waiting: set[str]) -> bool:
         if (key, name) in self._unrecorded:
             # Not dispatched again: each dispatch of a refused message counts against the host's rate.
             return self._settle(key, name, *self._unrecorded[key, name])
         held = self._held.get((key, name))
-        if held is not None and self._now() < held[1]:
+        if held is not None and (held.to in waiting or self._now() < held.due):
+            waiting.add(held.to)
             return False
         try:
             request = rexlink.decode_message(read_text_if_exists(path) or "")
         except (rexlink.RexLinkError, OSError) as e:
             self._log(f"rex link: dropping an invalid message from {key}: {error_text(e)}")
             self._remember(key, name)
+            return False
+        body = request.get("body")
+        to = str(body.get("to")) if isinstance(body, dict) else ""  # pyright: ignore[reportUnknownMemberType, reportUnknownArgumentType]
+        if to in waiting:
+            self._held[key, name] = _Held(self._now() if held is None else held.first, self._now(), to)
             return False
         # A refusal recorded before a stop is void once the message is dispatched again; a new refusal records it anew.
         self._forget_notice(key, name)
@@ -491,13 +505,16 @@ class PullLoop:
             self._failures[name] = failed
             self._log(f"rex link: delivering {name} from {key} failed: {type(e).__name__}")
             if failed < RETRIES:
+                if held is not None:
+                    waiting.add(to)
                 return False
             reply = {"ok": False, "why": "internal"}
         self._failures.pop(name, None)
         if isinstance(reply, dict) and reply.get("ok") is False:  # pyright: ignore[reportUnknownMemberType]
             why = _text_of(reply.get("why")) or "refused"  # pyright: ignore[reportUnknownMemberType]
             if why == "guest-away":
-                if self._keep_holding(key, name):
+                if self._keep_holding(key, name, to):
+                    waiting.add(to)
                     return False
                 why = "guest-unreachable"
             self._held.pop((key, name), None)
@@ -506,15 +523,15 @@ class PullLoop:
         self._remember(key, name)
         return True
 
-    def _keep_holding(self, key: str, name: str) -> bool:
+    def _keep_holding(self, key: str, name: str, to: str) -> bool:
         now = self._now()
         held = self._held.get((key, name))
-        first = now if held is None else held[0]
+        first = now if held is None else held.first
         if now - first >= HOLD_MS:
             return False
         if held is None:
             self._log(f"rex link: holding {name} from {key} until the WSL guest links")
-        self._held[key, name] = (first, now + HELD_RETRY_MS)
+        self._held[key, name] = _Held(first, now + HELD_RETRY_MS, to)
         return True
 
     def _settle(self, key: str, name: str, request: dict[str, Any], why: str) -> bool:

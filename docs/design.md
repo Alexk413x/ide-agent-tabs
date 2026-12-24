@@ -3484,8 +3484,9 @@ admitted.
   and `/net/link` can't. The guest honours it only for a `send` from a `rex:` peer, so it opens no tab, closes none,
   reads no inventory and changes no config.
 - **The label in the guest.** A label that reads as the host (`windows`, or `windows-host`) gets `-rex` added. So does a
-  label that a machine in the host's inbox chose for itself and that another peer of the guest holds. A `rexHosts`
-  name that a hub member also has stays as it is.
+  label that a machine in the host's inbox chose for itself and that the guest already uses: for a peer, for a name in
+  its own `rexHosts`, or for a machine in its own inbox. A name from the host's `rexHosts` that a hub member also has
+  stays as it is.
 - **Replies.** The guest records in `net/via-host.json` which session got a message from which sender through the host,
   for 24 hours. A `send_message` from that session to that sender, by id or by name, goes back through the host, also
   when the guest lists the machine in its own `rexHosts`. The sender sees it under the host's name. A later message
@@ -3496,7 +3497,8 @@ admitted.
 - **A guest that isn't linked yet.** After a server start, the host can pull a message before its guests link again. When
   the last inventory of an unlinked guest, at most 24 hours old, lists the target session, the pull loop leaves the
   message on the other machine and tries again every 10 seconds. After 3 minutes it refuses it with
-  `guest-unreachable`. Other messages of the same pull go on. This covers pulled messages only: a machine that pushes
+  `guest-unreachable`. Later messages from that machine to the same session wait behind it, so they arrive in order.
+  Messages to other sessions go on. This covers pulled messages only: a machine that pushes
   to the inbox gets the refusal at once. A session that started after that last inventory is refused as before.
 - **Versions.** The relay runs from the host's install. With a host or a guest on 0.14.12 or earlier, the guest
   still needs its own `rexHosts` entry, and a reply takes the guest's own route.

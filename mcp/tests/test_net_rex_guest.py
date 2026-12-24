@@ -261,6 +261,23 @@ class GuestDeliveryTest(RexGuestCase):
         self.assertEqual([r["body"]["to"] for r in self.queued_for_inbox_peer()], ["tab-b"])
 
 
+class GuestLabelTest(RexGuestCase):
+    def test_a_machine_in_the_host_inbox_does_not_take_the_name_of_a_rex_host_of_the_guest(self) -> None:
+        self.configure(self.guest, rexHosts=[REX_LABEL])
+        peer = self.inbox_peer(REX_NAME)
+        self.link_up()
+        self.assertTrue(self.push(peer)["ok"])
+        self.assertEqual(self.guest_mail(), [("tab-b@office-pc-rex", "pushed")])
+
+    def test_a_machine_in_the_host_inbox_does_not_take_the_name_of_a_peer_in_the_guest_inbox(self) -> None:
+        self.configure(self.guest, rexInbox=True)
+        self.assertEqual(rex_inbox.assign_label(self.guest, "b" * 32, "desk"), "desk")
+        peer = self.inbox_peer("desk")
+        self.link_up()
+        self.assertTrue(self.push(peer)["ok"])
+        self.assertEqual(self.guest_mail(), [("tab-b@desk-rex", "pushed")])
+
+
 class GuestReplyTest(RexGuestCase):
     def received(self, lists_sender: bool = False, sender: Mapping[str, str] | None = None) -> str:
         if lists_sender:
@@ -391,6 +408,31 @@ class LateGuestTest(RexGuestCase):
         self.assertEqual(self.guest_mail(), [("tab-b@office-pc", "hi")])
         self.assertEqual(len(self.acked()), 2)
         self.assertEqual(self.notices(), [])
+
+    def test_a_later_message_does_not_pass_a_held_one_for_the_same_session(self) -> None:
+        self.from_a(text="one")
+        self.pull()
+        self.link_up()
+        self.from_a(text="two")
+        for _ in range(10):
+            self.pull()
+        self.assertEqual([text for _sender, text in self.guest_mail()], ["one", "two"])
+
+    def test_a_guest_that_links_during_a_pull_gets_the_messages_in_order(self) -> None:
+        dispatch = self.host_dispatcher.handle
+
+        def link_after_the_first(peer: str, request: object) -> dict[str, Any]:
+            reply = dispatch(peer, request)
+            if self.client is None:
+                self.link_up()
+            return reply
+
+        self.host_loop = PullLoop(self.transport(self.host), lambda: configured_hosts(self.host), link_after_the_first, self.logs.append)
+        self.from_a(text="one")
+        self.from_a(text="two")
+        for _ in range(10):
+            self.pull()
+        self.assertEqual([text for _sender, text in self.guest_mail()], ["one", "two"])
 
     def test_a_held_message_is_refused_after_the_time_limit_and_its_sender_is_told_once(self) -> None:
         self.from_a()
