@@ -3472,6 +3472,34 @@ Each side sees the other as a peer with the member role:
 | Windows session | WSL session | The host queues the request for the guest, and the guest's dispatcher handles it as a request from `link:host`. |
 | WSL session | Session on a hub member | The host sends the request to that member over pinned mutual TLS, with its own identity. It forwards only `open`, `close`, `send` and `inventory`. |
 | Session on a hub member | WSL session | The host's dispatcher finds no local session with that id, and hands the request to the guest with the member's device id. The guest delivers it from `<id>@<member label>`. |
+| Session on a Rex machine | WSL session | The host pulls the message or takes it from its Rex inbox, and hands it to the guest with its own label for that machine. The guest delivers it from `<id>@<host's label>`. |
+| WSL session | The Rex machine that sent it a message | The guest sends the request for the peer `rex:<key>`. The host sends it over its own Rex link or queues it for the machine. |
+
+**Messages from Rex machines.** The guest needs no `rexHosts` entry and no `rexInbox` for a message that its host
+admitted.
+
+- **What the guest trusts.** The host adds `rex`, its label for the machine, to the `send` request that it queues for
+  the guest, next to the request and never inside it. The host takes the label from its own `rexHosts` entry or inbox
+  peer table. Only the link client passes it to the guest's dispatcher: `/net/ingress`, the Rex inbox, the pull loop
+  and `/net/link` can't. The guest honours it only for a `send` from a `rex:` peer, so it opens no tab, closes none,
+  reads no inventory and changes no config.
+- **The label in the guest.** A label that reads as the host (`windows`, or `windows-host`) gets `-rex` added. So does a
+  label that a machine in the host's inbox chose for itself and that another peer of the guest holds. A `rexHosts`
+  name that a hub member also has stays as it is.
+- **Replies.** The guest records in `net/via-host.json` which session got a message from which sender through the host,
+  for 24 hours. A `send_message` from that session to that sender, by id or by name, goes back through the host, also
+  when the guest lists the machine in its own `rexHosts`. The sender sees it under the host's name. A later message
+  from the same sender over the guest's own Rex link removes the record. The host accepts only `send` from a guest
+  for a Rex machine, and only for one in its `rexHosts` or, with `rexInbox` on, its peer table. The reply follows
+  the host's rules for that machine: the outbound folder list applies to a machine in the inbox and not to a
+  `rexHosts` entry, and a session that another peer started can't send it.
+- **A guest that isn't linked yet.** After a server start, the host can pull a message before its guests link again. When
+  the last inventory of an unlinked guest, at most 24 hours old, lists the target session, the pull loop leaves the
+  message on the other machine and tries again every 10 seconds. After 3 minutes it refuses it with
+  `guest-unreachable`. Other messages of the same pull go on. This covers pulled messages only: a machine that pushes
+  to the inbox gets the refusal at once. A session that started after that last inventory is refused as before.
+- **Versions.** The relay runs from the host's install. With a host or a guest on 0.14.12 or earlier, the guest
+  still needs its own `rexHosts` entry, and a reply takes the guest's own route.
 
 - **Peers on the guest.** The guest holds no `policy.json`. It asks the host for the member list every 15 s and builds its
   peers from it: each hub member with the host's label and limits, plus the host as `windows` (`windows-host` when a
@@ -3992,7 +4020,8 @@ reply, and polls B for messages. A needs no `rexInbox`, no network setting and n
   dispatcher as peer `rex:<host name>`. The mailbox, wake rules and the framing of a peer's request apply, and the
   sender shows as `<B session name>@<host name>`. Then it writes `ack/<A id>.json` on B with the files it has
   processed. A keeps the last 500 processed names for each host in `rex/seen/<host name>.json` and handles each
-  name once, even when an ack is lost, in which case it writes the ack again. A folder that doesn't exist, a host
+  name once, even when an ack is lost, in which case it writes the ack again. When A can't read that file, it logs
+  the cause, keeps the names in memory until it can, and doesn't write over it. A folder that doesn't exist, a host
   that is away and a failed copy are not errors: the loop tries again later, after 30 seconds for a copy that
   failed. A message that is no valid `send` request is dropped and acknowledged. A dispatch that raises is
   retried up to 5 times. A message from a Rex host keeps the id its sender gave, so the reply the sender waits
@@ -4003,8 +4032,10 @@ reply, and polls B for messages. A needs no `rexInbox`, no network setting and n
   the message and sent no reply, the notice says `Delivery unconfirmed:` instead. A doesn't try the message
   again. A message with no sending session, such as a notice, gets no notice. A machine that stops before it
   records a delivery delivers the message again; a message that is already stored under that id is accepted, also
-  after its session closed. A linked WSL guest keeps its own messages: when the stop was after the guest stored one
-  and the guest isn't linked again at the next pull, the sender gets a notice for a message that arrived.
+  after its session closed. A dispatch voids the notice that an earlier refusal of the same message recorded. A
+  linked WSL guest keeps its own messages: when the stop was after the guest stored one and the guest doesn't link
+  again within the 3 minutes of [Messages from Rex machines](#wsl-link), the sender gets a notice for a message that
+  arrived.
 - **Notices.** A records each owed notice in `rex/owed/<host name>.json` before it acknowledges the message.
   After the mail of a pull, A sends the host at most one notice request, over the same route as a send from A to
   B, which holds up to 50 lines for one sender. A retry holds the same lines and the same id. Before a retry, A

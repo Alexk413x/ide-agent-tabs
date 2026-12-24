@@ -15,7 +15,7 @@ from ..clock import now_ms as current_ms
 from ..files import read_text_if_exists, remove_file, write_atomically
 from ..jev.settings import CONFIG_FILE
 from ..messaging.db import MailError
-from ..profiles import resolve_settings
+from ..profiles import resolve_settings, rex_host_name
 from . import link, rexlink, wire
 from .link_host import member_grant
 from .policy import PeerGrant, PolicyError
@@ -188,6 +188,20 @@ def queue_for_rex_peer(home: str, label: str, request: Mapping[str, Any], now_ms
     name = rexlink.message_name(now_ms(), str(request.get("id")))
     write_atomically(os.path.join(folder, name), rexlink.encode_message(request))
     return wire.ok_reply(str(request["id"]), {"id": request["id"]})
+
+
+def send_for_guest(home: str, peer: str, body: Mapping[str, Any], request_id: str) -> dict[str, Any]:
+    from .outbound import OutboundError
+
+    grant = rex_grant_for(home, peer)
+    if grant is None:
+        raise OutboundError("the Windows host does not reach that machine through Rex")
+    if not rexlink.is_pulled_host(peer):
+        return queue_send(home, grant, "send", body)
+    from .rex_transport import configured_hosts, transport_for
+
+    host = next(h for h in configured_hosts(home) if rex_host_name(h) == rexlink.peer_key(peer))
+    return transport_for(home).request(host, "send", dict(body), request_id=request_id)
 
 
 def queue_send(home: str, peer: PeerGrant, op: str, body: Mapping[str, Any], now_ms: Callable[[], int] = current_ms) -> dict[str, Any]:

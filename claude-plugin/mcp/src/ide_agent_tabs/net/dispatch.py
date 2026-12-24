@@ -18,10 +18,10 @@ from ..liveness import pid_alive
 from ..messaging.db import MailError
 from ..messaging.sessions import Presence, is_session_id, live_session
 from ..messaging.store import MESSAGE_ID, MailboxFullError, holds_remote_message, send_message
-from . import link, rex_inbox, wire
+from . import host_route, link, rex_inbox, wire, wsl
 from .audit import ADMITTED, REFUSED, Audit, AuditError, AuditRecord
 from .hubsync import HubRefusal, HubSync
-from .link_host import LinkError, LinkUnanswered, guest_peer_id, is_link_peer
+from .link_host import HOST_PEER, LinkError, LinkUnanswered, guest_peer_id, is_link_peer, member_grant
 from .outbound import is_inside, live_presences, shell_safe_folder
 from .policy import (
     FolderGrant,
@@ -34,7 +34,7 @@ from .policy import (
     model_ok,
 )
 from .remote_launch import RemoteLaunchError, claude_help_text, plan_remote_open
-from .rexlink import is_pulled_host, is_rex_peer
+from .rexlink import MAX_NAME_CHARS, QUEUE_KEPT_MS, SENDER_NAME, is_pulled_host, is_rex_peer
 from .store import COMPLETED, ConflictError, NetStore, NetStoreError, Reservation, db_path
 from .transport import network_enabled
 
@@ -82,6 +82,7 @@ class _Trace:
     outcome: str = "completed"
     admitted: bool = False
     effect: bool = False
+    through_host: bool = False
 
 
 def _sender_labels(grant: PeerGrant, body: wire.OpenBody | wire.SendBody) -> tuple[str, str | None]:
@@ -178,7 +179,8 @@ class NetDispatcher:
         self._refused_opens: dict[str, deque[int]] = {}
         self._hub_sync = hub_sync
 
-    def handle(self, peer: str, request: object) -> dict[str, Any]:
+    # through_host is the Windows host's label for a Rex machine whose message it admitted. Only the WSL link client passes it.
+    def handle(self, peer: str, request: object, through_host: str | None = None) -> dict[str, Any]:
         trace = _Trace(peer if isinstance(peer, str) else "", raw_request_id(request))  # pyright: ignore[reportUnnecessaryIsInstance]
         reply_id = fallback_request_id(request)
         try:
@@ -190,7 +192,7 @@ class NetDispatcher:
         reason = "ok"
         why: str | None = None
         try:
-            reply = wire.ok_reply(reply_id, self._process(trace, request))
+            reply = wire.ok_reply(reply_id, self._process(trace, request, through_host))
         except _Refusal as r:
             reason, trace.outcome, why = r.reason, r.outcome, r.why
             reply = wire.refused_reply(reply_id, r.reason)
@@ -253,12 +255,14 @@ class NetDispatcher:
         store.close()
         return self._open_store()
 
-    def _process(self, trace: _Trace, request: object) -> dict[str, Any]:
+    def _process(self, trace: _Trace, request: object, through_host: str | None) -> dict[str, Any]:
         config = link.load_config(self.home)
         if not network_enabled(config) and not is_rex_peer(trace.peer):
             raise _Refusal("network-off")
+        forwarded = self._forwarded_label(trace.peer, request, through_host)
+        trace.through_host = forwarded is not None
         try:
-            policy = self._policy(trace.peer)
+            policy = self._policy(trace.peer) if forwarded is None else Policy(peers=(member_grant(trace.peer, forwarded),))
         except PolicyError:
             raise _Refusal("policy-invalid") from None
         trace.generation = policy.generation
@@ -287,6 +291,50 @@ class NetDispatcher:
     def _policy(self, peer: str) -> Policy:
         rex = rex_inbox.rex_grant_for(self.home, peer)
         return link.effective_policy(self.home) if rex is None else Policy(peers=(rex,))
+
+    def _forwarded_label(self, peer: str, request: object, through_host: str | None) -> str | None:
+        # The trust a guest places in its host covers delivering one message, never another operation.
+        if through_host is None or not is_rex_peer(peer) or not isinstance(request, dict) or request.get("op") != "send":  # pyright: ignore[reportUnknownMemberType]
+            return None
+        if SENDER_NAME.fullmatch(through_host) is None or not link.is_guest(self.home):
+            return None
+        # A machine that pushes to the host chooses its own name, so here it reads as no other peer. A name from the
+        # host's rexHosts is the user's choice, and a hub member with that name is the same machine.
+        chosen = not is_pulled_host(peer)
+        peers = link.effective_policy(self.home).peers
+        taken = {wsl.HOST_LABEL, *(p.label for p in peers if chosen or p.device_id == HOST_PEER)}
+        found, number = through_host, 1
+        while found in taken:
+            suffix = "-rex" if number == 1 else f"-rex-{number}"
+            found, number = through_host[: MAX_NAME_CHARS - len(suffix)].rstrip("-") + suffix, number + 1
+        return found
+
+    def _note_route(self, trace: _Trace, label: str, to: str, body: wire.SendBody, presence: Presence | None) -> None:
+        if body.from_id is None or not is_rex_peer(trace.peer) or not link.is_guest(self.home):
+            return
+        try:
+            if trace.through_host:
+                generation = None if presence is None else session_generation(presence)
+                host_route.remember(self.home, to, generation or "", label, trace.peer, body.from_id, body.from_name or "", self._now_ms())
+            else:
+                host_route.forget(self.home, to, label, body.from_id, self._now_ms())
+        except OSError as e:
+            self._log(f"net: recording how to reply failed: {type(e).__name__}")
+
+    def _guest_away(self, store: NetStore, session: str) -> bool:
+        config = link.load_config(self.home)
+        if link.is_guest(self.home) or not network_enabled(config) or not config.wsl_link:
+            return False
+        listing: list[str] = []
+        for peer in store.inventory_peers(guest_peer_id("")):
+            cached = store.inventory(peer)
+            if cached is not None and self._now_ms() - cached[2] <= QUEUE_KEPT_MS and any(s.id == session for s in cached[0]):
+                listing.append(peer)
+        if not listing:
+            return False
+        hub = link.hub_for(self.home)
+        linked = set() if hub is None else {guest_peer_id(label) for label in hub.connected()}
+        return any(peer not in linked for peer in listing)
 
     def _guests(self, trace: _Trace, grant: PeerGrant) -> list[str]:
         if not grant.member or is_link_peer(trace.peer) or link.hub_for(self.home) is None:
@@ -706,6 +754,9 @@ class NetDispatcher:
         if not allowed:
             raise _Refusal("target-not-granted")
         if presence is None and not owned:
+            # Before the guests are asked and the rate is counted: the pull loop sends a held message again.
+            if is_pulled_host(peer) and self._guest_away(store, body.to):
+                raise _Refusal("guest-away")
             if not self._guests(trace, grant):
                 raise _Refusal("no-session")
             if not self._rate_allows(peer, grant.messages_per_minute):
@@ -721,6 +772,7 @@ class NetDispatcher:
             raise _Refusal("rate-limit")
         trace.admitted = True
         trace.effect = True
+        self._note_route(trace, grant.label, body.to, body, presence)
         reply = {"id": self._deliver(sender, body.to, body.text, body.reply_to, "delivery-failed", sender_name, sender != legacy, kept)}
         self._remember(peer, request_id, digest, reply)
         return reply

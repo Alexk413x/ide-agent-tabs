@@ -16,7 +16,7 @@ from ..messaging.db import MailError
 from ..messaging.sessions import SESSION_ID, SESSIONS_DIR, Presence, live_session, read_presence
 from ..messaging.store import MAX_TEXT_CHARS, check_message_id, log_native
 from ..profiles import rex_host_name
-from . import link, rex_inbox, rexlink, wire
+from . import host_route, link, rex_inbox, rexlink, wire
 from .link_host import is_link_peer
 from .origin import REMOTE_ORIGIN_REFUSAL, REMOTE_REPLY_REFUSAL, Caller, OriginChecker
 from .policy import ALIAS, DEFAULT_PORT, NetworkConfig, PeerGrant, PolicyError, load_network_config
@@ -207,10 +207,52 @@ class Outbound:
         self._take_slot(caller.session)
         return self._sender(caller.session)
 
+    def _host_route(self, caller: Caller, named: str, label: str) -> host_route.HostRoute | None:
+        if not link.is_guest(self.home):
+            return None
+        from .dispatch import session_generation
+
+        presence = read_presence(self.home, caller.session)
+        generation = None if presence is None else session_generation(presence)
+        found = host_route.find(self.home, caller.session, generation or "", label, named, self._now())
+        if len(found) > 1:
+            raise OutboundError(f"{len(found)} sessions on {label} are named {named}; use the id from the message")
+        return found[0] if found else None
+
+    def _send_through_host(
+        self, caller: Caller, route: host_route.HostRoute, label: str, text: str, reply_to: str | None
+    ) -> dict[str, Any]:
+        from .client import NetClientError
+
+        pulled = rexlink.is_pulled_host(route.peer)
+        if pulled:
+            self.require_local_origin(caller)
+        elif self._origin.is_remote(caller):
+            if self._origin.opener(caller) != route.peer:
+                raise OutboundError(REMOTE_REPLY_REFUSAL)
+        elif not any(is_inside(caller.path, folder) for folder in link.load_config(self.home).outbound_folders):
+            raise OutboundError(FOLDER_REFUSAL)
+        self._take_slot(caller.session)
+        sender = self._sender(caller.session)
+        body: dict[str, Any] = {"to": route.remote, "text": text, "from": sender}
+        if reply_to is not None:
+            body["replyTo"] = reply_to
+        try:
+            reply = (self._request or link.send_request)(self.home, route.peer, "send", body, timeout=SEND_TIMEOUT_S, port=DEFAULT_PORT)
+        except NetClientError as e:
+            raise OutboundError(str(e)) from e
+        if reply.get("ok") is not True:
+            raise OutboundError(refusal_text(label, reply, body))
+        message_id = _field(reply, "id", wire.MESSAGE_ID)
+        delivery = "remote" if pulled else "queued"
+        return self._sent(caller, sender, route.peer, route.remote, label, text, message_id, delivery)
+
     def names_peer(self, to: object) -> bool:
         target = parse_remote_name(to)
         if target is None:
             return False
+        if link.is_guest(self.home) and host_route.has_label(self.home, target[1], self._now()):
+            return True
         try:
             return any(peer.label == target[1] for peer in link.effective_policy(self.home).peers)
         except PolicyError:
@@ -291,6 +333,9 @@ class Outbound:
 
     def send(self, caller: Caller, given: Mapping[str, Any]) -> dict[str, Any]:
         named, label, text, reply_to = self._send_fields(given)
+        route = self._host_route(caller, named, label)
+        if route is not None:
+            return self._send_through_host(caller, route, label, text, reply_to)
         peer = self._rex_send_peer(caller, label) or self._admit_send(caller, label)
         remote = self._remote_id(peer, named)
         self._take_slot(caller.session)
@@ -366,6 +411,9 @@ class Outbound:
         from .client import NetClientError
 
         named, name, text, reply_to = self._send_fields(given)
+        route = self._host_route(caller, named, name)
+        if route is not None:
+            return self._send_through_host(caller, route, name, text, reply_to)
         host = self._rex_host(name)
         self.require_local_origin(caller)
         link = self._rex()

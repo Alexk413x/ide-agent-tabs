@@ -159,8 +159,8 @@ class Engine:
 
         outbound_for(self.home).server_port = port
 
-    def net_ingress(self, peer: str, request: object) -> dict[str, Any]:
-        return self.net_dispatcher().handle(peer, request)
+    def net_ingress(self, peer: str, request: object, through_host: str | None = None) -> dict[str, Any]:
+        return self.net_dispatcher().handle(peer, request, through_host)
 
     def net_link(self, payload: object, identity: Identity | None = None) -> dict[str, Any]:
         from ..net import link
