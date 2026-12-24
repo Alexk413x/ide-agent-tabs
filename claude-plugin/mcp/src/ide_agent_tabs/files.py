@@ -76,7 +76,14 @@ def write_atomically(path: str, content: str | bytes) -> None:
 
 
 def read_bytes(path: str) -> bytes:
-    with os.fdopen(open_shared_read(path), "rb") as f:
+    fd = open_shared_read(path)
+    try:
+        f = os.fdopen(fd, "rb")
+    except OSError:
+        # fdopen leaves the descriptor open when it refuses one, such as a directory's.
+        os.close(fd)
+        raise
+    with f:
         return f.read()
 
 
