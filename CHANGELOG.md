@@ -3,6 +3,15 @@
 Each entry names the Claude Code plugin version (`claude-plugin/.claude-plugin/plugin.json`) and the
 bundled IDE versions when they change. Tags are `ide-agent-tabs--v<version>`.
 
+## 0.14.16
+
+Plugin and MCP server 0.14.16. The IDE packages stay at VS Code 0.1.41 and JetBrains 0.4.23.
+
+### Fixed
+
+- A WSL guest keeps its link to the Windows host after the terminal that started its server closes. The server kept
+  that terminal's interop socket, so it could not start any Windows program afterward.
+
 ## 0.14.15
 
 Plugin and MCP server 0.14.15. The IDE packages stay at VS Code 0.1.41 and JetBrains 0.4.23.

@@ -91,6 +91,36 @@ class IsWslTest(unittest.TestCase):
             self.assertFalse(wsl.interop_enabled())
 
 
+class KeepInteropTest(unittest.TestCase):
+    def _kept(self, env: dict[str, str], exists: bool = True, platform: str = "linux") -> dict[str, str]:
+        lasting = os.path.join(temp_home(self), "1_interop")
+        if exists:
+            with open(lasting, "w", encoding="utf-8"):
+                pass
+        wsl.keep_interop(env, lasting, platform)
+        return {name: "lasting" if value == lasting else value for name, value in env.items()}
+
+    def test_the_lasting_socket_is_the_one_wsl_keeps_for_the_distribution(self) -> None:
+        env = {"WSL_DISTRO_NAME": "Ubuntu"}
+        with mock.patch.object(wsl.os.path, "exists", return_value=True):
+            wsl.keep_interop(env, platform="linux")
+        self.assertEqual(env["WSL_INTEROP"], "/run/WSL/1_interop")
+
+    def test_a_shell_socket_gives_way_to_the_lasting_one(self) -> None:
+        env = {"WSL_DISTRO_NAME": "Ubuntu", "WSL_INTEROP": "/run/WSL/123_interop"}
+        self.assertEqual(self._kept(env)["WSL_INTEROP"], "lasting")
+
+    def test_a_process_without_a_socket_gets_the_lasting_one(self) -> None:
+        self.assertEqual(self._kept({"WSL_DISTRO_NAME": "Ubuntu"})["WSL_INTEROP"], "lasting")
+
+    def test_a_distribution_without_the_lasting_socket_keeps_the_inherited_one(self) -> None:
+        env = {"WSL_DISTRO_NAME": "Ubuntu", "WSL_INTEROP": "/run/WSL/123_interop"}
+        self.assertEqual(self._kept(env, exists=False)["WSL_INTEROP"], "/run/WSL/123_interop")
+
+    def test_a_machine_outside_wsl_is_left_alone(self) -> None:
+        self.assertEqual(self._kept({"WSL_DISTRO_NAME": "Ubuntu"}, platform="darwin"), {"WSL_DISTRO_NAME": "Ubuntu"})
+
+
 class GuestLabelTest(unittest.TestCase):
     def test_labels_are_lowercase_and_safe(self) -> None:
         cases = {
