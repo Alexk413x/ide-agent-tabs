@@ -49,6 +49,7 @@ from .listener import (
     Options,
     append_log,
     installed_build,
+    interpreter_of,
     is_older,
     live_listener,
     log_file,
@@ -176,19 +177,6 @@ def _start_blocker(home: str) -> str | None:
     return Listener(home, Options()).start_blocker()
 
 
-# The Windows firewall rule admits one interpreter, so a restarted listener keeps the running one's.
-def _interpreter_of(pid: int) -> str | None:
-    if sys.platform != "win32":
-        return sys.executable
-    from ..winapi import process_image
-
-    image = process_image(pid)
-    # A leftover pid can belong to another program by now.
-    if image is None or os.path.basename(image).lower() not in ("python.exe", "pythonw.exe"):
-        return None
-    return image if os.path.isfile(image) else None
-
-
 def _server_launcher() -> str:
     return str(Path(__file__).resolve().parents[3] / "launch" / SERVER_LAUNCHER)
 
@@ -274,7 +262,7 @@ class Services:
     # Longer than a listener's own start limits: 120 s for Tailscale and two 15 s PowerShell calls.
     upgrade_start_wait_s: float = 180.0
     start_blocker: Callable[[str], str | None] = _start_blocker
-    interpreter_of: Callable[[int], str | None] = _interpreter_of
+    interpreter_of: Callable[[int], str | None] = interpreter_of
     spawn_with: Callable[[str, int, str], subprocess.Popen[bytes] | None] = _spawn_with
     cwd: Callable[[], str] = os.getcwd
     new_hub_id: Callable[[], str] = lambda: os.urandom(16).hex()
@@ -892,7 +880,11 @@ def _cmd_start(svc: Services, args: Sequence[str]) -> int:
 
 def _cmd_upgrade(svc: Services, args: Sequence[str]) -> int:
     make_parser("lan upgrade").parse_args(args)
-    require_tls()
+    # Unattended, so the reason goes to the log instead of a discarded stderr.
+    problem = tls.runtime_problem()
+    if problem is not None:
+        svc.record("lan-upgrade", ok=0, kept=problem)
+        return 1
     from ..sync import try_lock
 
     # Not file_lock: it takes over a lock after 10 s, and an upgrade holds this one for minutes.

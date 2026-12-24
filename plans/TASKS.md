@@ -17,6 +17,7 @@
 
 ## Done
 
+- 2026-12-24 07:35, branch `fix/upgrade-python`: the listener upgrade runs under the listener's own interpreter. On a Mac the session hook runs Apple's Python 3.9 without TLS 1.3, so the upgrade of 0.14.13 did nothing and logged nothing there. Evidence: the new tests; on that Mac the hook's Python reports no TLS 1.3 and the listener runs 3.13.
 - 2026-12-24 07:50, branch `fix/test-fd`: the bridge test's fake server waits for a closed connection on any descriptor. Evidence: with 1100 descriptors held, the cancel test failed with `select()` and the 228 shared-server tests pass without it.
 - 2026-12-24 07:10, branch `fix/fd-limit`: the shared server notices a dropped request on any descriptor. `select()` refuses a descriptor of 1024 or higher, and the watcher then stopped seeing every drop. Evidence: `DropWatchTest` fails with `select()` and passes without it; the full test run had reached the limit and failed `test_a_dropped_request_cancels_its_tool_call`.
 - 2026-12-24 04:45, branch `fix/listener-upgrade`: a session start runs `net lan upgrade`, which replaces a network listener of an older version and keeps it when a replacement couldn't start. Before, the listener kept the old code until the next logon or `net` command. Evidence: `test_start_hook` and `UpgradeTest` fail when the guarded step is removed; on a Windows machine the start checks pass read-only against a running 0.14.10 listener. Two review rounds found more paths that left no listener; each has a test now. Ships with the next version.
