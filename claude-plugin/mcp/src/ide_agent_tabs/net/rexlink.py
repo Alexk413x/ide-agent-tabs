@@ -22,6 +22,7 @@ MAX_NAME_CHARS = 32
 FALLBACK_NAME = "rex-peer"
 SERVICE_OPS = ("open", "close", "send", "inventory")
 
+QUEUE_KEPT_MS = 24 * 3_600_000
 SENDER_ID = re.compile(r"[0-9a-f]{32}")
 SENDER_NAME = re.compile(r"[a-z0-9-]{1,32}")
 REQUEST_FILE = re.compile(rf"(?P<id>{wire.REQUEST_ID.pattern})\.json")
@@ -76,6 +77,11 @@ def peer_id(key: str) -> str:
 
 def is_rex_peer(peer: str) -> bool:
     return peer.startswith(PEER_PREFIX) and len(peer) > len(PEER_PREFIX)
+
+
+def is_pulled_host(peer: str) -> bool:
+    # A host that pushes to the inbox is named by a 32-digit id; one that this machine pulls from, by its name.
+    return is_rex_peer(peer) and SENDER_ID.fullmatch(peer_key(peer)) is None
 
 
 def peer_key(peer: str) -> str:

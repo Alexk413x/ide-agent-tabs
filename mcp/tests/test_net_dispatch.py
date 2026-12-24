@@ -11,11 +11,12 @@ from unittest import mock
 
 from ide_agent_tabs.ide_client import ide_caller
 from ide_agent_tabs.messaging.db import MailError
-from ide_agent_tabs.messaging.sessions import update_presence
-from ide_agent_tabs.messaging.store import MAX_SENT_PER_MINUTE, mail_to, stored_for
+from ide_agent_tabs.messaging.sessions import presence_path, update_presence
+from ide_agent_tabs.messaging.store import MAX_SENT_PER_MINUTE, MAX_UNREAD, mail_to, send_message, stored_for
 from ide_agent_tabs.net import dispatch, policy, wire
 from ide_agent_tabs.net.audit import LISTINGS_FILE, audit_path
 from ide_agent_tabs.net.dispatch import NetDispatcher, folder_problem, session_generation
+from ide_agent_tabs.net.link_host import LinkError, LinkUnanswered
 from ide_agent_tabs.net.origin import Caller, OriginChecker
 from ide_agent_tabs.net.outbound import FOLDER_NOT_ALLOWED, PEER_REFUSED, Outbound, OutboundError
 from ide_agent_tabs.net.policy import FolderGrant, PeerGrant, Policy
@@ -795,6 +796,62 @@ class SendTest(DispatchCase):
         self.assertTrue(reply["ok"], self.last_audit())
         self.assertEqual(reply["body"], {"id": request_id})
         self.assertEqual([m["id"] for m in mail_to(self.home, "local-1")], [request_id])
+
+    def test_a_rex_message_sent_again_after_a_restart_is_accepted_when_its_session_has_closed(self) -> None:
+        rex_peer = "rex:office-pc"
+        rex_grant = self.peer_grant(device_id=rex_peer, label="rexhost", member=True)
+        write_presence(self.home, "local-1")
+        request = self.send_request("local-1", "hi", request_id="m-0123456789abcdef")
+        with mock.patch.object(
+            dispatch.rex_inbox, "rex_grant_for", side_effect=lambda _home, peer: rex_grant if peer == rex_peer else None
+        ):
+            self.assertTrue(self.handle(request, peer=rex_peer)["ok"], self.last_audit())
+            os.remove(presence_path(self.home, "local-1"))
+            self.dispatcher = self.make_dispatcher()
+            again = self.handle(request, peer=rex_peer)
+            other = self.handle(self.send_request("local-1", "not the same", request_id="m-0123456789abcdef"), peer=rex_peer)
+        self.assertEqual(again.get("body"), {"id": "m-0123456789abcdef"}, self.last_audit())
+        self.assertFalse(other["ok"])
+        self.assertEqual(len(mail_to(self.home, "local-1")), 1)
+
+    def send_to_a_guest(self, outcome: object, peer: str = "rex:office-pc") -> dict[str, Any]:
+        grant = self.peer_grant(device_id=peer, label="rexhost", member=True)
+        hub = mock.Mock()
+        hub.call_guest.side_effect = [outcome]
+        with (
+            mock.patch.object(dispatch.rex_inbox, "rex_grant_for", side_effect=lambda _home, p: grant if p == peer else None),
+            mock.patch.object(dispatch.link, "hub_for", return_value=hub),
+            mock.patch.object(self.dispatcher, "_guests", return_value=["guest-a"]),
+            mock.patch.object(self.dispatcher, "_guest_inventory", return_value=([], [])),
+        ):
+            return self.handle(self.send_request("local-1", "hi", request_id="m-0000000000000009"), peer=peer)
+
+    def test_a_refusal_of_a_pulled_message_says_why(self) -> None:
+        unanswered = self.send_to_a_guest(LinkUnanswered("silent"))
+        never_taken = self.send_to_a_guest(LinkError("not linked"))
+        full = self.send_to_a_guest({"ok": False, "why": "delivery-failed"})
+        absent = self.send_to_a_guest({"ok": False, "why": "no-session"})
+        self.assertEqual(
+            [r.get("why") for r in (unanswered, never_taken, full, absent)],
+            ["guest-unanswered", "guest-unreachable", "delivery-failed", "no-session"],
+        )
+
+    def test_a_full_mailbox_is_named_as_the_reason_here_and_in_a_guest(self) -> None:
+        write_presence(self.home, "local-1")
+        for n in range(MAX_UNREAD):
+            send_message(self.home, {"from": {"id": f"s{n}", "agent": "x", "path": ""}, "to": "local-1", "text": str(n)})
+        peer = "rex:office-pc"
+        grant = self.peer_grant(device_id=peer, label="rexhost", member=True)
+        with mock.patch.object(dispatch.rex_inbox, "rex_grant_for", side_effect=lambda _home, p: grant if p == peer else None):
+            here = self.handle(self.send_request("local-1", "hi", request_id="m-0000000000000008"), peer=peer)
+        self.assertEqual((here["why"], self.last_audit()["reason"]), ("mailbox-full", "delivery-failed"))
+        guest = self.send_to_a_guest({"ok": False, "why": here["why"]})
+        self.assertEqual(guest["why"], "mailbox-full")
+
+    def test_a_refusal_that_goes_back_over_the_wire_carries_no_extra_key(self) -> None:
+        for peer in ("rex:" + "0123456789abcdef" * 2, PEER):
+            reply = self.send_to_a_guest(LinkUnanswered("silent"), peer=peer)
+            self.assertEqual(sorted(reply), ["ok", "re", "refused"], peer)
 
     def test_a_rex_message_forwarded_to_a_guest_is_stored_under_the_id_its_sender_gave(self) -> None:
         rex_peer = "rex:" + "0123456789abcdef" * 2
