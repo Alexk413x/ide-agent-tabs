@@ -72,6 +72,7 @@ REBIND_WAIT_S = 120.0
 REBIND_RETRY_S = 5.0
 TAILSCALE_WAIT_S = 120.0
 MIGRATION_TICK_S = 30.0
+SERVER_CHECK_S = 60.0
 _PROFILE_SCRIPT = (
     "$ErrorActionPreference = 'Stop';"
     "$i = (Get-NetIPAddress -IPAddress $env:AGENT_TABS_BIND).InterfaceIndex;"
@@ -337,7 +338,7 @@ class IngressForwarder:
                 return None
             self._last_start = now
         ensured = ensure_server(
-            server_command(self._launcher, self._port, self._home, self._python),
+            server_command(self._launcher, self._port, self._python),
             self._port,
             self._home,
             PACKAGE_VERSION,
@@ -351,7 +352,7 @@ class IngressForwarder:
     # A server started before this listener, on a Python without TLS 1.3, is never older, so nothing else replaces it.
     def replace_without_tls(self) -> None:
         found = probe(self._port)
-        if found.health is None or found.health.get("netTls") is not False:
+        if found.health is None or found.health.get("netTls") is not False or not os.path.isfile(self._python):
             return
         stopped = stop_server(self._home, self._port)
         if not stopped["stopped"]:
@@ -595,6 +596,8 @@ class Listener:
         self._trust: TrustCache | None = None
         self._watch: NetworkWatch | None = None
         self._forwarder: IngressForwarder | None = None
+        self._server_check: threading.Thread | None = None
+        self._server_checked = 0.0
         self._live = NetworkConfig()
         self._gate = GateState(False, None, "the network has not been checked yet")
         self._network_id: str | None = None
@@ -796,7 +799,7 @@ class Listener:
         self._write_info()
         with contextlib.suppress(OSError):
             write_atomically(str(_python_record(self._home)), sys.executable + "\n")
-        threading.Thread(target=self._replace_server_without_tls, daemon=True).start()
+        self._check_server_tls()
         self.log(f"listening on {bind} port {port} (pid {os.getpid()})")
         if self._options.ready is not None:
             self._options.ready(port)
@@ -823,9 +826,12 @@ class Listener:
             self.log("stopped")
         return 0
 
-    def _replace_server_without_tls(self) -> None:
-        if isinstance(self._forwarder, IngressForwarder):
-            self._forwarder.replace_without_tls()
+    def _check_server_tls(self) -> None:
+        self._server_checked = time.monotonic()
+        forwarder = self._forwarder
+        if isinstance(forwarder, IngressForwarder) and (self._server_check is None or not self._server_check.is_alive()):
+            self._server_check = threading.Thread(target=forwarder.replace_without_tls, daemon=True)
+            self._server_check.start()
 
     def _write_info(self) -> None:
         build = self._options.build or installed_build()
@@ -859,6 +865,8 @@ class Listener:
                     remove_file(str(stop_file(self._home)))
                 self._halt("stop requested")
                 return
+            if time.monotonic() - self._server_checked >= SERVER_CHECK_S:
+                self._check_server_tls()
             reason = self._watch.tick()
             lost = self._watch.lost
             if reason is not None and not lost:

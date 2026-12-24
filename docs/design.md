@@ -3721,9 +3721,10 @@ LAN mode stays the minimal option for one home or office network, with nothing e
   fixed private working folder and a receiver-built environment.
 - The local server makes the connections to other machines, so it needs TLS 1.3 too. A session hook or
   helper whose Python lacks it, as Apple's does, starts the server with the running listener's
-  interpreter, or else the one the last listener recorded in `net/listener-python`. With neither, it uses
-  its own, and only local use works. A server without TLS 1.3 reports `netTls: false` on `/health`, and a
-  listener that starts beside it stops it and starts one under its own interpreter.
+  interpreter, or else the one the last listener recorded in `net/listener-python`. With neither, or when
+  that one exits, it uses its own, and only local use works. A server without TLS 1.3 reports
+  `netTls: false` on `/health`. The listener checks for that when it starts and every 60 seconds, stops
+  such a server and starts one under its own interpreter.
 - The task invokes `net lan start`, which rechecks current policy and the D5 startup checks; it never
   invokes `on` or rewrites policy. `net off` first commits `off` under D12, then stops the listener and
   removes the task. A racing or leftover task refuses to listen while the choice is `off`; a failed

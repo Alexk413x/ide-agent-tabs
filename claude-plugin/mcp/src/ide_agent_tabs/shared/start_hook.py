@@ -67,7 +67,7 @@ def run(
         return None
     if event != "SessionStart":
         return None
-    ensured = ensure_server(server_command(launcher, port, home), port, home, version, env=env)
+    ensured = ensure_server(server_command(launcher, port), port, home, version, env=env)
     _sync_login_launcher(home)
     _restart_older_listener(home, port, env, launcher, version, spawn)
     return None if ensured.problem is None else f"Agent Tabs: {ensured.problem}."

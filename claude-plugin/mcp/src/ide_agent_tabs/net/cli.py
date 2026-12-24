@@ -193,7 +193,7 @@ def _server_health(home: str, port: int) -> dict[str, Any] | None:
 def _replace_server(home: str, port: int, launcher: str, version: str) -> str | None:
     if not os.path.isfile(launcher):
         return f"the server launcher {launcher} is missing"
-    ensured = ensure_server(server_command(launcher, port, home), port, home, version, SERVER_REPLACE_WAIT_MS)
+    ensured = ensure_server(server_command(launcher, port), port, home, version, SERVER_REPLACE_WAIT_MS)
     if ensured.problem is not None:
         return ensured.problem
     running = str((ensured.health or {}).get("version"))

@@ -193,7 +193,8 @@ class FrontTest(unittest.TestCase):
         self.assertNotIn("build", request(self.port, "/health", "GET").json)
 
     def test_health_reports_a_python_without_tls_13(self) -> None:
-        self.assertNotIn("netTls", request(self.port, "/health", "GET").json)
+        with mock.patch.object(tls, "runtime_problem", return_value=None):
+            self.assertNotIn("netTls", request(self.port, "/health", "GET").json)
         with mock.patch.object(tls, "runtime_problem", return_value="no TLS 1.3"):
             self.assertIs(request(self.port, "/health", "GET").json["netTls"], False)
 
