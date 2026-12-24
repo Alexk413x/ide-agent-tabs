@@ -4333,7 +4333,7 @@ trust each other (see Hubs and the member role).
   connector step. Machines reach each other over the existing pinned mutual TLS on their `100.x` addresses.
   Nothing between machines travels over Funnel.
 - A connector host is a hub member that also runs `agent-tabs connector serve` and its own Funnel. It
-  starts with one, the always-on desktop (Marbles-PC). Any member can become one later with
+  starts with one, the always-on desktop (Office-PC). Any member can become one later with
   `connector enable` and its own Funnel, and every connector host reaches the same machines, so each host can
   message every machine the machine list allows.
 - Funnel gives each machine its own name, `https://<machine>.<tailnet>.ts.net`, so each connector host is
