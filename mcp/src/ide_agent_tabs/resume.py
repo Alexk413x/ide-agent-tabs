@@ -15,6 +15,7 @@ CACHE_MS = 5 * 60_000
 LONG_CACHE_MS = 60 * 60_000
 MAX_CHEAP_TOKENS = 50_000
 CHEAP_NOTE = "likely cached: about 10% of normal input cost"
+CONFIRM_WINDOW_MS = 10 * 60 * 1000
 _MIN_ID_PREFIX = 4
 _NOT_ALNUM = re.compile(r"[^A-Za-z0-9]")
 
@@ -131,12 +132,14 @@ class ResumeDeps(NamedTuple):
     open_tab: Callable[[dict[str, Any]], dict[str, Any]]
     live_host: Callable[[str | None, str | None], str | None]
     live: Callable[[], Sequence[Mapping[str, Any]]]
+    session_id: Callable[[], str]
     now: Callable[[], int] = now_ms
 
 
 class Resumes:
     def __init__(self, deps: ResumeDeps) -> None:
         self.deps = deps
+        self._asked: dict[tuple[str, str], int] = {}
 
     def _closed(self) -> list[ClosedSession]:
         records = read_closed(self.deps.home, self.deps.now())
@@ -206,6 +209,9 @@ class Resumes:
         wanted = given.get("model")
         model = wanted if wanted is not None else recorded
         check = cost_check(r, age_ms, wanted)
+        key = (self.deps.session_id(), r["id"])
+        asked = self._asked.get(key)
+        confirmed = given.get("confirm") is True and asked is not None and now - asked <= CONFIRM_WINDOW_MS
         facts = {
             "id": r["id"],
             "agent": r["agent"],
@@ -215,7 +221,9 @@ class Resumes:
             "age": ago(age_ms),
             "endedAt": r["endedAt"],
         }
-        if not check.cheap and given.get("confirm") is not True:
+        if not check.cheap and not confirmed:
+            self._asked = {k: at for k, at in self._asked.items() if now - at <= CONFIRM_WINDOW_MS}
+            self._asked[key] = now
             tokens = r.get("tokens")
             only_size = check.within_cache and len(check.reasons) == 1 and tokens is not None and tokens > MAX_CHEAP_TOKENS
             cached = " The prompt cache may still hold part of it, but not reliably." if only_size else ""
@@ -247,6 +255,7 @@ class Resumes:
         if given.get("focus") is not None:
             request["focus"] = given["focus"]
         opened = self.deps.open_tab(request)
+        self._asked.pop(key, None)
         result: dict[str, Any] = {
             "resumed": True,
             **facts,
@@ -257,7 +266,9 @@ class Resumes:
         if model is not None:
             result["model"] = model
         result["cost"] = (
-            CHEAP_NOTE if check.cheap else f"the user confirmed: the full history, {size_text(r['tokens'])}, is re-read at full input price"
+            CHEAP_NOTE
+            if check.cheap
+            else f"the full history, {size_text(r['tokens'])}, is re-read at full input price; this session asked and then confirmed"
         )
         if opened.get("note") is not None:
             result["note"] = opened["note"]

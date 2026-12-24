@@ -16,7 +16,7 @@ from typing import Any, Callable, Protocol
 from ..liveness import pid_alive
 from ..messaging.db import MailError
 from ..messaging.sessions import Presence, is_session_id, live_session
-from ..messaging.store import send_message
+from ..messaging.store import MESSAGE_ID, send_message
 from . import link, rex_inbox, wire
 from .audit import ADMITTED, REFUSED, Audit, AuditError, AuditRecord
 from .hubsync import HubRefusal, HubSync
@@ -561,6 +561,7 @@ class NetDispatcher:
         reason: str,
         sender_name: str | None = None,
         one_session: bool = True,
+        message_id: str | None = None,
     ) -> str:
         party: dict[str, Any] = {"id": sender, "agent": "remote", "path": ""}
         if sender_name is not None:
@@ -571,7 +572,7 @@ class NetDispatcher:
         try:
             # A sender that stands for many sessions (an older peer's label, or the notice sender) skips the mailbox's
             # per-sender limit, which would throttle every session behind it; the grant's per-peer rate still applies.
-            return str(send_message(self.home, out, limit_sender=one_session)["id"])
+            return str(send_message(self.home, out, limit_sender=one_session, message_id=message_id)["id"])
         except (MailError, OSError) as e:
             self._log(f"net: delivering a message failed: {type(e).__name__}")
             raise _Refusal(reason, "failed") from None
@@ -680,7 +681,9 @@ class NetDispatcher:
             raise _Refusal("rate-limit")
         trace.admitted = True
         trace.effect = True
-        reply = {"id": self._deliver(sender, body.to, body.text, body.reply_to, "delivery-failed", sender_name, sender != legacy)}
+        # A Rex sender names its message id in the request and waits for that id, so the stored message keeps it.
+        kept = request_id if is_rex_peer(peer) and MESSAGE_ID.fullmatch(request_id) is not None else None
+        reply = {"id": self._deliver(sender, body.to, body.text, body.reply_to, "delivery-failed", sender_name, sender != legacy, kept)}
         self._remember(peer, request_id, digest, reply)
         return reply
 

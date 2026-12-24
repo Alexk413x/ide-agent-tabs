@@ -136,16 +136,34 @@ def _count(db: Db, text: str, *args: object) -> int:
 
 
 def _insert_checked(
-    db: Db, out: Message, message_id: str, digest: str, now: int, delivery: str | None, limit_sender: bool = True
+    db: Db,
+    out: Message,
+    message_id: str,
+    digest: str,
+    now: int,
+    delivery: str | None,
+    limit_sender: bool = True,
+    given: bool = False,
 ) -> Message:
     sender = out["from"]
-    dup = db.one(
-        "SELECT id FROM messages WHERE route = 'agent-tabs' AND from_id = ? AND to_id = ? AND digest = ? AND sent_ms > ? "
-        "ORDER BY seq DESC LIMIT 1",
-        _bind(sender["id"]),
-        _bind(out["to"]),
-        digest,
-        now - DEDUPE_MS,
+    if given:
+        held = db.one("SELECT from_id, digest FROM messages WHERE route = 'agent-tabs' AND id = ?", _bind(message_id))
+        if held is not None:
+            if held["from_id"] == sender["id"] and held["digest"] == digest:
+                return {"id": message_id, "duplicate": True}
+            raise MailError(f"message id {message_id} is already used by a different message")
+    # A kept id is matched by id above; a repeated text must not hand back an earlier id, or the sender's reply never matches.
+    dup = (
+        None
+        if given
+        else db.one(
+            "SELECT id FROM messages WHERE route = 'agent-tabs' AND from_id = ? AND to_id = ? AND digest = ? AND sent_ms > ? "
+            "ORDER BY seq DESC LIMIT 1",
+            _bind(sender["id"]),
+            _bind(out["to"]),
+            digest,
+            now - DEDUPE_MS,
+        )
     )
     if dup is not None:
         return {"id": str(dup["id"]), "duplicate": True}
@@ -196,24 +214,27 @@ def send_message(
     now: float | None = None,
     delivery: str | None = None,
     limit_sender: bool = True,
+    message_id: str | None = None,
 ) -> Message:
     if utf16_len(out["text"]) > MAX_TEXT_CHARS:
         raise MailError(f"text exceeds {MAX_TEXT_CHARS} characters")
     if not is_session_id(out["to"]):
         raise MailError(f"not a session id: {out['to']}")
+    if message_id is not None and MESSAGE_ID.fullmatch(message_id) is None:
+        raise MailError(f"not a message id: {message_id}")
     at = _now(now)
     digest = send_digest(out["to"], out["text"], out.get("replyTo"))
     attempt = 0
     while True:
-        message_id = new_message_id()
+        chosen = message_id if message_id is not None else new_message_id()
         try:
             sent = tx(
                 home,
-                lambda db, message_id=message_id: _insert_checked(db, out, message_id, digest, at, delivery, limit_sender),
+                lambda db, chosen=chosen: _insert_checked(db, out, chosen, digest, at, delivery, limit_sender, message_id is not None),
                 label="send",
             )
         except sqlite3.Error as e:
-            if is_constraint(e) and attempt == 0:
+            if is_constraint(e) and attempt == 0 and message_id is None:
                 attempt += 1
                 continue
             if is_full(e):
@@ -263,15 +284,13 @@ def _unread_rows(db: Db, session_id: str, flt: dict[str, str] | None) -> list[sq
 def _pick(rows: Sequence[sqlite3.Row], count: float, chars: float) -> tuple[list[sqlite3.Row], int]:
     picked: list[sqlite3.Row] = []
     size = 0
-    remaining = 0
-    for row in rows:
+    for index, row in enumerate(rows):
         length = utf16_len(str(row["text"]))
         if len(picked) >= count or (picked and size + length > chars):
-            remaining += 1
-            continue
+            return picked, len(rows) - index
         size += length
         picked.append(row)
-    return picked, remaining
+    return picked, 0
 
 
 def _claim_rows(db: Db, session_id: str, flt: dict[str, str] | None, count: float, chars: float, at: int, prefix: str) -> Message:

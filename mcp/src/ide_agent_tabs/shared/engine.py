@@ -69,6 +69,7 @@ class _Session:
                 open_tab=lambda given: service.open_tab(given),
                 live_host=service.live_host,
                 live=messaging.live,
+                session_id=lambda: messaging.id,
             )
         )
         deps = ToolDeps(service, jev, messaging, handoffs, resumes, SessionNet(outbound_for(home), messaging.caller))
