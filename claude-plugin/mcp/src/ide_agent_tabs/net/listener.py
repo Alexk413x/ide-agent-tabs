@@ -188,6 +188,14 @@ def interpreter_of(pid: int) -> str | None:
     return image if os.path.isabs(image) and os.path.isfile(image) else None
 
 
+def _has_tls(python: str) -> bool:
+    try:
+        done = run(python, ["-I", "-S", "-c", "import ssl, sys; sys.exit(not ssl.HAS_TLSv1_3)"], timeout=10)
+    except (OSError, TimeoutError):
+        return False
+    return done.code == 0
+
+
 def _python_record(home: str) -> Path:
     return ingress.net_dir(home) / "listener-python"
 
@@ -352,7 +360,8 @@ class IngressForwarder:
     # A server started before this listener, on a Python without TLS 1.3, is never older, so nothing else replaces it.
     def replace_without_tls(self) -> None:
         found = probe(self._port)
-        if found.health is None or found.health.get("netTls") is not False or not os.path.isfile(self._python):
+        # This listener runs on TLS 1.3, but the Python at its path can have been broken or replaced since it started.
+        if found.health is None or found.health.get("netTls") is not False or not _has_tls(self._python):
             return
         stopped = stop_server(self._home, self._port)
         if not stopped["stopped"]:
