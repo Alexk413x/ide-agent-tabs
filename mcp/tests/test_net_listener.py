@@ -431,19 +431,17 @@ class IngressForwarderTest(unittest.TestCase):
                 self.assertEqual((stop.called, start.called), (replaced, replaced))
 
     def test_a_listener_whose_python_no_longer_gives_tls_13_leaves_the_server_running(self) -> None:
-        forwarder = IngressForwarder(self.home, 1, self.logs.append, python=os.path.join(self.home, "removed", "python3"))
         broken = listener.run(sys.executable, ["-c", "raise SystemExit(1)"])
-        for name, patch in (("removed", None), ("fails", mock.patch.object(listener, "run", return_value=broken))):
+        for name, python in (("removed", os.path.join(self.home, "removed", "python3")), ("fails", sys.executable)):
+            forwarder = IngressForwarder(self.home, 1, self.logs.append, python=python)
+            runs = listener.run if name == "removed" else mock.Mock(return_value=broken)
             with (
                 self.subTest(name=name),
+                mock.patch.object(listener, "run", runs),
                 mock.patch.object(listener, "probe", return_value=mock.Mock(health={"netTls": False})),
                 mock.patch.object(listener, "stop_server") as stop,
             ):
-                if patch is None:
-                    forwarder.replace_without_tls()
-                else:
-                    with patch:
-                        forwarder.replace_without_tls()
+                forwarder.replace_without_tls()
                 stop.assert_not_called()
 
     def test_a_server_that_does_not_stop_is_left_running_and_logged(self) -> None:
