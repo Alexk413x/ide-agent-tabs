@@ -13,9 +13,11 @@
 - Listener starts that run at once can each report a result: a loser says "did not start" while the winner is still writing its file. Done when two concurrent `net lan start` runs report one outcome.
 - A `rexHosts` label that reads as `windows` shows in a guest as `windows-rex`, a name an inbox machine can choose for itself. `forwarded_label` reserves only the plain names. Done when a test with `rexHosts: ["Windows"]` and an inbox machine named `windows-rex` shows two labels.
 - The network listener's TLS handshake and pairing still call `select()`, which refuses a descriptor of 1024 or higher. Done when a test runs a handshake on a descriptor above 1024.
+- The full Python test run holds about 1000 descriptors at its peak, so a new `select()` call or a new leak fails unrelated tests. Done when the run's peak stays under 500.
 
 ## Done
 
+- 2026-12-24 07:50, branch `fix/test-fd`: the bridge test's fake server waits for a closed connection on any descriptor. Evidence: with 1100 descriptors held, the cancel test failed with `select()` and the 228 shared-server tests pass without it.
 - 2026-12-24 07:10, branch `fix/fd-limit`: the shared server notices a dropped request on any descriptor. `select()` refuses a descriptor of 1024 or higher, and the watcher then stopped seeing every drop. Evidence: `DropWatchTest` fails with `select()` and passes without it; the full test run had reached the limit and failed `test_a_dropped_request_cancels_its_tool_call`.
 - 2026-12-24 04:45, branch `fix/listener-upgrade`: a session start runs `net lan upgrade`, which replaces a network listener of an older version and keeps it when a replacement couldn't start. Before, the listener kept the old code until the next logon or `net` command. Evidence: `test_start_hook` and `UpgradeTest` fail when the guarded step is removed; on a Windows machine the start checks pass read-only against a running 0.14.10 listener. Two review rounds found more paths that left no listener; each has a test now. Ships with the next version.
 - 2026-12-24 04:25, branch `docs/names`: tests and the design doc use placeholder machine names. Evidence: `git grep` for the machine names finds nothing outside the built archives.
