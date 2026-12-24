@@ -941,16 +941,21 @@ class UpgradeTest(CliTestCase):
     @unittest.skipIf(sys.platform == "win32", "reads another process's command line")
     def test_off_windows_a_replacement_uses_the_interpreter_the_listener_runs(self) -> None:
         def child(*command: str) -> int:
-            process = subprocess.Popen(list(command))
-            self.addCleanup(process.wait)
+            process = subprocess.Popen(list(command), stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+            self.addCleanup(process.communicate)
             self.addCleanup(process.kill)
+            assert process.stdin is not None and process.stdout is not None
+            process.stdin.write(b"up\n")
+            process.stdin.flush()
+            # Linux shows an empty command line for a moment after the exec; an answer means that moment is over.
+            process.stdout.readline()
             return process.pid
 
-        python = child(sys.executable, "-I", "-S", "-c", "import time; time.sleep(30)")
+        python = child(sys.executable, "-I", "-S", "-c", "print(input(), flush=True); input()")
         for read in (listener.interpreter_of, listener._program_from_ps):  # pyright: ignore[reportPrivateUsage]
             with self.subTest(read=read.__name__):
                 self.assertEqual(os.path.realpath(read(python) or ""), os.path.realpath(sys.executable))
-        self.assertIsNone(listener.interpreter_of(child("sleep", "30")))
+        self.assertIsNone(listener.interpreter_of(child("cat")))
         mine = os.stat(self.a).st_uid
         with mock.patch.object(listener.os, "getuid", return_value=mine + 1):
             self.assertIsNone(listener.interpreter_of(python))

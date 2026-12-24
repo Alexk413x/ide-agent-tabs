@@ -17,6 +17,7 @@
 
 ## Done
 
+- 2026-12-24 08:25, branch `fix/test-race`: the interpreter test waits for its child process to answer. Evidence: CI run 51609891568 failed on `ubuntu-latest, 3.13`; Linux showed an empty command line right after the start in 27 of 3000 tries.
 - 2026-12-24 07:40, live round from a Mac to a session in a WSL guest on 0.14.13, without the guest listing the Mac. Evidence: `m-af38fc877b410843` drew a card in the guest under the Mac's host label; the reply `m-3965d620e8d15983` showed on the Mac under `<guest id>@<Windows host label>`. The message stayed queued until the Windows host contacted the Mac, as `docs/design.md` says for an idle host.
 - 2026-12-24 07:15, release 0.14.13 (7e19892). Evidence: CI run 51596602860 passed on attempt 2 (GitHub assigned no runner to `python (macos-latest, 3.13)` in attempt 1); release run 51603085177. A Windows session start replaced the 0.14.10 listener with 0.14.13.
 - 2026-12-24 07:35, branch `fix/upgrade-python`: the listener upgrade runs under the listener's own interpreter. On a Mac the session hook runs Apple's Python 3.9 without TLS 1.3, so the upgrade of 0.14.13 did nothing and logged nothing there. Evidence: the new tests; on that Mac the hook's Python reports no TLS 1.3 and the listener runs 3.13.
