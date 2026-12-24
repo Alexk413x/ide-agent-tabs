@@ -10,9 +10,11 @@ import time
 import unittest
 from collections.abc import Mapping, Sequence
 from typing import Any
+from unittest import mock
 
 from ide_agent_tabs.clock import now_iso
 from ide_agent_tabs.messaging.sessions import read_presence, update_presence
+from ide_agent_tabs.net import tls
 from ide_agent_tabs.shared import ancestry
 from ide_agent_tabs.shared.ancestry import Lookup, ProcessInfo
 from ide_agent_tabs.shared.front import DropWatch
@@ -189,6 +191,11 @@ class FrontTest(unittest.TestCase):
         health = request(server.port, "/health", "GET").json
         self.assertEqual((health["version"], health["build"]), (installed.version, installed.id))
         self.assertNotIn("build", request(self.port, "/health", "GET").json)
+
+    def test_health_reports_a_python_without_tls_13(self) -> None:
+        self.assertNotIn("netTls", request(self.port, "/health", "GET").json)
+        with mock.patch.object(tls, "runtime_problem", return_value="no TLS 1.3"):
+            self.assertIs(request(self.port, "/health", "GET").json["netTls"], False)
 
     def test_discovery_and_tool_listing_answer_from_the_catalog_and_older_protocols_are_refused(self) -> None:
         client = McpHttp(self.port, self.server.token)

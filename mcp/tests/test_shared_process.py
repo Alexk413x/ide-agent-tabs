@@ -56,7 +56,9 @@ class StartedServerTest(unittest.TestCase):
         home = temp_home(self, "iat-srv-")
         port = free_port()
         stop_after(self, home, port)
-        ensured = ensure_server(server_command(LAUNCHER, port), port, home, "0", START_WAIT_MS, {**os.environ, "IDE_AGENT_TABS_HOME": home})
+        ensured = ensure_server(
+            server_command(LAUNCHER, port, home), port, home, "0", START_WAIT_MS, {**os.environ, "IDE_AGENT_TABS_HOME": home}
+        )
         return home, port, ensured
 
     def test_the_first_caller_starts_the_server_and_gets_its_token_and_later_callers_reuse_it(self) -> None:
@@ -65,7 +67,7 @@ class StartedServerTest(unittest.TestCase):
         self.assertTrue(ensured.started)
         self.assertRegex(ensured.token or "", r"^[0-9a-f]{64}$")
         self.assertEqual(ensured.token, read_token(home))
-        again = ensure_server(server_command(LAUNCHER, port), port, home, "0")
+        again = ensure_server(server_command(LAUNCHER, port, home), port, home, "0")
         self.assertFalse(again.started)
         self.assertEqual(again.health["pid"], ensured.health["pid"])  # type: ignore[index]
         self.assertEqual(McpHttp(port, ensured.token).rpc("server/discover").status, 200)
@@ -137,7 +139,7 @@ class StartedServerTest(unittest.TestCase):
         home, port, ensured = self.started()
         env = {**os.environ, "IDE_AGENT_TABS_HOME": home}
         second = subprocess.run(
-            server_command(LAUNCHER, port), env=env, capture_output=True, timeout=60, check=False, stdin=subprocess.DEVNULL
+            server_command(LAUNCHER, port, home), env=env, capture_output=True, timeout=60, check=False, stdin=subprocess.DEVNULL
         )
         self.assertEqual(second.returncode, 0)
         self.assertEqual(probe(port).health["pid"], ensured.health["pid"])  # type: ignore[index]
@@ -162,7 +164,7 @@ class OtherProgramTest(unittest.TestCase):
         self.addCleanup(other.server_close)
         self.addCleanup(other.shutdown)
         port = other.server_address[1]
-        ensured = ensure_server(server_command(LAUNCHER, port), port, home, "0", 500)
+        ensured = ensure_server(server_command(LAUNCHER, port, home), port, home, "0", 500)
         self.assertIsNone(ensured.token)
         self.assertIn("another program; set the Agent Tabs server_port option", ensured.problem or "")
         headers = helper_headers(

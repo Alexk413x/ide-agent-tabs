@@ -46,7 +46,9 @@ class HostServer:
         launcher = _server_launcher()
         if os.path.isfile(launcher):
             # As the headers helper does, this replaces a server older than this install and starts one when none runs.
-            return ensure_server(server_command(launcher, self.port), self.port, self.home, PACKAGE_VERSION, SERVER_WAIT_MS).token
+            return ensure_server(
+                server_command(launcher, self.port, self.home), self.port, self.home, PACKAGE_VERSION, SERVER_WAIT_MS
+            ).token
         found = probe(self.port)
         return verified_token(self.home, self.port, found)
 

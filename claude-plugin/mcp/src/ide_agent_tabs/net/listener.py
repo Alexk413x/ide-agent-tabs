@@ -21,7 +21,7 @@ from ..home import agent_tabs_home
 from ..jsjson import parse, stringify
 from ..liveness import pid_alive
 from ..processes import child_flags, run
-from ..shared.client import ensure_server, probe, server_command, verified_state
+from ..shared.client import ensure_server, probe, server_command, stop_server, verified_state
 from ..shared.client import request as http_request
 from ..shared.state import DEFAULT_PORT as SERVER_DEFAULT_PORT
 from ..shared.state import PORT_OPTION_ENV, SERVER_LAUNCHER, parse_port
@@ -187,6 +187,24 @@ def interpreter_of(pid: int) -> str | None:
     return image if os.path.isabs(image) and os.path.isfile(image) else None
 
 
+def _python_record(home: str) -> Path:
+    return ingress.net_dir(home) / "listener-python"
+
+
+# listener.json goes when a listener stops, so an upgrade leaves a moment with only the record to go by.
+def tls_python(home: str) -> str | None:
+    info = live_listener(home)
+    running = None if info is None else interpreter_of(info.pid)
+    if running is not None:
+        return running
+    try:
+        path = (read_text_if_exists(str(_python_record(home))) or "").strip()
+    except (OSError, ValueError):
+        return None
+    named = os.path.basename(path).lower().startswith("python")
+    return path if named and os.path.isabs(path) and os.path.isfile(path) else None
+
+
 def _runs_as_this_user(pid: int) -> bool:
     if sys.platform == "win32":
         return False
@@ -319,12 +337,27 @@ class IngressForwarder:
                 return None
             self._last_start = now
         ensured = ensure_server(
-            server_command(self._launcher, self._port, self._python), self._port, self._home, PACKAGE_VERSION, SERVER_START_WAIT_MS
+            server_command(self._launcher, self._port, self._home, self._python),
+            self._port,
+            self._home,
+            PACKAGE_VERSION,
+            SERVER_START_WAIT_MS,
         )
         if ensured.problem is not None or ensured.health is None:
             self._log(f"the local server did not start: {ensured.problem}")
             return None
         return ensured.health
+
+    # A server started before this listener, on a Python without TLS 1.3, is never older, so nothing else replaces it.
+    def replace_without_tls(self) -> None:
+        found = probe(self._port)
+        if found.health is None or found.health.get("netTls") is not False:
+            return
+        stopped = stop_server(self._home, self._port)
+        if not stopped["stopped"]:
+            self._log(f"the local server has no TLS 1.3 and did not stop: {stopped.get('problem')}")
+            return
+        self._start()
 
     @staticmethod
     def _older(health: dict[str, Any]) -> bool:
@@ -761,6 +794,9 @@ class Listener:
         with contextlib.suppress(OSError):
             remove_file(str(stop_file(self._home)))
         self._write_info()
+        with contextlib.suppress(OSError):
+            write_atomically(str(_python_record(self._home)), sys.executable + "\n")
+        threading.Thread(target=self._replace_server_without_tls, daemon=True).start()
         self.log(f"listening on {bind} port {port} (pid {os.getpid()})")
         if self._options.ready is not None:
             self._options.ready(port)
@@ -786,6 +822,10 @@ class Listener:
                     remove_file(str(listener_file(self._home)))
             self.log("stopped")
         return 0
+
+    def _replace_server_without_tls(self) -> None:
+        if isinstance(self._forwarder, IngressForwarder):
+            self._forwarder.replace_without_tls()
 
     def _write_info(self) -> None:
         build = self._options.build or installed_build()

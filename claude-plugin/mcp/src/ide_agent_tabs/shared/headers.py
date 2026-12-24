@@ -85,7 +85,7 @@ def helper_headers(
     finder = threading.Thread(target=lookup, daemon=True)
     finder.start()
     try:
-        ensured = ensure_server(server_command(launcher or launcher_path(plugin_root), port), port, home, version, wait_ms, env)
+        ensured = ensure_server(server_command(launcher or launcher_path(plugin_root), port, home), port, home, version, wait_ms, env)
     except Exception:  # noqa: BLE001 - the helper always prints headers; a missing token is reported by the server's 403
         ensured = None
     finder.join(lookup_timeout_s)

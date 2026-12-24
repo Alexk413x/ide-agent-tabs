@@ -741,7 +741,7 @@ def main(argv: Sequence[str], stdin: BinaryIO, stdout: BinaryIO) -> int:
 
     def renew() -> str | None:
         transport.forget()
-        ensured = ensure_server(server_command(launcher, port), port, home, PACKAGE_VERSION, HELPER_START_WAIT_MS, env)
+        ensured = ensure_server(server_command(launcher, port, home), port, home, PACKAGE_VERSION, HELPER_START_WAIT_MS, env)
         if ensured.problem is not None:
             _log(ensured.problem)
         return ensured.token

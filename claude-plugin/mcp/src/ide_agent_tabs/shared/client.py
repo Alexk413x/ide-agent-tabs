@@ -249,8 +249,20 @@ def verified_token(home: str, port: int, found: Probe) -> str | None:
     return None if verified_state(home, port, found) is None else read_token(home)
 
 
-def server_command(launcher: str, port: int, python: str | None = None) -> list[str]:
-    return [python or sys.executable, "-I", "-S", launcher, "--port", str(port)]
+# The server connects to other machines, so a starter whose Python lacks TLS 1.3, as Apple's does, hands it to the
+# listener's.
+def server_python(home: str) -> str:
+    from ..net import tls
+
+    if tls.runtime_problem() is None:
+        return sys.executable
+    from ..net.listener import tls_python
+
+    return tls_python(home) or sys.executable
+
+
+def server_command(launcher: str, port: int, home: str, python: str | None = None) -> list[str]:
+    return [python or server_python(home), "-I", "-S", launcher, "--port", str(port)]
 
 
 def start_server(command: Sequence[str], home: str, env: Mapping[str, str] | None = None) -> int | None:

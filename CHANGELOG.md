@@ -3,6 +3,16 @@
 Each entry names the Claude Code plugin version (`claude-plugin/.claude-plugin/plugin.json`) and the
 bundled IDE versions when they change. Tags are `ide-agent-tabs--v<version>`.
 
+## 0.14.15
+
+Plugin and MCP server 0.14.15. The IDE packages stay at VS Code 0.1.41 and JetBrains 0.4.23.
+
+### Fixed
+
+- A Mac reaches other machines when Apple's Python starts the shared server. That Python has no TLS 1.3, so every
+  connection to another machine failed and its sessions showed as offline. The server starts under the network
+  listener's interpreter, and a starting listener replaces a server that has no TLS 1.3.
+
 ## 0.14.14
 
 Plugin and MCP server 0.14.14. The IDE packages stay at VS Code 0.1.41 and JetBrains 0.4.23.
