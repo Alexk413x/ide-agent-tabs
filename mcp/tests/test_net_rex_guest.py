@@ -5,6 +5,7 @@ import os
 import threading
 import unittest
 from collections.abc import Mapping
+from pathlib import Path
 from typing import Any
 from unittest import mock
 
@@ -255,8 +256,8 @@ class GuestDeliveryTest(RexGuestCase):
         peer = self.inbox_peer("windows")
         self.link_up()
         self.assertTrue(self.push(peer)["ok"])
-        self.assertEqual(self.guest_mail(), [("tab-b@windows-rex", "pushed")])
-        error, text = self.guest_sends("tab-b@windows-rex")
+        self.assertEqual(self.guest_mail(), [(f"tab-b@windows-{INBOX_ID[:4]}", "pushed")])
+        error, text = self.guest_sends(f"tab-b@windows-{INBOX_ID[:4]}")
         self.assertFalse(error, text)
         self.assertEqual([r["body"]["to"] for r in self.queued_for_inbox_peer()], ["tab-b"])
 
@@ -264,10 +265,11 @@ class GuestDeliveryTest(RexGuestCase):
 class GuestLabelTest(RexGuestCase):
     def test_a_machine_in_the_host_inbox_does_not_take_the_name_of_a_rex_host_of_the_guest(self) -> None:
         self.configure(self.guest, rexHosts=[REX_LABEL])
+        self.configure(self.host, rexHosts=[])
         peer = self.inbox_peer(REX_NAME)
         self.link_up()
         self.assertTrue(self.push(peer)["ok"])
-        self.assertEqual(self.guest_mail(), [("tab-b@office-pc-rex", "pushed")])
+        self.assertEqual(self.guest_mail(), [(f"tab-b@office-pc-{INBOX_ID[:6]}", "pushed")])
 
     def test_a_machine_in_the_host_inbox_does_not_take_the_name_of_a_peer_in_the_guest_inbox(self) -> None:
         self.configure(self.guest, rexInbox=True)
@@ -275,7 +277,22 @@ class GuestLabelTest(RexGuestCase):
         peer = self.inbox_peer("desk")
         self.link_up()
         self.assertTrue(self.push(peer)["ok"])
-        self.assertEqual(self.guest_mail(), [("tab-b@desk-rex", "pushed")])
+        self.assertEqual(self.guest_mail(), [(f"tab-b@desk-{INBOX_ID[:6]}", "pushed")])
+
+    def test_a_machine_in_the_host_inbox_does_not_take_the_replies_of_a_rex_host_only_the_host_lists(self) -> None:
+        peer = self.inbox_peer(REX_NAME)
+        self.link_up()
+        real = self.from_a()
+        self.pull()
+        self.assertTrue(self.push(peer)["ok"])
+        renamed = f"tab-b@{REX_NAME}-{INBOX_ID[:4]}"
+        self.assertEqual(self.guest_mail(), [(f"tab-b@{REX_NAME}", "hi"), (renamed, "pushed")])
+        error, text = self.guest_sends(f"tab-b@{REX_NAME}", reply_to=real)
+        self.assertFalse(error, text)
+        self.assertEqual((self.replies_at_a(), self.queued_for_inbox_peer()), ([(rexlink.own_id(self.host), "g1", "back")], []))
+        error, text = self.guest_sends(renamed)
+        self.assertFalse(error, text)
+        self.assertEqual(([r["body"]["to"] for r in self.queued_for_inbox_peer()], len(self.a_got)), (["tab-b"], 1))
 
 
 class GuestReplyTest(RexGuestCase):
@@ -488,6 +505,18 @@ class LateGuestTest(RexGuestCase):
         for _ in range(10):
             self.pull()
         self.assertEqual((len(self.guest_mail()), len(self.acked()), self.notices()), (1, 1, []))
+
+    def test_a_notice_owed_for_a_message_that_waits_behind_a_held_one_is_dropped(self) -> None:
+        self.from_a(text="one")
+        second = self.from_a(text="two")
+        folder = self.a.path("to", rexlink.own_id(self.host))
+        (name,) = [n for n in os.listdir(folder) if second in Path(folder, n).read_text(encoding="utf-8")]
+        self.host_loop._owe(REX_NAME, name, {"id": second, "body": {"to": "g1", "from": {"id": "tab-b"}}}, "no-session")  # pyright: ignore[reportPrivateUsage]
+        self.pull()
+        self.link_up()
+        for _ in range(10):
+            self.pull()
+        self.assertEqual(([text for _sender, text in self.guest_mail()], self.notices()), (["one", "two"], []))
 
 
 class HostRedeliveryTest(RexGuestCase):

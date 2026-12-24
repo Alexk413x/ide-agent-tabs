@@ -3483,10 +3483,11 @@ admitted.
   peer table. Only the link client passes it to the guest's dispatcher: `/net/ingress`, the Rex inbox, the pull loop
   and `/net/link` can't. The guest honours it only for a `send` from a `rex:` peer, so it opens no tab, closes none,
   reads no inventory and changes no config.
-- **The label in the guest.** A label that reads as the host (`windows`, or `windows-host`) gets `-rex` added. So does a
-  label that a machine in the host's inbox chose for itself and that the guest already uses: for a peer, for a name in
-  its own `rexHosts`, or for a machine in its own inbox. A name from the host's `rexHosts` that a hub member also has
-  stays as it is.
+- **The label in the guest.** A machine in the host's inbox chooses its own name, so the host and the guest add the
+  start of its sender id when the name is taken. The host does that for `windows` and for a name in its own
+  `rexHosts`, which the guest can't know. The guest does it for a name it already uses: for a peer, for a name in its
+  own `rexHosts`, or for a machine in its own inbox. A host's `rexHosts` name that reads as `windows` or
+  `windows-host` gets `-rex` added. A name from the host's `rexHosts` that a hub member also has stays as it is.
 - **Replies.** The guest records in `net/via-host.json` which session got a message from which sender through the host,
   for 24 hours. A `send_message` from that session to that sender, by id or by name, goes back through the host, also
   when the guest lists the machine in its own `rexHosts`. The sender sees it under the host's name. A later message

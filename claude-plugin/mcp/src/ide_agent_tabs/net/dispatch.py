@@ -35,7 +35,7 @@ from .policy import (
     model_ok,
 )
 from .remote_launch import RemoteLaunchError, claude_help_text, plan_remote_open
-from .rexlink import MAX_NAME_CHARS, QUEUE_KEPT_MS, SENDER_NAME, is_pulled_host, is_rex_peer
+from .rexlink import MAX_NAME_CHARS, QUEUE_KEPT_MS, SENDER_NAME, is_pulled_host, is_rex_peer, peer_key
 from .store import COMPLETED, ConflictError, NetStore, NetStoreError, Reservation, db_path
 from .transport import network_enabled
 
@@ -309,11 +309,16 @@ class NetDispatcher:
 
             taken.update(rex_host_name(host) for host in configured_hosts(self.home))
             taken.update(rex_inbox.known_peers(self.home).values())
-        found, number = through_host, 1
-        while found in taken:
-            suffix = "-rex" if number == 1 else f"-rex-{number}"
-            found, number = through_host[: MAX_NAME_CHARS - len(suffix)].rstrip("-") + suffix, number + 1
-        return found
+        if through_host not in taken:
+            return through_host
+        # Suffixed with the sender's own id, so two senders can't arrive at one label and share a reply route.
+        sender = peer_key(peer) if chosen else "rex"
+        for length in (6, 12, len(sender)):
+            suffix = f"-{sender[:length]}"
+            found = through_host[: MAX_NAME_CHARS - len(suffix)].rstrip("-") + suffix
+            if found not in taken:
+                return found
+        return None
 
     def _note_route(self, trace: _Trace, label: str, to: str, body: wire.SendBody, presence: Presence | None) -> None:
         if body.from_id is None or not is_rex_peer(trace.peer) or not link.is_guest(self.home):

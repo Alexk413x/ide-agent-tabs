@@ -480,6 +480,8 @@ class PullLoop:
         if (key, name) in self._unrecorded:
             # Not dispatched again: each dispatch of a refused message counts against the host's rate.
             return self._settle(key, name, *self._unrecorded[key, name])
+        # A refusal recorded before a stop is void while the message still waits to be dispatched again.
+        self._forget_notice(key, name)
         held = self._held.get((key, name))
         if held is not None and (held.to in waiting or self._now() < held.due):
             waiting.add(held.to)
@@ -495,8 +497,6 @@ class PullLoop:
         if to in waiting:
             self._held[key, name] = _Held(self._now() if held is None else held.first, self._now(), to)
             return False
-        # A refusal recorded before a stop is void once the message is dispatched again; a new refusal records it anew.
-        self._forget_notice(key, name)
         reply: object
         try:
             reply = self._dispatch(rexlink.peer_id(key), request)

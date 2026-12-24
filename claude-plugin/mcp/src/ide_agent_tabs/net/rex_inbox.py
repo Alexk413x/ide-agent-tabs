@@ -16,7 +16,7 @@ from ..files import read_text_if_exists, remove_file, write_atomically
 from ..jev.settings import CONFIG_FILE
 from ..messaging.db import MailError
 from ..profiles import resolve_settings, rex_host_name
-from . import link, rexlink, wire
+from . import link, rexlink, wire, wsl
 from .link_host import member_grant
 from .policy import PeerGrant, PolicyError
 from .private_files import PrivateFileError, check_private, ensure_private_dir
@@ -146,6 +146,20 @@ def assign_label(home: str, sender_id: str, name: str) -> str | None:
         write_atomically(_peers_path(home), json.dumps(table, sort_keys=True, separators=(",", ":")))
         _peers.pop(_peers_path(home), None)
         return label
+
+
+# An inbox machine chooses its own name, so the label a guest sees must not read as the host or as a machine from
+# the host's rexHosts, whose names the guest can't know.
+def forwarded_label(home: str, peer: str) -> str | None:
+    label = rex_peer_label(home, peer)
+    if label is None or rexlink.is_pulled_host(peer):
+        return label
+    from .rex_transport import configured_hosts
+
+    pulled = {wsl.HOST_LABEL, *(rex_host_name(host) for host in configured_hosts(home))}
+    if label not in pulled:
+        return label
+    return _free_label(label, rexlink.peer_key(peer), pulled | set(_load_peers(home).values()) | _network_labels(home))
 
 
 def rex_peer_label(home: str, peer: str) -> str | None:

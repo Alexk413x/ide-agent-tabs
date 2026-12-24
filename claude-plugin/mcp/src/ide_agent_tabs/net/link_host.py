@@ -345,9 +345,9 @@ class LinkHub:
     def _rex_label(self, peer: str, request: object) -> str | None:
         if not is_rex_peer(peer) or not isinstance(request, dict) or request.get("op") != "send":  # pyright: ignore[reportUnknownMemberType]
             return None
-        from .rex_inbox import rex_peer_label
+        from .rex_inbox import forwarded_label
 
-        return rex_peer_label(self.home, peer)
+        return forwarded_label(self.home, peer)
 
     def call_guest(self, label: str, peer: str, request: object, timeout_s: float = CALL_TIMEOUT_S) -> dict[str, Any]:
         now = self._clock()
