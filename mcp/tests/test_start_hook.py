@@ -44,7 +44,7 @@ class RestartOlderListenerTest(unittest.TestCase):
                 self.listener(version)
                 self.start()
                 [(command, env)] = self.spawned
-                self.assertEqual(command[-3:], ["net", "lan", "start"])
+                self.assertEqual(command[-3:], ["net", "lan", "upgrade"])
                 self.assertEqual(command[-4], os.path.join(os.path.dirname(LAUNCHER), "agent_tabs.py"))
                 self.assertEqual((env[HOME_ENV], env[PORT_OPTION_ENV]), (self.home, "47901"))
 

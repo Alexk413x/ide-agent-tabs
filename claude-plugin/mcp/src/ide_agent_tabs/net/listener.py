@@ -166,6 +166,10 @@ def live_listener(home: str) -> ListenerInfo | None:
     return info if info is not None and pid_alive(info.pid) else None
 
 
+def is_older(info: ListenerInfo, version: str) -> bool:
+    return info.version is None or compare_versions(info.version, version) < 0
+
+
 def request_stop(home: str) -> None:
     write_atomically(str(stop_file(home)), "stop\n")
 
@@ -624,6 +628,23 @@ class Listener:
         if text != self._rebind_note:
             self._rebind_note = text
             self.log(f"the bind address is gone and {text}")
+
+    # The checks of run() that can be made while another listener still holds the port.
+    def start_blocker(self) -> str | None:
+        config = self._config()
+        if not network_enabled(config) or config.bind is None:
+            return "network is not lan or no bind address is set"
+        self._mode = config.network
+        self._transport = self._build_transport(config)
+        if not self._is_present(config.bind):
+            return "the bind address is not assigned to a local interface"
+        if not self._bind_check()(config.bind):
+            return f"the bind address is not {self._bind_rule()}"
+        try:
+            load_identity(self._home)
+        except NetClientError as error:
+            return str(error)
+        return NetworkWatch(config.bind, self._network_check(), present=self._options.address_present).initial()
 
     def run(self) -> int:
         if self._options.migration is not None:

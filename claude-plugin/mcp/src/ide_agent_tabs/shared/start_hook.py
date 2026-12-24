@@ -8,7 +8,7 @@ from collections.abc import Callable, Mapping
 from ..home import HOME_ENV, agent_tabs_home
 from ..jsjson import parse
 from ..processes import read_stdin, spawn_detached, terminal_environment
-from ..version import PACKAGE_VERSION, compare_versions
+from ..version import PACKAGE_VERSION
 from .client import ensure_server, notify_end, server_command
 from .state import DEFAULT_PORT, PORT_OPTION_ENV, parse_port
 
@@ -30,11 +30,13 @@ def _sync_login_launcher(home: str) -> None:
         sync_launcher(home)
 
 
-def _restart_older_listener(home: str, port: int, env: Mapping[str, str], launcher: str, version: str, spawn: Callable[..., object]) -> None:
-    from ..net.listener import live_listener
+def _restart_older_listener(
+    home: str, port: int, env: Mapping[str, str], launcher: str, version: str, spawn: Callable[..., object]
+) -> None:
+    from ..net.listener import is_older, live_listener
 
     info = live_listener(home)
-    if info is None or (info.version is not None and compare_versions(info.version, version) >= 0):
+    if info is None or not is_older(info, version):
         return
     from ..net.rex_inbox import started_by_peer
 
@@ -43,7 +45,7 @@ def _restart_older_listener(home: str, port: int, env: Mapping[str, str], launch
     script = os.path.join(os.path.dirname(launcher), "agent_tabs.py")
     child = {**terminal_environment(env), HOME_ENV: home, PORT_OPTION_ENV: str(port)}
     with contextlib.suppress(OSError):
-        spawn([sys.executable, "-I", "-S", script, "net", "lan", "start"], child, os.path.expanduser("~"))
+        spawn([sys.executable, "-I", "-S", script, "net", "lan", "upgrade"], child, os.path.expanduser("~"))
 
 
 def run(
