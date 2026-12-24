@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 import unittest
 from collections.abc import Mapping, Sequence
 from unittest import mock
@@ -47,6 +48,16 @@ class RestartOlderListenerTest(unittest.TestCase):
                 self.assertEqual(command[-3:], ["net", "lan", "upgrade"])
                 self.assertEqual(command[-4], os.path.join(os.path.dirname(LAUNCHER), "agent_tabs.py"))
                 self.assertEqual((env[HOME_ENV], env[PORT_OPTION_ENV]), (self.home, "47901"))
+
+    def test_the_upgrade_runs_under_the_listeners_interpreter_when_it_is_known(self) -> None:
+        self.listener("1.0.0")
+        for found, used in (("/listener/python", "/listener/python"), (None, sys.executable)):
+            with self.subTest(found=found):
+                self.spawned.clear()
+                with mock.patch("ide_agent_tabs.net.listener.interpreter_of", return_value=found):
+                    self.start()
+                [(command, _env)] = self.spawned
+                self.assertEqual(command[0], used)
 
     def test_a_listener_of_this_version_or_newer_is_left_running(self) -> None:
         for version in ("2.0.0", "2.0.1"):

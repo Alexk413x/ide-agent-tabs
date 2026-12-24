@@ -33,7 +33,7 @@ def _sync_login_launcher(home: str) -> None:
 def _restart_older_listener(
     home: str, port: int, env: Mapping[str, str], launcher: str, version: str, spawn: Callable[..., object]
 ) -> None:
-    from ..net.listener import is_older, live_listener
+    from ..net.listener import interpreter_of, is_older, live_listener
 
     info = live_listener(home)
     if info is None or not is_older(info, version):
@@ -45,7 +45,7 @@ def _restart_older_listener(
     script = os.path.join(os.path.dirname(launcher), "agent_tabs.py")
     child = {**terminal_environment(env), HOME_ENV: home, PORT_OPTION_ENV: str(port)}
     with contextlib.suppress(OSError):
-        spawn([sys.executable, "-I", "-S", script, "net", "lan", "upgrade"], child, os.path.expanduser("~"))
+        spawn([interpreter_of(info.pid) or sys.executable, "-I", "-S", script, "net", "lan", "upgrade"], child, os.path.expanduser("~"))
 
 
 def run(

@@ -3713,7 +3713,8 @@ LAN mode stays the minimal option for one home or office network, with nothing e
   watching, so it keeps the old listener unless a replacement can be expected to start: the bind address,
   the network category, the identity and in Tailscale mode Tailscale itself pass the listener's own start
   checks, and on Windows the running listener's interpreter is known, because the firewall rule admits
-  that one. It reads the listener again before it stops it, and holds one lock for the whole run. It waits up to 45 seconds for
+  that one. The command runs under that interpreter, because the hook's own Python can lack TLS 1.3, as
+  Apple's does. Off Windows it takes the interpreter only from a process of the same user. It reads the listener again before it stops it, and holds one lock for the whole run. It waits up to 45 seconds for
   the old listener to stop, and withdraws the stop request if it doesn't. It waits up to 180 seconds for a
   replacement to listen, and tries one that exited twice more, the last time with its own interpreter. If all fail, it shows a notification. Registration verifies that the task definition, interpreter, launcher and their
   parent folders can't be changed by other unprivileged users, and refuses otherwise. The task uses a

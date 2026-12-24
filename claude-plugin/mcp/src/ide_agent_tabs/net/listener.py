@@ -20,7 +20,7 @@ from ..files import read_text_if_exists, remove_file, replace_retrying, write_at
 from ..home import agent_tabs_home
 from ..jsjson import parse, stringify
 from ..liveness import pid_alive
-from ..processes import child_flags
+from ..processes import child_flags, run
 from ..shared.client import ensure_server, probe, server_command, verified_state
 from ..shared.client import request as http_request
 from ..shared.state import DEFAULT_PORT as SERVER_DEFAULT_PORT
@@ -164,6 +164,59 @@ def read_listener(home: str) -> ListenerInfo | None:
 def live_listener(home: str) -> ListenerInfo | None:
     info = read_listener(home)
     return info if info is not None and pid_alive(info.pid) else None
+
+
+# An upgrade keeps the running listener's interpreter: the Windows firewall rule admits that one, and the session
+# hook's own Python can lack TLS 1.3, as Apple's does.
+def interpreter_of(pid: int) -> str | None:
+    if sys.platform == "win32":
+        from ..winapi import process_image
+
+        image = process_image(pid)
+        names = ("python.exe", "pythonw.exe")
+        if image is None or os.path.basename(image).lower() not in names:
+            return None
+    else:
+        # Any process can set its argv[0], so another user's could name a file for the session hook to run.
+        if not _runs_as_this_user(pid):
+            return None
+        image = _program_of(pid)
+        # A leftover pid can belong to another program by now.
+        if image is None or not os.path.basename(image).lower().startswith("python"):
+            return None
+    return image if os.path.isabs(image) and os.path.isfile(image) else None
+
+
+def _runs_as_this_user(pid: int) -> bool:
+    if sys.platform == "win32":
+        return False
+    try:
+        return os.stat(f"/proc/{pid}").st_uid == os.getuid()
+    except OSError:
+        pass
+    try:
+        done = run("ps", ["-o", "uid=", "-p", str(pid)], timeout=5)
+    except (OSError, TimeoutError):
+        return False
+    return done.stdout.strip() == str(os.getuid())
+
+
+# argv[0], not /proc/<pid>/exe, which would leave a venv for its base interpreter.
+def _program_of(pid: int) -> str | None:
+    try:
+        with open(f"/proc/{pid}/cmdline", "rb") as f:
+            return os.fsdecode(f.read().split(b"\0", 1)[0]) or None
+    except OSError:
+        return _program_from_ps(pid)
+
+
+def _program_from_ps(pid: int) -> str | None:
+    try:
+        done = run("ps", ["-o", "command=", "-p", str(pid)], timeout=5)
+    except (OSError, TimeoutError):
+        return None
+    # Every launch of the listener passes -I first, and the interpreter's path may hold spaces.
+    return done.stdout.strip().split(" -I ", 1)[0] or None
 
 
 def is_older(info: ListenerInfo, version: str) -> bool:

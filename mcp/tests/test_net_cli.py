@@ -16,7 +16,7 @@ from unittest import mock
 
 from ide_agent_tabs import cli as top_cli
 from ide_agent_tabs.files import file_lock
-from ide_agent_tabs.net import cli, confirm, notify, tls
+from ide_agent_tabs.net import cli, confirm, listener, notify, tls
 from ide_agent_tabs.net.cli import Services
 from ide_agent_tabs.net.client import peer_cert_path
 from ide_agent_tabs.net.firewall import FirewallError
@@ -935,8 +935,37 @@ class UpgradeTest(CliTestCase):
         for image, found in ((str(python), str(python)), (__file__, None), (None, None)):
             with self.subTest(image=image):
                 lookup = mock.patch("ide_agent_tabs.winapi.process_image", return_value=image)
-                with lookup, mock.patch.object(cli.sys, "platform", "win32"):
-                    self.assertEqual(cli._interpreter_of(1), found)
+                with lookup, mock.patch.object(listener.sys, "platform", "win32"):
+                    self.assertEqual(listener.interpreter_of(1), found)
+
+    @unittest.skipIf(sys.platform == "win32", "reads another process's command line")
+    def test_off_windows_a_replacement_uses_the_interpreter_the_listener_runs(self) -> None:
+        def child(*command: str) -> int:
+            process = subprocess.Popen(list(command))
+            self.addCleanup(process.wait)
+            self.addCleanup(process.kill)
+            return process.pid
+
+        python = child(sys.executable, "-I", "-S", "-c", "import time; time.sleep(30)")
+        for read in (listener.interpreter_of, listener._program_from_ps):  # pyright: ignore[reportPrivateUsage]
+            with self.subTest(read=read.__name__):
+                self.assertEqual(os.path.realpath(read(python) or ""), os.path.realpath(sys.executable))
+        self.assertIsNone(listener.interpreter_of(child("sleep", "30")))
+        mine = os.stat(self.a).st_uid
+        with mock.patch.object(listener.os, "getuid", return_value=mine + 1):
+            self.assertIsNone(listener.interpreter_of(python))
+        for uid, owned in ((mine, True), (mine + 1, False)):
+            with self.subTest(uid=uid):
+                no_proc = mock.patch.object(listener.os, "stat", side_effect=OSError)
+                with no_proc, mock.patch.object(listener.os, "getuid", return_value=uid):
+                    self.assertEqual(listener._runs_as_this_user(python), owned)  # pyright: ignore[reportPrivateUsage]
+
+    def test_an_upgrade_under_a_python_without_tls_1_3_logs_why_and_stops_nothing(self) -> None:
+        self.old_listener()
+        with mock.patch.object(tls, "runtime_problem", return_value="no TLS 1.3"):
+            self.assertEqual(self.h.run("lan", "upgrade"), 1)
+        self.assertEqual((self.h.interpreters, self.stop_file_waits()), ([], False))
+        self.assertIn("kept=no TLS 1.3", Path(log_file(self.a, "cli.log")).read_text())
 
     def test_in_tailscale_mode_an_address_that_is_not_ready_blocks_the_start(self) -> None:
         transport = mock.Mock()

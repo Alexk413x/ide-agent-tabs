@@ -3,6 +3,15 @@
 Each entry names the Claude Code plugin version (`claude-plugin/.claude-plugin/plugin.json`) and the
 bundled IDE versions when they change. Tags are `ide-agent-tabs--v<version>`.
 
+## 0.14.14
+
+Plugin and MCP server 0.14.14. The IDE packages stay at VS Code 0.1.41 and JetBrains 0.4.23.
+
+### Fixed
+
+- A session start replaces an older network listener also when the hook's Python has no TLS 1.3, as Apple's does.
+  The upgrade runs under the listener's own interpreter.
+
 ## 0.14.13
 
 Plugin and MCP server 0.14.13. The IDE packages stay at VS Code 0.1.41 and JetBrains 0.4.23.
