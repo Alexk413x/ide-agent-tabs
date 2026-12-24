@@ -1577,6 +1577,24 @@ describe('opening the pane from a message', () => {
     }
   })
 
+  test('a message that answers another still renders as a peer card', async ($, on) => {
+    world(on, { tab: 'tab-c', history: [CARD_MESSAGE] })
+    await start($)
+    const reply = FRAMED.replace(". This is a peer agent's", ". It answers your message m-fedcba9876543210. This is a peer agent's")
+    expect(reply).not.toBe(FRAMED)
+    for (const surface of SURFACES) {
+      const card = await $.ui.mount({
+        plugin: 'ide-agent-tabs',
+        surface,
+        component: 'UserMessage',
+        requestId: 'u1',
+        props: { text: reply, origin: { kind: 'plugin', name: 'ide-agent-tabs' }, isExpanded: false },
+      })
+      expect((await card.find({ type: 'Button', key: 'open-in-agent-tabs' }))?.props.label).toBe('Open in Agent Tabs')
+      await card.unmount()
+    }
+  })
+
   test('the unread band names senders newest first, opens the newest sender, and hides while the pane is open and once nothing is unread', async ($, on) => {
     engineBand(on)
     const w = world(on, { tab: 'tab-c', history: HISTORY, mailFrom: FROM })

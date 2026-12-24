@@ -3,6 +3,23 @@
 Each entry names the Claude Code plugin version (`claude-plugin/.claude-plugin/plugin.json`) and the
 bundled IDE versions when they change. Tags are `ide-agent-tabs--v<version>`.
 
+## 0.14.12
+
+Plugin and MCP server 0.14.12. The IDE packages stay at VS Code 0.1.41 and JetBrains 0.4.23.
+
+### Changed
+
+- A hand-off keeps the old tab open until the old session replies with the word "stopped", and a session
+  cannot start a second hand-off while one is unfinished.
+- Resuming an expensive session needs a second, confirming call from the same session.
+- Completed listings go to `audit-listings.jsonl`, so they do not rotate other audit lines out.
+
+### Fixed
+
+- A message from a Rex host keeps its id, also when a WSL guest receives it, so replies match.
+- Queued messages are read in send order, so a small message does not pass a large one.
+- A message that answers another renders as a peer card.
+
 ## 0.14.11
 
 Plugin and MCP server 0.14.11. The IDE packages stay at VS Code 0.1.41 and JetBrains 0.4.23.
