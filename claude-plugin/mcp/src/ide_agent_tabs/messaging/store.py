@@ -445,6 +445,21 @@ def unread_summary(home: str, session_id: str, now: float | None = None) -> dict
     return query(home, work)
 
 
+def holds_remote_message(home: str, message_id: str, to: str, text: str) -> bool:
+    return (
+        query(
+            home,
+            lambda db: db.one(
+                "SELECT 1 AS found FROM messages WHERE route = 'agent-tabs' AND id = ? AND from_agent = 'remote' AND to_id = ? AND text = ?",
+                _bind(message_id),
+                _bind(to),
+                _bind(text),
+            ),
+        )
+        is not None
+    )
+
+
 def mail_to(home: str, session_id: str) -> list[Message]:
     return query(
         home,

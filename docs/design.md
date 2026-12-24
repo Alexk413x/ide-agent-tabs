@@ -3999,17 +3999,28 @@ reply, and polls B for messages. A needs no `rexInbox`, no network setting and n
   dispatch that raises is tried again. When A refuses it, A sends the sending session a `Not delivered:` notice
   with the message id and the reason, such as a full mailbox or no such session. When a linked WSL guest took
   the message and sent no reply, the notice says `Delivery unconfirmed:` instead. A doesn't try the message
-  again. A message with no sending session, such as a notice, gets no notice.
+  again. A message with no sending session, such as a notice, gets no notice. A machine that stops before it
+  records a delivery delivers the message again; a message that is already stored under that id is accepted, also
+  after its session closed.
 - **Notices.** A records each owed notice in `rex/owed/<host name>.json` before it acknowledges the message.
   After the mail of a pull, A sends the host at most one notice request, over the same route as a send from A to
-  B, which holds up to 50 lines for one sender. A retry holds the same lines and the same id. The notice's
+  B, which holds up to 50 lines for one sender. A retry holds the same lines and the same id. Before a retry, A
+  copies an empty file over the reply that B kept for that id, so A doesn't read the earlier answer. The notice's
   `replyTo` is the first of its message ids, so `wait_for_message` with `replyTo` doesn't match a later one; the
-  sender still receives the notice. A failed or refused request backs off every notice for that host for 1
+  sender still receives the notice. Notices to one host are at least 15 seconds apart, so they take at most 4 of
+  the 60 requests a minute that the host accepts from A. A failed or refused request backs off every notice for that host for 1
   minute, doubling to 15 minutes. After 5 failed tries, or a day after the newest message it covers was sent, A
   drops the notice and writes `notice-dropped` to the audit log. An owed notice doesn't keep a host active or
   change how often A pulls it, so A sends it only while the host is active for another reason. An unanswered
   notice request holds the one pull thread for up to about 13 seconds: the upload and then an 8 second wait for
-  the reply.
+  the reply. A retry first copies the empty reply file, which adds up to 5 seconds.
+- **Notice delay.** A notice with no failed try goes before one that failed, and the oldest goes first. A notice
+  therefore waits for the back-off of each closed sender ahead of it, while the host stays active: about 30 minutes
+  behind 5 closed senders, 105 minutes behind 10 and 9.3 hours behind 40. After a day A drops it. With no closed
+  sender ahead, each queued notice request adds at least 15 seconds.
+- **Owed record that can't be used.** When A can't read or write `rex/owed/<host name>.json`, it leaves a refused
+  message on the host without dispatching it again, and delivers the other messages. A failed pull of one host
+  delays only that host, by 30 seconds.
 - **Limits.** A message from B arrives within about 3 to 15 seconds. B's Agent Tabs home must be the default
   folder, because A addresses it as `.ide-agent-tabs/` in B's home folder. A starts the loop with the server, so
   a `rexHosts` entry added later takes effect after a restart. A host with no inbox supports `open_tab`,

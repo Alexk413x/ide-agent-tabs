@@ -687,6 +687,104 @@ class NoticeTest(NoticeCase):
         for rid in (first, second):
             self.assertEqual(len({n["id"] for n in self.notices() if rid in n["body"]["text"]}), 1, rid)
 
+    def test_notices_to_one_host_are_at_least_15_seconds_apart_however_many_senders_are_owed(self) -> None:
+        sent_at: list[int] = []
+
+        def answer(_sender: str, request: dict[str, Any]) -> dict[str, Any]:
+            sent_at.append(self.clock.at)
+            return wire.ok_reply(request["id"], {"id": "m-0123456789abcdef"})
+
+        self.rex_b.responder = answer
+        refused = [self.refused(f"tab-{n}") for n in range(40)]
+        self.loop.tick()
+        self.run_for(3 * 60_000, 1_000)
+        self.assertGreaterEqual(min(b - a for a, b in zip(sent_at, sent_at[1:])), 15_000)
+        self.run_for(10 * 60_000)
+        self.assertEqual(self.told(), set(refused))
+
+    def test_an_owed_record_that_is_a_directory_stops_no_mail_and_no_other_host(self) -> None:
+        broken = os.path.join(self.home, "rex", "owed", f"{REX_NAME}.json")
+        os.makedirs(broken)
+        self.configure_rex(REX_LABEL, "Other Pc")
+        self.rex_link.mark_active("Other Pc")
+        refusals: list[str] = []
+        usual = self.dispatch
+
+        def dispatch(peer: str, request: dict[str, Any]) -> dict[str, Any]:
+            if request["body"]["to"] == "gone" and peer == rexlink.peer_id(REX_NAME):
+                refusals.append(request["id"])
+            return usual(peer, request)
+
+        self.dispatch = dispatch
+        self.loop = self.make_loop()
+        rid = self.refused()
+        self.message("after")
+        after = rexlink.message_name(self.clock.at + self.count, f"{self.count:032x}")
+        self.loop.tick()
+        from_first = [r["body"]["text"] for p, r in self.delivered if p == rexlink.peer_id(REX_NAME)]
+        self.assertEqual(from_first, ["after"])
+        self.assertEqual(self.seen(), [after])
+        self.assertIn("Other Pc", [host for host, rest in self.rex_b.calls if "-r" in rest])
+        before = self.pulls()
+        self.clock.at += 1_000
+        self.loop.tick()
+        self.assertEqual(self.pulls(), before)
+        self.run_for(60_000)
+        self.assertEqual(refusals, [rid])
+        os.rmdir(broken)
+        self.run_for(60_000)
+        self.assertIn(rid, self.told())
+        self.assertEqual(refusals, [rid])
+
+    def test_a_message_delivered_after_a_crash_owes_no_notice_for_its_earlier_refusal(self) -> None:
+        write = rex_transport_module.write_atomically
+
+        def fail_for_seen(path: str, content: str | bytes) -> None:
+            if os.path.basename(os.path.dirname(path)) == "seen":
+                raise OSError("the process stopped here")
+            write(path, content)
+
+        rid = self.refused()
+        with mock.patch.object(rex_transport_module, "write_atomically", fail_for_seen):
+            self.loop.tick()
+        accepted: list[str] = []
+
+        def accept(peer: str, request: dict[str, Any]) -> dict[str, Any]:
+            accepted.append(request["id"])
+            return wire.ok_reply(request["id"], {"id": request["id"]})
+
+        self.dispatch = accept
+        self.loop = self.make_loop()
+        self.clock.at += SLOW_PULL_MS
+        self.loop.tick()
+        self.run_for(5 * 60_000)
+        self.assertEqual((accepted, self.notices()), ([rid], []))
+
+    def test_a_retried_notice_does_not_read_the_reply_of_the_refusal_before_it(self) -> None:
+        answers: list[dict[str, Any]] = []
+        late: list[tuple[str, str]] = []
+
+        def answer(sender: str, request: dict[str, Any]) -> dict[str, Any] | None:
+            answers.append(request)
+            if len(answers) == 1:
+                return wire.refused_reply(request["id"])
+            late.append((sender, request["id"]))
+            return None
+
+        def sleep(seconds: float) -> None:
+            self.clock.at += int(seconds * 1000)
+            while late:
+                sender, rid = late.pop()
+                with open(self.rex_b.path("out", sender, f"{rid}.json"), "w", encoding="utf-8") as f:
+                    f.write(rexlink.encode_reply(wire.ok_reply(rid, {"id": rid})))
+
+        self.rex_b.responder = answer
+        self.rex_link._sleep = sleep
+        self.refused()
+        self.loop.tick()
+        self.keep_active_for(20 * 60_000)
+        self.assertEqual(len(answers), 2)
+
     def test_a_record_of_owed_notices_that_cannot_be_read_is_not_overwritten(self) -> None:
         self.rex_b.responder = lambda _sender, _request: None
         first = self.refused()
@@ -701,7 +799,7 @@ class NoticeTest(NoticeCase):
 
         self.refused()
         self.clock.at += SLOW_PULL_MS
-        with mock.patch.object(rex_transport_module, "read_text_if_exists", fail_for_owed), self.assertRaises(OSError):
+        with mock.patch.object(rex_transport_module, "read_text_if_exists", fail_for_owed):
             self.loop.tick()
         with open(os.path.join(self.home, "rex", "owed", f"{REX_NAME}.json"), encoding="utf-8") as f:
             self.assertEqual([e["id"] for e in json.load(f).values()], [first])
@@ -747,7 +845,7 @@ class NoticeTest(NoticeCase):
             write(path, content)
 
         rid = self.refused()
-        with mock.patch.object(rex_transport_module, "write_atomically", fail_for_owed), self.assertRaises(OSError):
+        with mock.patch.object(rex_transport_module, "write_atomically", fail_for_owed):
             self.loop.tick()
         self.assertFalse(os.path.exists(self.rex_b.path("ack", f"{self.me}.json")))
         self.clock.at += SLOW_PULL_MS

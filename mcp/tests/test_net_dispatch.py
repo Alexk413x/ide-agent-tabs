@@ -11,7 +11,7 @@ from unittest import mock
 
 from ide_agent_tabs.ide_client import ide_caller
 from ide_agent_tabs.messaging.db import MailError
-from ide_agent_tabs.messaging.sessions import update_presence
+from ide_agent_tabs.messaging.sessions import presence_path, update_presence
 from ide_agent_tabs.messaging.store import MAX_SENT_PER_MINUTE, MAX_UNREAD, mail_to, send_message, stored_for
 from ide_agent_tabs.net import dispatch, policy, wire
 from ide_agent_tabs.net.audit import LISTINGS_FILE, audit_path
@@ -796,6 +796,23 @@ class SendTest(DispatchCase):
         self.assertTrue(reply["ok"], self.last_audit())
         self.assertEqual(reply["body"], {"id": request_id})
         self.assertEqual([m["id"] for m in mail_to(self.home, "local-1")], [request_id])
+
+    def test_a_rex_message_sent_again_after_a_restart_is_accepted_when_its_session_has_closed(self) -> None:
+        rex_peer = "rex:office-pc"
+        rex_grant = self.peer_grant(device_id=rex_peer, label="rexhost", member=True)
+        write_presence(self.home, "local-1")
+        request = self.send_request("local-1", "hi", request_id="m-0123456789abcdef")
+        with mock.patch.object(
+            dispatch.rex_inbox, "rex_grant_for", side_effect=lambda _home, peer: rex_grant if peer == rex_peer else None
+        ):
+            self.assertTrue(self.handle(request, peer=rex_peer)["ok"], self.last_audit())
+            os.remove(presence_path(self.home, "local-1"))
+            self.dispatcher = self.make_dispatcher()
+            again = self.handle(request, peer=rex_peer)
+            other = self.handle(self.send_request("local-1", "not the same", request_id="m-0123456789abcdef"), peer=rex_peer)
+        self.assertEqual(again.get("body"), {"id": "m-0123456789abcdef"}, self.last_audit())
+        self.assertFalse(other["ok"])
+        self.assertEqual(len(mail_to(self.home, "local-1")), 1)
 
     def send_to_a_guest(self, outcome: object, peer: str = "rex:office-pc") -> dict[str, Any]:
         grant = self.peer_grant(device_id=peer, label="rexhost", member=True)

@@ -47,6 +47,8 @@ SEEN_LIMIT = 500
 RETRIES = 5
 NOTICE_TRIES = 5
 NOTICE_LINES = 50
+# Notices share the host's 60 requests a minute with the sends of its sessions.
+NOTICE_GAP_MS = 15_000
 NOTICE_RETRY_MS = 60_000
 NOTICE_RETRY_MAX_MS = 900_000
 TICK_S = 1.0
@@ -186,6 +188,7 @@ class RexTransport:
         *,
         request_id: str | None = None,
         notice: bool = False,
+        retry: bool = False,
     ) -> dict[str, Any]:
         # A notice of the pull loop neither marks the host active nor, unanswered, marks it as having no inbox.
         if self.blocked(label):
@@ -204,6 +207,8 @@ class RexTransport:
                 remove_file(sent)
             raise NetClientError(f"the request is invalid: {e}") from e
         try:
+            if retry:
+                self._clear_reply(label, rid, me, answer)
             reply = self._exchange(label, rid, me, sent, answer, limit, remember_timeout=not notice)
             if not notice:
                 self.mark_active(label)
@@ -211,6 +216,16 @@ class RexTransport:
         finally:
             remove_file(sent)
             remove_file(answer)
+
+    def _clear_reply(self, label: str, rid: str, me: str, answer: str) -> None:
+        # Rex only copies files, so an empty one replaces the reply that an earlier try with this id left there.
+        write_atomically(answer, "")
+        cleared = self.copy(
+            label, answer, f"{rexlink.REMOTE_PREFIX}/out/{me}/{rid}.json", upload=True, recursive=False, timeout_s=COPY_TIMEOUT_S
+        )
+        remove_file(answer)
+        if not cleared.ok and not cleared.missing:
+            raise NoInbox(f"Rex could not clear the earlier reply on {label}: {cleared.detail}")
 
     def _exchange(self, label: str, rid: str, me: str, sent: str, answer: str, limit: float, remember_timeout: bool) -> dict[str, Any]:
         uploaded = self.copy(label, sent, f"{rexlink.REMOTE_PREFIX}/in/{rid}.json", upload=True, recursive=False, timeout_s=COPY_TIMEOUT_S)
@@ -228,7 +243,7 @@ class RexTransport:
                 timeout_s=max(1.0, min(COPY_TIMEOUT_S, remaining)),
             )
             text = read_text_if_exists(answer) if got.ok else None
-            if text is not None:
+            if text:
                 return self._answer(label, rid, text)
             if self.now_ms() >= deadline:
                 break
@@ -337,6 +352,8 @@ class PullLoop:
         self._failures: dict[str, int] = {}
         self._owed: dict[str, dict[str, dict[str, Any]]] = {}
         self._notice_backoff: dict[str, tuple[int, int]] = {}
+        self._unrecorded: dict[tuple[str, str], tuple[dict[str, Any], str]] = {}
+        self._broken: dict[str, int] = {}
         self._audit = Audit(transport.home, transport.now_ms)
 
     def _now(self) -> int:
@@ -346,12 +363,26 @@ class PullLoop:
         now = self._now()
         for label in self._hosts():
             key = rex_host_name(label)
-            if self._transport.blocked(label) or not self._transport.is_active(label):
-                self._state.pop(key, None)
+            if now < self._broken.get(key, 0):
                 continue
-            state = self._state.setdefault(key, _Host(now))
-            if now >= state.next_at and self._pull(label, key, state, now):
-                self._send_notice(label, key)
+            try:
+                self._tick_host(label, key, now)
+            except Exception as e:  # noqa: BLE001 - one host's failure must not stop the mail of the others
+                self._broken[key] = now + FAILED_PULL_MS
+                self._log(f"rex link: pull from {label} failed: {type(e).__name__}: {error_text(e)}")
+
+    def _tick_host(self, label: str, key: str, now: int) -> None:
+        if self._transport.blocked(label) or not self._transport.is_active(label):
+            self._state.pop(key, None)
+            return
+        state = self._state.setdefault(key, _Host(now))
+        if now < state.next_at or not self._pull(label, key, state, now):
+            return
+        try:
+            self._send_notice(label, key)
+        except OSError as e:
+            self._notice_backoff[key] = (now + NOTICE_RETRY_MS, NOTICE_RETRY_MS)
+            self._log(f"rex link: cannot send the owed notices to {label}: {error_text(e)}")
 
     def _interval(self, key: str, state: _Host, now: int) -> int:
         news = max(state.news_at, self._transport.last_request_ms(key) or 0)
@@ -374,10 +405,9 @@ class PullLoop:
         return state.seen
 
     def _remember(self, key: str, state: _Host, name: str) -> None:
-        seen = self._load_seen(key, state)
-        seen.append(name)
-        del seen[:-SEEN_LIMIT]
+        seen = [*self._load_seen(key, state), name][-SEEN_LIMIT:]
         write_atomically(self._seen_file(key), wire.encode(seen))
+        state.seen = seen
 
     def _pull(self, label: str, key: str, state: _Host, now: int) -> bool:
         # False means the host did not answer, so nothing else is sent to it now.
@@ -417,6 +447,9 @@ class PullLoop:
         return True
 
     def _deliver(self, key: str, state: _Host, path: str, name: str) -> bool:
+        if (key, name) in self._unrecorded:
+            # Not dispatched again: each dispatch of a refused message counts against the host's rate.
+            return self._settle(key, state, name, *self._unrecorded[key, name])
         try:
             request = rexlink.decode_message(read_text_if_exists(path) or "")
         except (rexlink.RexLinkError, OSError) as e:
@@ -435,10 +468,32 @@ class PullLoop:
             reply = {"ok": False, "why": "internal"}
         self._failures.pop(name, None)
         if isinstance(reply, dict) and reply.get("ok") is False:  # pyright: ignore[reportUnknownMemberType]
-            # Written before the seen list: once the message is acknowledged, this record is all that is left of it.
-            self._owe(key, name, request, _text_of(reply.get("why")) or "refused")  # pyright: ignore[reportUnknownMemberType]
+            return self._settle(key, state, name, request, _text_of(reply.get("why")) or "refused")  # pyright: ignore[reportUnknownMemberType]
+        self._forget_notice(key, name)
         self._remember(key, state, name)
         return True
+
+    def _settle(self, key: str, state: _Host, name: str, request: dict[str, Any], why: str) -> bool:
+        # Recorded before the seen list: once the message is acknowledged, this record is all that is left of it.
+        try:
+            self._owe(key, name, request, why)
+        except OSError as e:
+            if (key, name) not in self._unrecorded:
+                self._log(f"rex link: cannot record the notice for {name} from {key}: {error_text(e)}")
+            self._unrecorded[key, name] = (request, why)
+            return False
+        self._unrecorded.pop((key, name), None)
+        self._remember(key, state, name)
+        return True
+
+    def _forget_notice(self, key: str, name: str) -> None:
+        # A refusal recorded before a crash is wrong once the same message is delivered.
+        try:
+            owed = self._owed_for(key)
+            if name in owed:
+                self._save_owed(key, {n: entry for n, entry in owed.items() if n != name})
+        except OSError as e:
+            self._log(f"rex link: cannot check the owed notices for {key}: {error_text(e)}")
 
     def _owed_file(self, key: str) -> str:
         return os.path.join(self._transport.home, rexlink.PREFIX, "owed", f"{key}.json")
@@ -469,7 +524,8 @@ class PullLoop:
         self._owed[key] = owed
 
     def _owe(self, key: str, name: str, request: dict[str, Any], why: str) -> None:
-        self._log(f"rex link: {name} from {key} was refused ({why})")
+        if (key, name) not in self._unrecorded:
+            self._log(f"rex link: {name} from {key} was refused ({why})")
         body = request.get("body")
         sender = body.get("from") if isinstance(body, dict) else None  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
         sender_id = _text_of(sender.get("id")) if isinstance(sender, dict) else None  # pyright: ignore[reportUnknownMemberType, reportUnknownArgumentType]
@@ -505,8 +561,8 @@ class PullLoop:
             # Recorded before the send: every retry holds the same lines, so the other machine stores the notice once.
             owed = {n: {**entry, "batch": oldest} if n in batch else entry for n, entry in owed.items()}
             self._save_owed(key, owed)
-        if self._tell(label, first["from"], [owed[n] for n in batch]):
-            self._notice_backoff.pop(key, None)
+        if self._tell(label, first["from"], [owed[n] for n in batch], retry="batch" in first):
+            self._notice_backoff[key] = (self._now() + NOTICE_GAP_MS, 0)
             self._save_owed(key, {n: entry for n, entry in owed.items() if n not in batch})
             return
         delay = min(delay * 2 or NOTICE_RETRY_MS, NOTICE_RETRY_MAX_MS)
@@ -516,7 +572,7 @@ class PullLoop:
         else:
             self._save_owed(key, {n: {**entry, "tries": entry["tries"] + 1} if n in batch else entry for n, entry in owed.items()})
 
-    def _tell(self, label: str, sender_id: str, entries: list[dict[str, Any]]) -> bool:
+    def _tell(self, label: str, sender_id: str, entries: list[dict[str, Any]], *, retry: bool) -> bool:
         text = "\n".join(_notice_line(entry) for entry in entries)
         # The id is the same on every retry, so the other machine stores one copy of a notice whose reply was lost.
         notice_id = "m-" + hashlib.sha256(f"{sender_id}\n{text}".encode()).hexdigest()[:16]
@@ -527,6 +583,7 @@ class PullLoop:
                 {"to": sender_id, "text": text, "replyTo": entries[0]["id"]},
                 request_id=notice_id,
                 notice=True,
+                retry=retry,
             )
         except Exception as e:  # noqa: BLE001 - any failure is one failed try
             self._log(f"rex link: cannot send the notice to {label}: {type(e).__name__}")

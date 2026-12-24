@@ -17,7 +17,7 @@ from typing import Any, Callable, Protocol
 from ..liveness import pid_alive
 from ..messaging.db import MailError
 from ..messaging.sessions import Presence, is_session_id, live_session
-from ..messaging.store import MESSAGE_ID, MailboxFullError, send_message
+from ..messaging.store import MESSAGE_ID, MailboxFullError, holds_remote_message, send_message
 from . import link, rex_inbox, wire
 from .audit import ADMITTED, REFUSED, Audit, AuditError, AuditRecord
 from .hubsync import HubRefusal, HubSync
@@ -682,6 +682,13 @@ class NetDispatcher:
             trace.admitted = True
             trace.outcome = "replayed"
             return dict(known[1])
+        # A Rex sender names its message id in the request and waits for that id, so the stored message keeps it.
+        kept = request_id if is_rex_peer(peer) and MESSAGE_ID.fullmatch(request_id) is not None else None
+        # A machine that stopped before it recorded a delivery sends the message again, maybe after the session closed.
+        if kept is not None and holds_remote_message(self.home, kept, body.to, body.text):
+            trace.admitted = True
+            trace.outcome = "replayed"
+            return {"id": kept}
         store = self._open_store()
         now = self._now_ms()
         legacy = f"{grant.label}-remote"
@@ -714,8 +721,6 @@ class NetDispatcher:
             raise _Refusal("rate-limit")
         trace.admitted = True
         trace.effect = True
-        # A Rex sender names its message id in the request and waits for that id, so the stored message keeps it.
-        kept = request_id if is_rex_peer(peer) and MESSAGE_ID.fullmatch(request_id) is not None else None
         reply = {"id": self._deliver(sender, body.to, body.text, body.reply_to, "delivery-failed", sender_name, sender != legacy, kept)}
         self._remember(peer, request_id, digest, reply)
         return reply
