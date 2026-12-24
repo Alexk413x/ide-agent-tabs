@@ -16,6 +16,7 @@ from ide_agent_tabs.clock import now_iso
 from ide_agent_tabs.messaging.sessions import read_presence, update_presence
 from ide_agent_tabs.net import tls
 from ide_agent_tabs.shared import ancestry
+from ide_agent_tabs.shared import server as server_module
 from ide_agent_tabs.shared.ancestry import Lookup, ProcessInfo
 from ide_agent_tabs.shared.front import DropWatch
 from ide_agent_tabs.shared.host import Binding, BoundSession
@@ -645,6 +646,31 @@ class UnitTest(unittest.TestCase):
 
 def tearDownModule() -> None:
     reset_store_mode()
+
+
+class ServerEnvironmentTest(unittest.TestCase):
+    def test_the_process_environment_keeps_interop_before_the_host_loads(self) -> None:
+        order: list[str] = []
+
+        def keep(env: object) -> None:
+            order.append("interop" if env is os.environ else "another environment")
+
+        def load(_home: str, _log: object) -> Any:
+            order.append("load")
+            return mock.Mock()
+
+        home = temp_home(self)
+        with (
+            mock.patch.dict(os.environ, {"IDE_AGENT_TABS_HOME": home}),
+            mock.patch.object(server_module, "keep_interop", keep),
+            mock.patch.object(server_module, "SharedServer") as built,
+        ):
+            built.return_value.claim.return_value = False
+            server_module.main([], load=load)
+            self.assertEqual(order, ["interop", "load"])
+            order.clear()
+            server_module.main([], env={"IDE_AGENT_TABS_HOME": home}, load=load)
+            self.assertEqual(order, ["load"])
 
 
 if __name__ == "__main__":

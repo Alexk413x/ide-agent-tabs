@@ -3463,6 +3463,9 @@ How it connects:
   guest's server runs. The guest and the relay exchange one JSON object per line over the relay's standard input and
   output. No socket, port or firewall rule is involved, so the link works in every WSL networking mode. A round trip
   over the open pipe takes about 1 ms; starting a process across the boundary takes about 220 ms and happens once.
+- **Interop socket.** `WSL_INTEROP` names the socket of the shell that started a process, and no Windows program
+  starts through it after that shell closes. The guest's server replaces it with `/run/WSL/1_interop`, which lasts as
+  long as the distribution, so the relay and every other Windows program the server starts outlive the terminal.
 - **Host endpoint.** The relay posts to `POST /net/link` on the host's shared server, on `127.0.0.1`, with that server's
   bearer token, which it reads from the host home as the Windows user. Like the headers helper, it starts the host's
   server when none runs and replaces one that is older than its own install. It finds the server's port from the

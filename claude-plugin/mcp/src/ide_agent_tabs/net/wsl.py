@@ -10,7 +10,7 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Mapping, MutableMapping, Sequence
 from functools import cmp_to_key
 from typing import Any, NamedTuple
 
@@ -27,6 +27,7 @@ ENABLED_MODES = ("lan", "tailscale")
 TOOL_TIMEOUT_S = 10.0
 PROFILE_RETRY_S = 60.0
 _INTEROP_FILES = ("/proc/sys/fs/binfmt_misc/WSLInterop", "/proc/sys/fs/binfmt_misc/WSLInterop-late")
+_INIT_INTEROP = "/run/WSL/1_interop"
 _CMD_FALLBACK = "/mnt/c/Windows/System32/cmd.exe"
 _WSLPATH = ("/usr/bin/wslpath", "/bin/wslpath")
 _LAUNCH_SCRIPT = re.compile(r"^LAUNCH_SCRIPT = (.+)$", re.MULTILINE)
@@ -60,6 +61,13 @@ def is_wsl(env: Mapping[str, str] | None = None, platform: str = sys.platform) -
 
 def interop_enabled() -> bool:
     return any(os.path.exists(path) for path in _INTEROP_FILES)
+
+
+# The inherited WSL_INTEROP names the socket of the shell that started the process. Once that shell closes, no
+# Windows program starts through it. WSL keeps the init socket for as long as the distribution runs.
+def keep_interop(env: MutableMapping[str, str], lasting: str = _INIT_INTEROP, platform: str = sys.platform) -> None:
+    if is_wsl(env, platform) and os.path.exists(lasting):
+        env["WSL_INTEROP"] = lasting
 
 
 def guest_label(env: Mapping[str, str] | None = None) -> str:
