@@ -13,6 +13,7 @@ from ..clock import now_iso
 from ..files import ensure_private_dir, read_text_if_exists
 from ..home import agent_tabs_home
 from ..liveness import pid_alive
+from ..net.wsl import keep_interop
 from ..server_copy import copy_root, own_build, write_copilot_bridge_config, write_copilot_config, write_port
 from ..version import PACKAGE_VERSION
 from .ancestry import Lookup, process_lookup
@@ -357,7 +358,9 @@ def main(
     version: str = PACKAGE_VERSION,
     load: Callable[[str, Callable[[str], None]], ToolHost] = load_host,
 ) -> int:
-    env = os.environ if env is None else env
+    if env is None:
+        keep_interop(os.environ)
+        env = os.environ
     home = agent_tabs_home(env)
     port = port_of(args, env)
     log = Logger(os.path.join(server_dir(home), f"server-{port}.log"))
