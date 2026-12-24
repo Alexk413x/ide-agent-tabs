@@ -19,6 +19,7 @@
 - In a WSL guest, `server stop` without `--port` asks port 47828 while the guest's server listens on 47928, and reports that nothing listens. Done when `server stop` in a guest stops its server without `--port`.
 - While every new relay exits before its hello, `net wsl status` keeps showing "the relay ended". Done when the status says the relay exits before it links.
 - `test_rex_remote.LinkSendTest.test_a_message_to_an_id_and_the_host_goes_through_the_link_with_the_sender` is flaky: it failed once on `windows-latest, 3.13` (run 51641023369, attempt 1) with "could not be added to this session's message history", and 100 runs of its class on a local Windows 3.13 passed. `_record_sent` discards the exception, so the cause is unknown. Done when `_record_sent` logs the exception and the cause of a failure is known.
+- The stdio server's fallback tool layer in a WSL guest keeps the interop socket of its starting shell, so it may fail to open a Windows tab once that shell closes, as under tmux. Not reproduced. Done when a test shows the fallback uses the lasting socket.
 
 ## Done
 

@@ -100,6 +100,12 @@ class KeepInteropTest(unittest.TestCase):
         wsl.keep_interop(env, lasting, platform)
         return {name: "lasting" if value == lasting else value for name, value in env.items()}
 
+    def test_the_lasting_socket_is_the_one_wsl_keeps_for_the_distribution(self) -> None:
+        env = {"WSL_DISTRO_NAME": "Ubuntu"}
+        with mock.patch.object(wsl.os.path, "exists", return_value=True):
+            wsl.keep_interop(env, platform="linux")
+        self.assertEqual(env["WSL_INTEROP"], "/run/WSL/1_interop")
+
     def test_a_shell_socket_gives_way_to_the_lasting_one(self) -> None:
         env = {"WSL_DISTRO_NAME": "Ubuntu", "WSL_INTEROP": "/run/WSL/123_interop"}
         self.assertEqual(self._kept(env)["WSL_INTEROP"], "lasting")

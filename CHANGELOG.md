@@ -5,10 +5,6 @@ bundled IDE versions when they change. Tags are `ide-agent-tabs--v<version>`.
 
 ## 0.14.16
 
-Plugin and MCP server 0.14.16.
-
-## 0.14.16
-
 Plugin and MCP server 0.14.16. The IDE packages stay at VS Code 0.1.41 and JetBrains 0.4.23.
 
 ### Fixed
