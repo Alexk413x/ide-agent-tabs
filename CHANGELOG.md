@@ -3,6 +3,15 @@
 Each entry names the Claude Code plugin version (`claude-plugin/.claude-plugin/plugin.json`) and the
 bundled IDE versions when they change. Tags are `ide-agent-tabs--v<version>`.
 
+## 0.14.17
+
+Plugin and MCP server 0.14.17. The IDE packages stay at VS Code 0.1.41 and JetBrains 0.4.23.
+
+### Fixed
+
+- A message from an idle Rex host arrives within about a minute. It waited until this machine sent that host a
+  request, because this machine pulled only from a host used in the last 30 minutes.
+
 ## 0.14.16
 
 Plugin and MCP server 0.14.16. The IDE packages stay at VS Code 0.1.41 and JetBrains 0.4.23.

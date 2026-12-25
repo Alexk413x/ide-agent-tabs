@@ -41,6 +41,7 @@ ACTIVE_WRITE_MS = 30_000
 INVENTORY_TTL_MS = 30_000
 FAST_PULL_MS = 3_000
 SLOW_PULL_MS = 15_000
+IDLE_PULL_MS = 60_000
 QUIET_MS = 120_000
 FAILED_PULL_MS = 30_000
 SEEN_LIMIT = 500
@@ -316,9 +317,10 @@ def transport_for(home: str) -> RexTransport:
 
 
 class _Host:
-    def __init__(self, now: int) -> None:
+    def __init__(self, news_at: int) -> None:
         self.next_at = 0
-        self.news_at = now
+        self.news_at = news_at
+        self.asked: int | None = None
         self.failing = False
 
 
@@ -382,11 +384,17 @@ class PullLoop:
                 self._log(f"rex link: pull from {label} failed: {type(e).__name__}: {error_text(e)}")
 
     def _tick_host(self, label: str, key: str, now: int) -> None:
-        if self._transport.blocked(label) or not self._transport.is_active(label):
+        asked = self._transport.last_request_ms(key)
+        active = self._transport.is_active(label)
+        # A host that never answered a request is taken to hold no mail: most hosts have no inbox at all.
+        if self._transport.blocked(label) or (asked is None and not active):
             self._state.pop(key, None)
             return
-        state = self._state.setdefault(key, _Host(now))
-        if now < state.next_at or not self._pull(label, key, state, now):
+        state = self._state.setdefault(key, _Host(now if active else 0))
+        if now < state.next_at and asked == state.asked:
+            return
+        state.asked = asked
+        if not self._pull(label, key, state, now):
             return
         try:
             self._send_notice(label, key)
@@ -394,9 +402,13 @@ class PullLoop:
             self._notice_backoff[key] = (now + NOTICE_RETRY_MS, NOTICE_RETRY_MS)
             self._log(f"rex link: cannot send the owed notices to {label}: {error_text(e)}")
 
-    def _interval(self, key: str, state: _Host, now: int) -> int:
-        news = max(state.news_at, self._transport.last_request_ms(key) or 0)
-        return FAST_PULL_MS if now - news < QUIET_MS else SLOW_PULL_MS
+    def _interval(self, label: str, key: str, state: _Host, now: int) -> int:
+        if now - max(state.news_at, self._transport.last_request_ms(key) or 0) < QUIET_MS:
+            return FAST_PULL_MS
+        # A held message is tried again only on a pull, and is given up after HOLD_MS.
+        if self._transport.is_active(label) or (not state.failing and any(host == key for host, _name in self._held)):
+            return SLOW_PULL_MS
+        return IDLE_PULL_MS
 
     def _seen_file(self, key: str) -> str:
         return os.path.join(self._transport.home, rexlink.PREFIX, "seen", f"{key}.json")
@@ -454,7 +466,8 @@ class PullLoop:
             if not got.missing and not state.failing:
                 self._log(f"rex link: cannot copy messages from {label}: {got.detail}")
             state.failing = not got.missing
-            state.next_at = now + (self._interval(key, state, now) if got.missing else FAILED_PULL_MS)
+            interval = self._interval(label, key, state, now)
+            state.next_at = now + (interval if got.missing else max(interval, FAILED_PULL_MS))
             return got.missing
         state.failing = False
         names = sorted(n for n in list_dir(os.path.join(folder, me)) if rexlink.MESSAGE_FILE.fullmatch(n))
@@ -472,7 +485,7 @@ class PullLoop:
         known = set(self._load_seen(key))
         if any(name in known for name in names):
             self._acknowledge(label, key, [name for name in names if name in known])
-        state.next_at = now + self._interval(key, state, now)
+        state.next_at = now + self._interval(label, key, state, now)
         remove_tree(folder)
         return True
 

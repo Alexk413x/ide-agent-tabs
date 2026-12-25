@@ -38,7 +38,8 @@ session calls `read_messages` or `wait_for_message`. Ask it to do so in the firs
 
 A session on a Rex host that the user's `rexHosts` lists and that turned on `rexInbox` takes `<session id>@<host name>`
 (such as `office-pc`) or the name its `list_sessions` row shows. No Agent Tabs network is needed, and the message
-arrives within about 3 to 15 seconds. `list_sessions` shows that host's sessions after you opened a tab there or
+arrives within about 3 to 15 seconds. A message that host sends to this machine arrives within about a minute
+when neither side used the link in the last 30 minutes. `list_sessions` shows that host's sessions after you opened a tab there or
 sent it a request in the last 30 minutes.
 
 ## Answer a message

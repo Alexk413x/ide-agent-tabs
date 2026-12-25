@@ -4042,21 +4042,26 @@ reply, and polls B for messages. A needs no `rexInbox`, no network setting and n
 - **Sessions and tabs.** `list_sessions` adds rows for B's sessions from an `inventory` request, cached for 30
   seconds: `route` `remote`, `remote.via` `rex-link`, `remote.offline` `true` when the request fails and an older
   inventory is shown. A host is asked only while it is active: while A holds an open link tab on it, or has
-  sent it a request that B answered in the last 30 minutes. A host nobody uses is never polled. `list_tabs` lists
+  sent it a request that B answered in the last 30 minutes. `list_tabs` lists
   a link tab with `via` `rex-link`. The tab counts as open while B's inventory lists a session with its tab id;
   a tab younger than 2 minutes stays listed, because its session registers after the agent starts. When the
   inventory can't be fetched, the tab stays listed as `offline: true` for 24 hours, then leaves the store.
-- **Pull loop.** The shared server runs a loop for each `rexHosts` entry while the host is active, started with
-  the server when `rexHosts` isn't empty and never in the stdio server or a server that a peer machine started.
-  Every 3 seconds, or every 15 seconds after 2 minutes with no news (no message, no request), it runs `rex cp -r`
+- **Pull loop.** The shared server pulls from each `rexHosts` entry that is active or has ever answered a request.
+  A never polls a host that never answered, because most such hosts have no inbox.
+  If A's first request to a host gets no reply, the host may still record A and queue a message for it. That
+  message waits until the host answers a request. The loop runs
+  in the shared server only, never in the stdio server or a server that a peer machine started. It pulls every
+  3 seconds during the 2 minutes after news (a message or a request). After that it pulls every 15 seconds while the
+  host is active or a message waits for a WSL guest, and every 60 seconds while the host is idle, so a message from
+  an idle host still arrives. A request that B answers is followed by a pull at once. Each pull runs `rex cp -r`
   of `to/<A id>/` on B into `rex/pull/<host name>/` and hands each `send` request, oldest first, to A's own
   dispatcher as peer `rex:<host name>`. The mailbox, wake rules and the framing of a peer's request apply, and the
   sender shows as `<B session name>@<host name>`. Then it writes `ack/<A id>.json` on B with the files it has
   processed. A keeps the last 500 processed names for each host in `rex/seen/<host name>.json` and handles each
   name once, even when an ack is lost, in which case it writes the ack again. When A can't read that file, it logs
   the cause, keeps the names in memory until it can, and doesn't write over it. A folder that doesn't exist, a host
-  that is away and a failed copy are not errors: the loop tries again later, after 30 seconds for a copy that
-  failed. A message that is no valid `send` request is dropped and acknowledged. A dispatch that raises is
+  that is away and a failed copy are not errors: the loop tries again later, after at least 30 seconds for a copy
+  that failed, and after 60 seconds for an idle host. A message that is no valid `send` request is dropped and acknowledged. A dispatch that raises is
   retried up to 5 times. A message from a Rex host keeps the id its sender gave, so the reply the sender waits
   for matches it.
 - **Refused messages.** A acknowledges a message after one delivery attempt, delivered or refused; only a
@@ -4078,20 +4083,21 @@ reply, and polls B for messages. A needs no `rexInbox`, no network setting and n
   the 60 requests a minute that the host accepts from A. A failed or refused request backs off every notice for that host for 1
   minute, doubling to 15 minutes. After 5 failed tries, or a day after the newest message it covers was sent, A
   drops the notice and writes `notice-dropped` to the audit log. An owed notice doesn't keep a host active or
-  change how often A pulls it, so A sends it only while the host is active for another reason. An unanswered
+  change how often A pulls it. A sends it after a pull, also a pull of an idle host. An unanswered
   notice request holds the one pull thread for up to about 13 seconds: the upload and then an 8 second wait for
   the reply. A retry first copies the empty reply file, which adds up to 5 seconds.
 - **Notice delay.** A notice with no failed try goes before one that failed, and the oldest goes first. A notice
-  therefore waits for the back-off of each closed sender ahead of it, while the host stays active: about 30 minutes
+  therefore waits for the back-off of each closed sender ahead of it: about 30 minutes
   behind 5 closed senders, 105 minutes behind 10 and 9.3 hours behind 40. After a day A drops it. With no closed
   sender ahead, each queued notice request adds at least 15 seconds.
 - **Owed record that can't be used.** When A can't read or write `rex/owed/<host name>.json`, it leaves a refused
   message on the host without dispatching it again, and delivers the other messages. A failed pull of one host
   delays only that host, by 30 seconds.
-- **Limits.** A message from B arrives within about 3 to 15 seconds. B's Agent Tabs home must be the default
-  folder, because A addresses it as `.ide-agent-tabs/` in B's home folder. A starts the loop with the server, so
-  a `rexHosts` entry added later takes effect after a restart. A host with no inbox supports `open_tab`,
-  `list_tabs` and `close_tab` through the direct route only.
+- **Limits.** A message from B arrives within about 3 to 15 seconds while the host is active, and within about
+  a minute while it is idle. B drops a message that waits 24 hours, without telling the sender. B's Agent Tabs home must be the default
+  folder, because A addresses it as `.ide-agent-tabs/` in B's home folder. A host with no inbox supports `open_tab`,
+  `list_tabs` and `close_tab` through the direct route only. One thread pulls all hosts in turn. A host that doesn't
+  answer can hold it for the 5 seconds of a copy, so several such hosts delay the pulls of the others.
 
 ### Trust boundary
 
