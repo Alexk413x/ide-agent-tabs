@@ -2,13 +2,15 @@
 
 ## In progress
 
+- A message from an idle Rex host arrives without that host getting a request first. Branch `fix/rex-idle`.
+
 ## Planned
 
 - The stdio server connects to other machines with the Python that launched it. On a Python without TLS 1.3 those connections fail. Done when a test starts the stdio server without TLS 1.3 and a send to another machine either succeeds or names the missing TLS 1.3.
 - A server without TLS 1.3 shows every other machine as offline and says nothing about the cause. Done when `list_sessions` or `net status` names the missing TLS 1.3.
 - Check on a real install whether `wsl_editors.py` marks plain VS Code as `vscode-wsl` when its script has `NAME=` and the exe and `cli.js` exist; `docs/design.md` says VS Code keeps its own script. Done when the behavior is confirmed and, if wrong, a test fails before the fix.
 - Find out why the message store stays locked for more than 5 s on GitHub's Windows runners. Two tests fail at times with "the message store is busy; try again": `test_shared_stress` (run 50440639581, 2026-12-19 UTC: 58 failed calls, 0 messages lost; the re-run on the same commit passed) and `test_stress_processes` (run 50027658315, 2026-12-17; again on Windows 3.9 on 2026-12-23 in PR #79, 2 failed sends, and the re-run on the same commit passed). Both failed together on Windows 3.13 in run 51455594146 (2026-12-23, `47d9d37`). The cause is unknown; a slow disk that holds the write lock is one possibility. Done when a run records which process holds the lock and for how long, and the cause is fixed without a looser test.
-- Automatic retry of a refused Rex message (a full mailbox, a WSL guest that is briefly away). Needs its own design: one scheduler for retries, a back-off for each recipient and a budget for each pull, so that retries can't hold up the pull thread, use up a host's message rate or keep an idle host polled. The local branch `fix/rex-delivery` (0735a5a, not pushed) failed review and is reference only. Done when a test shows a message refused for a full mailbox delivered after the mailbox is read, with another host's delay, the pull count and the sender's rate budget unchanged.
+- Automatic retry of a refused Rex message (a full mailbox, a WSL guest that is briefly away). Needs its own design: one scheduler for retries, a back-off for each recipient and a budget for each pull, so that retries can't hold up the pull thread, use up a host's message rate or change how often an idle host is polled. The local branch `fix/rex-delivery` (0735a5a, not pushed) failed review and is reference only. Done when a test shows a message refused for a full mailbox delivered after the mailbox is read, with another host's delay, the pull count and the sender's rate budget unchanged.
 - The Rex inbox drops the `retry` flag and the refusal reason: `wire.parse_reply` rejects extra keys, so a calling machine can't tell a full mailbox from a closed session. Done when a refused reply carries the difference through the inbox and an older caller still reads it.
 - `closed.py` `_tail_lines` and `net/rex_inbox.py` `_read` pass a descriptor to `os.fdopen` and don't close it when `fdopen` raises, as for a directory. `files.read_bytes` had the same leak. Done when a test shows that no descriptor stays open after each fails.
 - The session hook's listener upgrade can miss a launch that another machine still has in progress: `started_by_peer` passes no folder and the tab is recorded only after it opens. Done when a test with an in-progress launch shows the hook starts nothing.
@@ -20,6 +22,7 @@
 - While every new relay exits before its hello, `net wsl status` keeps showing "the relay ended". Done when the status says the relay exits before it links.
 - `test_rex_remote.LinkSendTest.test_a_message_to_an_id_and_the_host_goes_through_the_link_with_the_sender` is flaky: it failed once on `windows-latest, 3.13` (run 51641023369, attempt 1) with "could not be added to this session's message history", and 100 runs of its class on a local Windows 3.13 passed. `_record_sent` discards the exception, so the cause is unknown. Done when `_record_sent` logs the exception and the cause of a failure is known.
 - The stdio server's fallback tool layer in a WSL guest keeps the interop socket of its starting shell, so it may fail to open a Windows tab once that shell closes, as under tmux. Not reproduced. Done when a test shows the fallback uses the lasting socket.
+- B deletes a queued Rex message after 24 hours and tells the sender nothing, so a puller that is off for longer loses it. Done when the sending session gets a `Not delivered:` notice for an expired message.
 
 ## Done
 

@@ -16,6 +16,7 @@ from ide_agent_tabs.net.rex_transport import (
     ACTIVE_MS,
     FAILED_PULL_MS,
     FAST_PULL_MS,
+    IDLE_PULL_MS,
     NO_INBOX_MS,
     QUIET_MS,
     SEEN_LIMIT,
@@ -385,8 +386,37 @@ class PullTest(PullCase):
         self.assertEqual((host, args[:2], self.rex_b.timeouts), (REX_LABEL, ["cp", "-r"], ["5s"]))
         self.assertEqual(args[2], f":.ide-agent-tabs/rex/to/{self.me}")
 
-    def test_a_host_nobody_uses_is_not_pulled(self) -> None:
+    def test_an_idle_host_is_pulled_once_a_minute_and_stays_idle(self) -> None:
         self.clock.at += ACTIVE_MS + 1
+        self.loop.tick()
+        self.message()
+        self.clock.at += IDLE_PULL_MS - 1
+        self.loop.tick()
+        self.assertEqual((self.pulls(), self.delivered), (1, []))
+        self.clock.at += 1
+        self.loop.tick()
+        self.assertEqual((self.pulls(), len(self.delivered)), (2, 1))
+        self.assertFalse(self.rex_link.is_active(REX_LABEL))
+
+    def test_mail_from_an_idle_host_brings_back_the_short_wait(self) -> None:
+        self.clock.at += ACTIVE_MS + 1
+        self.message()
+        self.loop.tick()
+        self.clock.at += FAST_PULL_MS
+        self.loop.tick()
+        self.assertEqual(self.pulls(), 2)
+
+    def test_a_request_to_an_idle_host_is_followed_by_a_pull_at_once(self) -> None:
+        self.clock.at += ACTIVE_MS + 1
+        self.loop.tick()
+        self.clock.at += 1_000
+        self.rex_link.mark_active(REX_LABEL)
+        self.message()
+        self.loop.tick()
+        self.assertEqual((self.pulls(), len(self.delivered)), (2, 1))
+
+    def test_a_host_that_never_answered_is_not_pulled(self) -> None:
+        self.configure_rex("Other Pc")
         self.message()
         self.loop.tick()
         self.assertEqual((self.rex_b.calls, self.delivered), ([], []))
@@ -410,7 +440,9 @@ class PullTest(PullCase):
         self.clock.at += ACTIVE_MS + 1
         TabStore(self.home).add({"id": REMOTE_ID, "terminal": "rex", "agent": "claude", "path": "/w", "createdAt": 1, "rexHost": REX_LABEL})
         self.loop.tick()
-        self.assertEqual(self.rex_b.calls, [])
+        self.clock.at += SLOW_PULL_MS
+        self.loop.tick()
+        self.assertEqual(self.pulls(), 1)
 
     def test_a_host_with_a_no_inbox_memory_is_not_pulled(self) -> None:
         with self.assertRaises(NoInbox):
@@ -610,6 +642,22 @@ class NoticeTest(NoticeCase):
         self.assertEqual(
             notice["body"]["text"], f"Delivery unconfirmed: message {rid} to gone may or may not have arrived. No answer came back."
         )
+
+    def test_the_sender_on_an_idle_host_is_told_of_a_refusal(self) -> None:
+        self.clock.at += ACTIVE_MS + 1
+        self.refused()
+        self.loop.tick()
+        self.assertEqual(len(self.notices()), 1)
+        self.assertFalse(self.rex_link.is_active(REX_LABEL))
+
+    def test_an_idle_host_is_pulled_sooner_while_a_message_waits_for_its_guest(self) -> None:
+        self.clock.at += ACTIVE_MS + 1
+        self.why = "guest-away"
+        self.refused()
+        self.loop.tick()
+        self.clock.at += SLOW_PULL_MS
+        self.loop.tick()
+        self.assertEqual(self.pulls(), 2)
 
     def test_a_delivered_message_and_a_refused_notice_of_the_other_machine_owe_nothing(self) -> None:
         self.message()
@@ -1011,6 +1059,17 @@ class AwayTest(PullCase):
         self.clock.at += FAILED_PULL_MS
         self.loop.tick()
         self.assertEqual(len(self.delivered), 1)
+
+    def test_an_idle_host_that_is_away_is_tried_once_a_minute(self) -> None:
+        self.clock.at += ACTIVE_MS + 1
+        self.rex_b.down = True
+        self.loop.tick()
+        self.clock.at += IDLE_PULL_MS - 1
+        self.loop.tick()
+        self.assertEqual(self.pulls(), 1)
+        self.clock.at += 1
+        self.loop.tick()
+        self.assertEqual(self.pulls(), 2)
 
     def test_an_ack_that_cannot_be_written_is_logged_and_the_message_is_not_delivered_twice(self) -> None:
         name = self.message()
