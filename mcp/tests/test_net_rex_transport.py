@@ -659,6 +659,22 @@ class NoticeTest(NoticeCase):
         self.loop.tick()
         self.assertEqual(self.pulls(), 2)
 
+    def test_an_idle_host_that_goes_away_with_a_message_held_is_tried_once_a_minute(self) -> None:
+        self.clock.at += ACTIVE_MS + 1
+        self.why = "guest-away"
+        self.refused()
+        self.loop.tick()
+        self.rex_b.down = True
+        self.clock.at += SLOW_PULL_MS
+        self.loop.tick()
+        self.assertEqual(self.pulls(), 2)
+        self.clock.at += IDLE_PULL_MS - 1
+        self.loop.tick()
+        self.assertEqual(self.pulls(), 2)
+        self.clock.at += 1
+        self.loop.tick()
+        self.assertEqual(self.pulls(), 3)
+
     def test_a_delivered_message_and_a_refused_notice_of_the_other_machine_owe_nothing(self) -> None:
         self.message()
         self.refused(sender=None)

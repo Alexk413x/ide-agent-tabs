@@ -4047,7 +4047,9 @@ reply, and polls B for messages. A needs no `rexInbox`, no network setting and n
   a tab younger than 2 minutes stays listed, because its session registers after the agent starts. When the
   inventory can't be fetched, the tab stays listed as `offline: true` for 24 hours, then leaves the store.
 - **Pull loop.** The shared server pulls from each `rexHosts` entry that is active or has ever answered a request.
-  A host that never answered doesn't know A, so it holds no message for A and A never polls it. The loop runs
+  A never polls a host that never answered, because most such hosts have no inbox.
+  If A's first request to a host gets no reply, the host may still record A and queue a message for it. That
+  message waits until the host answers a request. The loop runs
   in the shared server only, never in the stdio server or a server that a peer machine started. It pulls every
   3 seconds during the 2 minutes after news (a message or a request). After that it pulls every 15 seconds while the
   host is active or a message waits for a WSL guest, and every 60 seconds while the host is idle, so a message from
@@ -4094,7 +4096,8 @@ reply, and polls B for messages. A needs no `rexInbox`, no network setting and n
 - **Limits.** A message from B arrives within about 3 to 15 seconds while the host is active, and within about
   a minute while it is idle. B drops a message that waits 24 hours, without telling the sender. B's Agent Tabs home must be the default
   folder, because A addresses it as `.ide-agent-tabs/` in B's home folder. A host with no inbox supports `open_tab`,
-  `list_tabs` and `close_tab` through the direct route only.
+  `list_tabs` and `close_tab` through the direct route only. One thread pulls all hosts in turn. A host that doesn't
+  answer can hold it for the 5 seconds of a copy, so several such hosts delay the pulls of the others.
 
 ### Trust boundary
 

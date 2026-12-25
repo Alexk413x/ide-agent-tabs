@@ -386,7 +386,7 @@ class PullLoop:
     def _tick_host(self, label: str, key: str, now: int) -> None:
         asked = self._transport.last_request_ms(key)
         active = self._transport.is_active(label)
-        # A host that never answered a request doesn't know this machine, so it holds no mail for it.
+        # A host that never answered a request is taken to hold no mail: most hosts have no inbox at all.
         if self._transport.blocked(label) or (asked is None and not active):
             self._state.pop(key, None)
             return
@@ -406,7 +406,7 @@ class PullLoop:
         if now - max(state.news_at, self._transport.last_request_ms(key) or 0) < QUIET_MS:
             return FAST_PULL_MS
         # A held message is tried again only on a pull, and is given up after HOLD_MS.
-        if self._transport.is_active(label) or any(host == key for host, _name in self._held):
+        if self._transport.is_active(label) or (not state.failing and any(host == key for host, _name in self._held)):
             return SLOW_PULL_MS
         return IDLE_PULL_MS
 
