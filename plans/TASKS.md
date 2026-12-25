@@ -2,8 +2,6 @@
 
 ## In progress
 
-- A message from an idle Rex host arrives without that host getting a request first. Branch `fix/rex-idle`.
-
 ## Planned
 
 - The stdio server connects to other machines with the Python that launched it. On a Python without TLS 1.3 those connections fail. Done when a test starts the stdio server without TLS 1.3 and a send to another machine either succeeds or names the missing TLS 1.3.
@@ -26,6 +24,7 @@
 
 ## Done
 
+- 2026-12-24 18:01, branch `fix/rex-idle`: a message from an idle Rex host arrives without this machine sending that host a request. The pull loop pulls a host that has answered before every 60 s while it is idle. Evidence: seven new tests fail with the pull loop of 50a6215 and pass on 9838943; Opus review verdict: merge, and its three low findings are fixed in 07fff89; `node scripts/check.mjs` exit 0 on 07fff89 (3566 tests on each Python, 131 mod, 180 of 181 IDE, 1 skipped). No live run yet.
 - 2026-12-24 15:09, release 0.14.16 (release build 75f07f9 of 645b36a). Evidence: CI run 51667714393 passed on the fourth try (GitHub assigned no runner before that); release run 51682800696. On a PC, a WSL server started from a shell that then closed stayed linked, and after its relay was killed a new relay started through `/run/WSL/1_interop` and linked. A Mac listed the remote sessions with `offline: false` after its update.
 - 2026-12-24 12:54, branch `fix/interop`: a WSL guest's server uses `/run/WSL/1_interop`, so the link outlives the terminal that started it. Evidence: on a PC, a server started from a shell that then closed showed "the relay ended", and a Windows program started through its socket failed with `accept4 failed 110`; started with `/run/WSL/1_interop` the link came up and stayed up from a later shell. The new `main` test fails without the call.
 - 2026-12-24 12:35, release 0.14.15 (release build eb965cb of 67f453b). Evidence: CI run 51641023369 passed after reruns (GitHub assigned no runner to `vscode (macos-latest)` in several attempts, and one Windows test was flaky, see Planned); release run 51662619600. On a Mac, a session hook run by Apple's Python 3.9 without TLS 1.3 started the shared server on Python 3.13, and `list_sessions` showed every remote session with `offline: false`.
