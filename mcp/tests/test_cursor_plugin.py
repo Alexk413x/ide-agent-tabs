@@ -41,7 +41,9 @@ class CursorManifestTest(unittest.TestCase):
         self.assertTrue(os.path.isfile(os.path.join(PLUGIN, "skills", "new-tab", "SKILL.md")))
         mcp = read_json("mcp", "cursor.mcp.json")
         server = mcp["mcpServers"]["ide-agent-tabs"]
-        self.assertEqual(server["command"], "${CURSOR_PLUGIN_ROOT}/mcp/launch/agent-bridge")
+        self.assertEqual(server["command"], "./mcp/launch/agent-bridge")
+        self.assertNotIn("CURSOR_PLUGIN_ROOT", json.dumps(mcp))
+        self.assertNotIn("CLAUDE_PLUGIN_ROOT", json.dumps(mcp))
         self.assertEqual(server["args"], [])
 
     def test_hooks_use_relative_paths_and_skip_the_claude_mod(self) -> None:
@@ -50,6 +52,7 @@ class CursorManifestTest(unittest.TestCase):
         blob = json.dumps(hooks)
         self.assertNotIn("register.tsx", blob)
         self.assertNotIn("CLAUDE_PLUGIN_ROOT", blob)
+        self.assertNotIn("CURSOR_PLUGIN_ROOT", blob)
         events = hooks["hooks"]
         self.assertEqual(
             sorted(events),
