@@ -4,6 +4,8 @@ description: When jev_ tools are listed, use them for a judgment step instead of
 allowed-tools: Bash("${CLAUDE_PLUGIN_ROOT}/mcp/launch/agent-tabs" jev status)
 ---
 
+When `CLAUDE_PLUGIN_ROOT` is empty, as it is in Codex, the plugin root is the folder two levels above this `SKILL.md`.
+
 Jev is TypeSafe's "System One" model. It reads text and returns a typed judgment in under a second:
 one option from a list, the probability of yes, or a position on levels you describe. It writes no
 text. A Jev call costs far less than a model turn.

@@ -5,6 +5,8 @@ argument-hint: "[agent] [folder] [-- first message]"
 allowed-tools: Bash("${CLAUDE_PLUGIN_ROOT}/mcp/launch/agent-tabs" list-ides)
 ---
 
+When `CLAUDE_PLUGIN_ROOT` is empty, as it is in Codex, the plugin root is the folder two levels above this `SKILL.md`.
+
 Open, list or close agent tabs through the `ide-agent-tabs` MCP server. The tab can be in any running IDE
 (JetBrains IDEs, VS Code and VS Code-based editors) or in a terminal app. The tools are
 `mcp__plugin_ide-agent-tabs_ide-agent-tabs__list_agents`,

@@ -1,0 +1,59 @@
+{
+  "version": 1,
+  "hooks": {
+    "sessionStart": [
+      {
+        "command": "py -3 -I -S ./mcp/launch/server_hook.py server SessionStart || python3 -I -S ./mcp/launch/server_hook.py server SessionStart || python -I -S ./mcp/launch/server_hook.py server SessionStart || exit 0",
+        "timeout": 10
+      },
+      {
+        "command": "py -3 -I -S ./mcp/launch/agent_tabs.py sync-ides --hook || python3 -I -S ./mcp/launch/agent_tabs.py sync-ides --hook || python -I -S ./mcp/launch/agent_tabs.py sync-ides --hook || exit 0",
+        "timeout": 60
+      },
+      {
+        "command": "py -3 -I -S ./mcp/launch/agent_hook.py cursor sessionStart || python3 -I -S ./mcp/launch/agent_hook.py cursor sessionStart || python -I -S ./mcp/launch/agent_hook.py cursor sessionStart || exit 0",
+        "timeout": 5
+      }
+    ],
+    "sessionEnd": [
+      {
+        "command": "py -3 -I -S ./mcp/launch/server_hook.py server SessionEnd || python3 -I -S ./mcp/launch/server_hook.py server SessionEnd || python -I -S ./mcp/launch/server_hook.py server SessionEnd || exit 0",
+        "timeout": 5
+      },
+      {
+        "command": "py -3 -I -S ./mcp/launch/agent_hook.py cursor sessionEnd || python3 -I -S ./mcp/launch/agent_hook.py cursor sessionEnd || python -I -S ./mcp/launch/agent_hook.py cursor sessionEnd || exit 0",
+        "timeout": 5
+      }
+    ],
+    "beforeSubmitPrompt": [
+      {
+        "command": "py -3 -I -S ./mcp/launch/agent_hook.py cursor beforeSubmitPrompt || python3 -I -S ./mcp/launch/agent_hook.py cursor beforeSubmitPrompt || python -I -S ./mcp/launch/agent_hook.py cursor beforeSubmitPrompt || exit 0",
+        "timeout": 5
+      }
+    ],
+    "preToolUse": [
+      {
+        "command": "py -3 -I -S ./mcp/launch/agent_hook.py cursor preToolUse || python3 -I -S ./mcp/launch/agent_hook.py cursor preToolUse || python -I -S ./mcp/launch/agent_hook.py cursor preToolUse || exit 0",
+        "timeout": 5
+      }
+    ],
+    "postToolUse": [
+      {
+        "command": "py -3 -I -S ./mcp/launch/agent_hook.py cursor postToolUse || python3 -I -S ./mcp/launch/agent_hook.py cursor postToolUse || python -I -S ./mcp/launch/agent_hook.py cursor postToolUse || exit 0",
+        "timeout": 5
+      }
+    ],
+    "postToolUseFailure": [
+      {
+        "command": "py -3 -I -S ./mcp/launch/agent_hook.py cursor postToolUseFailure || python3 -I -S ./mcp/launch/agent_hook.py cursor postToolUseFailure || python -I -S ./mcp/launch/agent_hook.py cursor postToolUseFailure || exit 0",
+        "timeout": 5
+      }
+    ],
+    "stop": [
+      {
+        "command": "py -3 -I -S ./mcp/launch/agent_hook.py cursor stop || python3 -I -S ./mcp/launch/agent_hook.py cursor stop || python -I -S ./mcp/launch/agent_hook.py cursor stop || exit 0",
+        "timeout": 5
+      }
+    ]
+  }
+}

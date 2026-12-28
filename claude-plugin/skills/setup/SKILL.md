@@ -5,6 +5,8 @@ argument-hint: "[--check]"
 disable-model-invocation: true
 ---
 
+When `CLAUDE_PLUGIN_ROOT` is empty, as it is in Codex, the plugin root is the folder two levels above this `SKILL.md`.
+
 Set up Agent Tabs, one step at a time. With `--check`, only report what's installed and what's
 missing; change nothing.
 

@@ -4,6 +4,8 @@ description: Connect the user's machines on one local network into a hub - one m
 argument-hint: "[status]"
 ---
 
+When `CLAUDE_PLUGIN_ROOT` is empty, as it is in Codex, the plugin root is the folder two levels above this `SKILL.md`.
+
 Connect two or more of the user's machines into a hub. You run every command on each machine; the user
 types nothing. With `status`, only report the current state and change nothing: run `net status`,
 `net hub status`, `net discoverable status`, `net networks` and `net folders`.

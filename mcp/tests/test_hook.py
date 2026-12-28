@@ -248,7 +248,7 @@ class HookStateTest(unittest.TestCase):
         self.assertIsNone(hook(home, "vim", "Stop"))
         self.assertIsNone(hook(home, "claude", "SessionEnd"))
         self.assertFalse(os.path.exists(presence_path(home, ID)))
-        self.assertEqual(sorted(HOOK_EVENTS), ["agy", "claude", "codex", "copilot", "goose", "grok", "hermes", "qwen"])
+        self.assertEqual(sorted(HOOK_EVENTS), ["agy", "claude", "codex", "copilot", "cursor", "goose", "grok", "hermes", "qwen"])
 
 
 class HookOwnershipTest(unittest.TestCase):

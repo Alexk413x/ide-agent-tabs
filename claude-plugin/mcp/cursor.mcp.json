@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "ide-agent-tabs": {
+      "command": "${CURSOR_PLUGIN_ROOT}/mcp/launch/agent-bridge",
+      "args": []
+    }
+  }
+}
