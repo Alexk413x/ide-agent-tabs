@@ -1,0 +1,30 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.1.0/hooks.schema.json",
+  "hooks": {
+    "SessionStart": [
+      {
+        "command": "./hooks/iat-agent-plugins"
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "command": "./hooks/iat-agent-plugins"
+      }
+    ],
+    "PreToolUse": [
+      {
+        "command": "./hooks/iat-agent-plugins"
+      }
+    ],
+    "PostToolUse": [
+      {
+        "command": "./hooks/iat-agent-plugins"
+      }
+    ],
+    "Stop": [
+      {
+        "command": "./hooks/iat-agent-plugins"
+      }
+    ]
+  }
+}

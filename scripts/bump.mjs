@@ -41,7 +41,6 @@ function stageJsonVersion(name, next, lock = false) {
 
 stageJsonVersion('claude-plugin/.claude-plugin/plugin.json', version);
 stageJsonVersion('claude-plugin/.codex-plugin/plugin.json', version);
-stageJsonVersion('claude-plugin/.cursor-plugin/plugin.json', version);
 if (vscode !== undefined) {
   stageJsonVersion('vscode/package.json', vscode);
   stageJsonVersion('vscode/package-lock.json', vscode, true);

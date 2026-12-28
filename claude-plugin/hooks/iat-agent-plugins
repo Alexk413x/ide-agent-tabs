@@ -1,0 +1,12 @@
+#!/bin/sh
+# Agent Plugins 1.1 runs a hook as one executable, with no shell, so this wrapper
+# picks a working Python the way mcp/launch/agent-bridge does and always exits 0:
+# a failed portable hook contributes nothing, and a missing Python must not either.
+hook="$(dirname "$0")/iat_agent_plugins.py"
+if [ "$OS" = Windows_NT ] && command -v py >/dev/null 2>&1; then py -3 -I -S "$hook" "$@"; exit 0; fi
+for name in python3 python; do
+  found=$(command -v "$name" 2>/dev/null) || continue
+  case "$found" in *WindowsApps*) continue ;; esac
+  "$found" -I -S "$hook" "$@"; exit 0
+done
+exit 0

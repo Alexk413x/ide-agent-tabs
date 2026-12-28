@@ -25,19 +25,10 @@ def read_json(*parts: str) -> Any:
 
 
 class CursorManifestTest(unittest.TestCase):
-    def test_it_tracks_the_claude_manifest(self) -> None:
-        claude = read_json(".claude-plugin", "plugin.json")
-        cursor = read_json(".cursor-plugin", "plugin.json")
-        for key in ("name", "version", "description", "license", "repository"):
-            self.assertEqual(cursor[key], claude[key], key)
-        self.assertNotIn("userConfig", cursor)
-        self.assertNotIn("types", cursor)
+    def test_the_cursor_manifest_folder_is_gone(self) -> None:
+        self.assertFalse(os.path.exists(os.path.join(PLUGIN, ".cursor-plugin")))
 
-    def test_it_names_skills_hooks_and_the_stdio_bridge(self) -> None:
-        cursor = read_json(".cursor-plugin", "plugin.json")
-        self.assertEqual(cursor["skills"], "./skills/")
-        self.assertEqual(cursor["hooks"], "./hooks/cursor-hooks.json")
-        self.assertEqual(cursor["mcpServers"], "./mcp/cursor.mcp.json")
+    def test_the_cursor_mcp_file_starts_the_stdio_bridge(self) -> None:
         self.assertTrue(os.path.isfile(os.path.join(PLUGIN, "skills", "new-tab", "SKILL.md")))
         mcp = read_json("mcp", "cursor.mcp.json")
         server = mcp["mcpServers"]["ide-agent-tabs"]
