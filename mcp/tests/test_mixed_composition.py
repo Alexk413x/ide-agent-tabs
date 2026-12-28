@@ -293,7 +293,9 @@ class MixedCompositionTest(unittest.TestCase):
             actor = self.actors[profile.agent]
             with self.subTest(agent=profile.agent, source=actor.source):
                 self.assertTrue(os.path.isfile(actor.command[0]), actor.command)
-                self.assertEqual(os.path.realpath(process_cwd(actor.bridge.child.pid)), os.path.realpath(self.outside))
+                if sys.platform != "win32":
+                    # Windows offers no lsof or /proc; there the session path below is the bridge's own folder.
+                    self.assertEqual(os.path.realpath(process_cwd(actor.bridge.child.pid)), os.path.realpath(self.outside))
                 is_error, sessions = actor.call("list_sessions")
                 self.assertFalse(is_error, sessions)
                 own = next(s for s in sessions["sessions"] if s["self"])
