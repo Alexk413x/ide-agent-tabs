@@ -1,0 +1,10 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.1.0/mcp.schema.json",
+  "mcpServers": {
+    "ide-agent-tabs": {
+      "type": "stdio",
+      "command": "./mcp/launch/agent-bridge",
+      "args": []
+    }
+  }
+}

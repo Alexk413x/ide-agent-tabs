@@ -1,0 +1,11 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.1.0/plugin.schema.json",
+  "name": "ide-agent-tabs",
+  "version": "0.14.17",
+  "description": "Open agent sessions in IDE tabs and delegate work to other agent CLIs.",
+  "author": {
+    "name": "Alexk413x"
+  },
+  "repository": "https://github.com/Alexk413x/ide-agent-tabs",
+  "license": "LicenseRef-No-Resale-1.0"
+}

@@ -10,7 +10,7 @@ from .messaging.hook import HOOK_EVENTS
 from .profiles import AGENT_ENV, TAB_ID_ENV, ConfigError
 from .yaml_block import YamlDoc
 
-HOOK_AGENTS = tuple(cli for cli in HOOK_EVENTS if cli != "claude")
+HOOK_AGENTS = tuple(cli for cli in HOOK_EVENTS if cli not in ("claude", "cursor"))
 AGY_HOOK_GROUP = "ide-agent-tabs"
 # Only tools that read or message: open_tab, close_tab and handoff start or stop agents, and jev_ sends text
 # off the machine, so those keep Antigravity CLI's own per-call confirmation.

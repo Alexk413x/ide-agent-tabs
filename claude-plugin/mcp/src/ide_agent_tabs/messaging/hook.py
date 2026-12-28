@@ -88,13 +88,22 @@ HOOK_EVENTS: dict[str, dict[str, Action]] = {
         "Stop": _STOP,
     },
     "goose": {"UserPromptSubmit": {"state": "busy", "prompt": True}, "PostToolUse": _BUSY, "Stop": _STOP},
+    "cursor": {
+        "sessionStart": _STARTED,
+        "sessionEnd": _SETTLED,
+        "beforeSubmitPrompt": {"state": "busy", "prompt": True},
+        "preToolUse": _BUSY,
+        "postToolUse": _AFTER_TOOL,
+        "postToolUseFailure": _TOOL_FAILED,
+        "stop": _STOP,
+    },
 }
 
 _POST_TOOL_EVENTS = ("PostToolUse", "postToolUse", "post_tool_call")
 _READ_TOOLS = ("read_messages", "wait_for_message")
 # Claude Code and Grok Build send idle_prompt once the input has sat unused after a turn end.
 _INPUT_IDLE_CLIS = ("claude", "grok")
-_SESSION_FIELDS = ("session_id", "sessionId", "conversationId")
+_SESSION_FIELDS = ("session_id", "sessionId", "conversationId", "conversation_id")
 _IN_TURN = ("busy", "permission")
 
 
@@ -118,10 +127,14 @@ def _context_output(cli: str, event: str, text: str) -> dict[str, Any]:
         return {"context": text}
     if cli == "copilot":
         return {"additionalContext": text}
+    if cli == "cursor":
+        return {"additional_context": text}
     return {"hookSpecificOutput": {"hookEventName": event, "additionalContext": text}}
 
 
 def _stop_output(cli: str, reason: str) -> dict[str, Any]:
+    if cli == "cursor":
+        return {"followup_message": reason}
     return {"decision": "continue" if cli == "agy" else "block", "reason": reason}
 
 

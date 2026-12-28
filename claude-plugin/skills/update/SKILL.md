@@ -5,6 +5,8 @@ argument-hint: "[--check]"
 disable-model-invocation: true
 ---
 
+When `CLAUDE_PLUGIN_ROOT` is empty, as it is in Codex, the plugin root is the folder two levels above this `SKILL.md`.
+
 Update Agent Tabs. The Claude Code plugin carries the IDE extensions, so updating the plugin brings the
 new IDE versions with it. With `--check`, only report installed and available versions; change
 nothing. Every step runs on this machine and needs a local shell.

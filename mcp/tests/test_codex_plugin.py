@@ -38,12 +38,24 @@ class CodexManifestTest(unittest.TestCase):
         self.assertTrue(os.path.isfile(os.path.join(PLUGIN, path, "new-tab", "SKILL.md")))
 
 
+def servers(doc: dict[str, object]) -> dict[str, object]:
+    found = doc["mcpServers"]
+    assert isinstance(found, dict)
+    server = found["ide-agent-tabs"]
+    assert isinstance(server, dict)
+    return server
+
+
 class ClaudeMcpFileTest(unittest.TestCase):
-    def test_the_manifest_names_the_file_and_the_plugin_has_no_root_mcp_json(self) -> None:
+    def test_the_manifest_names_the_file_and_the_root_dot_mcp_json_is_the_grok_shim(self) -> None:
         path = read_json(".claude-plugin", "plugin.json")["mcpServers"]
         self.assertEqual(path, "./mcp/claude.mcp.json")
         self.assertTrue(os.path.isfile(os.path.join(PLUGIN, "mcp", "claude.mcp.json")))
-        self.assertFalse(os.path.exists(os.path.join(PLUGIN, ".mcp.json")))
+        # Grok Build reads plugin MCP servers only from .mcp.json and needs ${CLAUDE_PLUGIN_ROOT} to find the bridge.
+        shim = servers(read_json(".mcp.json"))
+        root = servers(read_json("mcp.json"))
+        self.assertEqual(shim["command"], "${CLAUDE_PLUGIN_ROOT}/mcp/launch/agent-bridge")
+        self.assertEqual(shim["args"], root["args"])
 
 
 if __name__ == "__main__":
